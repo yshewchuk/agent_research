@@ -1,4 +1,5 @@
-"""`research signals rank`: the owner's list, most likely real first, with the reasons and the check of its chances.
+"""`research signals rank`: the owner's list by expected strength, with the chance that each is real, the reasons, and
+the check of both figures.
 
 Owner only and read-only: no agent tool shows it, and it decides nothing. Costs, turnover, the size of a profit,
 backtests and strategy verdicts are not read.
@@ -19,12 +20,13 @@ from ..toolrequests import printable
 from .evidence import (Entry, Result, Values, add_to_those_above, beyond_baseline, development_values, entry, near_copies,
                        new_results, not_beyond, results, target)
 from .model import HELD_UP, Belief, Fit
-from .proof import LEAST_IN_BAND, band_line, on_made_up, on_the_store, why_not
-from .strength import Forecast, Settings
+from .proof import LEAST_IN_BAND, band_line, on_made_up, on_the_store, strengths_on_the_store, why_not, why_off
+from .strength import PIECES, Forecast, Settings, Start
 
 NAMES = {"forward_return": "return", "forward_relative_return": "relative return", "forward_volatility": "volatility",
          "forward_downside_volatility": "downside volatility", "forward_volume": "volume",
          "forward_group_return": "group return"}
+SAID = {"finder_t": "the finder's t", "shuffle": "the shuffle"}
 FEW = 10                         # pairs of a kind, below which it mostly leans on the other kinds
 SETTING = "ranking"              # in config/data.yaml
 THREE_LOOKS = 2.4                # standard errors to each end of a range, so that three hold together about 95 times in 100
@@ -33,8 +35,10 @@ THREE_LOOKS = 2.4                # standard errors to each end of a range, so th
 @dataclass
 class Ranking:
     store: str
-    entries: list[Entry]         # most likely real first
+    entries: list[Entry]         # the strongest expected first
     fit: Fit
+    forecast: Forecast
+    off: list[str]               # why the strengths may not be read as sizes; empty when they may
     own: list                    # the check on the store's own pairs
     made: dict                   # and the one on made-up records
     against: list[str]           # why the numbers may not be called chances; empty when they may
@@ -42,7 +46,8 @@ class Ranking:
     not_beyond: list[dict]       # of volatility or volume, without a result beyond the baseline
     failed: dict[str, str]       # signals that could not be recomputed, and why
     values: dict[str, Values]
-    belief: Belief = Belief()    # about the shuffle, before this store's signals are read
+    belief: Belief = Belief()    # about the shuffle's part in a chance, before this store's signals are read
+    settings: Settings = Settings()                      # and of the expected strength
 
 
 def ranking(inst: Instance, store: str, cards_only: bool = False, parallel: int = 1, new_days: bool = True) -> Ranking:
@@ -55,7 +60,8 @@ def ranking(inst: Instance, store: str, cards_only: bool = False, parallel: int 
         values, filled, failed = development_values(inst, ledger, cards, cap, parallel)
         cards = [filled.get(c["signal_id"], c) for c in cards]
     new = new_results(ledger.new_days()) if new_days else {}
-    return ranked(store, cards, values, failed, belief=believed(inst), new=new)
+    belief, settings = believed(inst)
+    return ranked(store, cards, values, failed, belief=belief, settings=settings, new=new)
 
 
 @dataclass(frozen=True)
@@ -79,16 +85,41 @@ def expected_strengths(inst: Instance, signal_ids: Sequence[str], store: str = "
     return {sid: found.get(sid) for sid in signal_ids}
 
 
-def believed(inst: Instance) -> Belief:
-    """What the instance believes of the shuffle before its own signals are read."""
-    raw = inst.data_settings.get(SETTING) or {}
+def _start(name: str, raw, least: float = -math.inf, most: float = math.inf) -> Start:
     try:
-        found = Belief(**{name.removeprefix("shuffle_"): float(value) for name, value in raw.items()})
-    except (TypeError, ValueError, AttributeError):
-        found = Belief(math.nan)
-    if not (math.isfinite(found.adds) and 0 <= found.spread < math.inf):
-        raise ConfigError(f"{SETTING} in config/data.yaml takes shuffle_adds, a number, and shuffle_spread, one of 0 or more")
-    return found
+        value, unsure = map(float, raw)
+    except (TypeError, ValueError):
+        value = math.nan
+    if not (math.isfinite(value) and least < value <= most and 0 <= unsure < math.inf):
+        limits = "" if least == -math.inf else f" above {least:g}" + ("" if most == math.inf else f" and at most {most:g}")
+        raise ConfigError(f"{SETTING}: {name} in config/data.yaml takes [a number{limits}, how unsure it is: 0 or more]")
+    return Start(value, unsure)
+
+
+def believed(inst: Instance) -> tuple[Belief, Settings]:
+    """What the instance believes before its own signals are read: of the shuffle's part in a chance, and of the settings
+    of the expected strength. Each one left out keeps its default."""
+    raw, kinds = inst.data_settings.get(SETTING) or {}, {name: kind for kind, name in NAMES.items()}
+    known = ("shuffle_adds", "shuffle_spread", "searched_year", "caution", "picked", "picked_by_kind", "weights")
+    if not isinstance(raw, dict) or set(raw) - set(known):
+        raise ConfigError(f"{SETTING} in config/data.yaml takes {', '.join(known)}")
+    try:
+        belief = Belief(*(float(raw.get(name, default)) for name, default in (("shuffle_adds", Belief.adds), ("shuffle_spread", Belief.spread))))
+    except (TypeError, ValueError):
+        belief = Belief(math.nan)
+    if not (math.isfinite(belief.adds) and 0 <= belief.spread < math.inf):
+        raise ConfigError(f"{SETTING} in config/data.yaml: shuffle_adds must be a number, and shuffle_spread one of 0 or more")
+    more = {name: raw.get(name) or {} for name in ("picked_by_kind", "weights")}
+    for name, allowed in (("picked_by_kind", kinds), ("weights", PIECES)):
+        if not isinstance(more[name], dict) or set(more[name]) - set(allowed):
+            raise ConfigError(f"{SETTING}: {name} in config/data.yaml takes a line for any of {', '.join(allowed)}")
+    start = Settings()
+    return belief, Settings(
+        searched_year=_start("searched_year", raw["searched_year"], 0, 1) if "searched_year" in raw else start.searched_year,
+        caution=_start("caution", raw["caution"], 0) if "caution" in raw else start.caution,
+        picked=_start("picked", raw["picked"]) if "picked" in raw else start.picked,
+        picked_by_kind={kinds[k]: _start(f"picked_by_kind, {k}", v) for k, v in more["picked_by_kind"].items()},
+        weights={**start.weights, **{k: _start(f"weights, {k}", v) for k, v in more["weights"].items()}})
 
 
 def ranked(store: str, cards: Sequence[dict], values: dict[str, Values], failed: dict[str, str], seed: int = 0,
@@ -102,11 +133,13 @@ def ranked(store: str, cards: Sequence[dict], values: dict[str, Values], failed:
     for i, e in enumerate(entries):
         e.chance, e.strength = fit.chance(i), forecast.strength(i)
     own = on_the_store(fit)
-    made = on_made_up(fit.pairs, seed, belief=belief) if entries else {"bands": [], "records": 0, "corners": []}
+    made = on_made_up(fit.pairs, seed, belief=belief, settings=settings) if entries else {
+        "bands": [], "records": 0, "corners": [], "strengths": [], "strength_corners": []}
     against = why_not(fit, on_the_store(fit, THREE_LOOKS), made)
     order = sorted(entries, key=lambda e: (-e.strength.expected, e.signal_id))
     add_to_those_above(order, values)
-    return Ranking(store, order, fit, own, made, against, [c for c in rest if results(c) is None], apart, failed, values, belief)
+    off = why_off(strengths_on_the_store(forecast, THREE_LOOKS), made)
+    return Ranking(store, order, fit, forecast, off, own, made, against, [c for c in rest if results(c) is None], apart, failed, values, belief, settings)
 
 
 # ---------- the page ----------
@@ -134,13 +167,23 @@ def _past(e: Entry) -> str:
 def _why(r: Ranking, e: Entry) -> str:
     """The way from the kind's start to the chance, in one sentence."""
     i = r.fit.pairs.index(e.pair)
-    text = (f"signals of this kind start at {r.fit.start(e.pair.kind):.0%}; the finder's t of {e.finder.t:.1f}{_past(e)} "
-            f"on {e.finder.years:.1f} years makes it {r.fit.chance(i, later=False, shuffle=False):.0%}")
+    text = (f"signals of this kind start at {r.fit.start(e.pair.kind):.0%}; the finder's t makes it "
+            f"{r.fit.chance(i, later=False, shuffle=False):.0%}")
+    if r.fit.shuffled and e.pair.shuffle is not None:
+        text += f", the shuffle {r.fit.chance(i, later=False):.0%}"
+    return text + (f", the unseen t {e.chance:.0%}" if e.later else "")
+
+
+def _shown(r: Ranking, e: Entry) -> str:
+    """What the signal has shown, and what that led one to expect before the unseen years."""
+    text = f"searched {e.finder.years:.1f} years: finder's t {e.finder.t:.1f}{_past(e)}"
     if e.pair.shuffle is not None:
-        text += f"; {_shuffle(r, e)}" + (f" makes it {r.fit.chance(i, later=False):.0%}" if r.fit.shuffled else "")
+        text += f", {_shuffle(r, e)}"
+    text += f", so {r.forecast.strength(r.fit.pairs.index(e.pair), later=False).expected:+.2f} a year was to be expected"
     if e.later is None:
-        return text + "; there is no unseen result"
-    return text + f"; the unseen t of {e.later.t:+.1f} on {e.later.years:.1f} years makes it {e.chance:.0%}"
+        return text + "; no unseen years"
+    new = f", {e.new_years:.1f} of them new days" if e.new_years else ""
+    return text + f"; unseen {e.later.years:.1f} years{new}: t {e.later.t:+.1f}, which is {e.later.t / math.sqrt(e.later.years):+.2f} a year"
 
 
 def _shuffle(r: Ranking, e: Entry) -> str:
@@ -185,8 +228,50 @@ def _adds(e: Entry) -> str:
     return f"beside the {a['above']} above it on this target {left} is left of its correlation of {a['alone']:+.3f}{_past(e)}{new}"
 
 
+def _settings(r: Ranking) -> Iterator[str]:
+    """What the store's unseen results have made of the settings, each with where it started."""
+    start, found = r.settings, r.forecast.settings_found()
+    yield ("What the strengths rest on: where each setting started, and what this store's unseen years have made of it "
+           "(90% ranges; docs/ranking.md)")
+
+    def line(name, said, begun):
+        s = found[name]
+        return f"  {said}: {begun.value:g} -> {s.expected:.2f} ({s.low:.2f} to {s.high:.2f})"
+
+    yield line("searched year", "a year the finder searched, beside an unseen one", start.searched_year)
+    yield line("caution", "caution, in years without any strength", start.caution)
+    for name in PIECES:
+        yield line(name, f"weight of {SAID.get(name, name)}"
+                   + ("" if r.values or name == "finder_t" else " (none here: the finder's t stands in)"), start.weights[name])
+    for k in r.forecast.kinds:
+        yield line(f"picked, {k}", f"taken off for having been picked, {NAMES.get(k, k)}", start.picked_by_kind.get(k, start.picked))
+
+
+def _strength_line(b) -> str:
+    return f"    expected {b.said:+.2f}  came {b.came:+.2f} a year  (90% range {b.low:+.2f} to {b.high:+.2f}, {b.count} signals)"
+
+
+def _strength_check(r: Ranking) -> Iterator[str]:
+    yield "Are the strengths honest? Each signal was judged with its whole session left out."
+    yield "  On this store's own signals, in thirds: the unseen years, forecast from the finder's side alone."
+    own = strengths_on_the_store(r.forecast)
+    yield from map(_strength_line, own) if own else ["    too few signals to say"]
+    if not r.made["strengths"]:
+        return
+    yield (f"  On {r.made['records']} made-up records, in thirds: the figure against the true strength. The 90% range of a signal held its "
+           f"truth {r.made['inside']:.0%} of the time.")
+    yield from map(_strength_line, r.made["strengths"])
+    for name, parts in r.made["strength_corners"]:
+        yield f"    Of these, where {name}: {', '.join(f'{b.said:+.2f} came {b.came:+.2f}' for b in parts)}."
+    strength, chance = r.made["order"]
+    if math.isfinite(strength):
+        said = ("a little worse than" if strength < chance - 0.005 else "better than" if strength > chance + 0.02 else "no better than")
+        yield (f"  Within a kind the strength puts these made-up signals in order {said} the chance does: rank correlation with the "
+               f"truth {strength:.3f}, for the chance {chance:.3f}.")
+
+
 def _check(r: Ranking) -> Iterator[str]:
-    yield "Are these chances honest? Each signal was judged with its whole session left out."
+    yield "Are the chances honest? Each signal was judged with its whole session left out."
     yield "  On this store's own signals the truth is unknown. Forecast from the finder's side alone: did it hold up on the unseen years?"
     yield from map(band_line, r.own) if r.own else ["    too few signals to say"]
     yield (f"  On {r.made['records']} made-up records laid out like this one, where the truth is known (few or most signals real, "
@@ -211,21 +296,24 @@ def report(r: Ranking, top: int | None = None, kind: str | None = None) -> Itera
     entries = [(place, e) for place, e in enumerate(r.entries, 1) if shown(e.cards[0])]
     unranked, apart = ([c for c in cards if shown(c)] for cards in (r.unranked, r.not_beyond))
     signals = sum(len(e.cards) for e in r.entries)
-    yield (f"Signals of the {r.store} store by the chance that their effect is real, as claimed: {signals} signals, "
+    yield (f"Signals of the {r.store} store by the strength expected of them from here on, as claimed: {signals} signals, "
            f"{len(r.entries)} with near-copies counted once.")
-    yield ("It asks only whether the effect is there. A weak signal is not marked down: no cost, turnover, profit or "
-           "strategy result is read.")
+    yield ("Strength is evidence in t a year: at +0.50, four more years are expected to show a t of 1. Figures of different kinds "
+           "compare as evidence, not as money: +1.00 on volatility need not earn more than +0.20 on returns.")
+    yield ("No cost, turnover, profit or strategy result is read, and a signal too weak to trade alone is not marked down for it. "
+           "A signal that fades loses its strength as its new years come in.")
     if apart or any(beyond_baseline(e.cards[0]) for _, e in entries):
         yield ("For volatility, downside volatility and volume \"held up\" means beyond the baseline, which is what the outcome's own "
                "recent past forecasts. It can differ from the card's status, which reads the plain correlation and stands beside each.")
+    if r.off:
+        yield ""
+        yield "DO NOT READ THE STRENGTHS AS SIZES, only the order, because " + "; and ".join(r.off) + "."
     if r.entries and not r.against:
         yield ("A chance is right on average over what may lie behind such a record. If in truth few of these signals are real "
                "and those weakly, the high ones are too high: the check below says by how much.")
     if r.against:
         yield ""
-        yield "THE NUMBERS ARE NOT SHOWN AS CHANCES, only the order, because " + "; and ".join(r.against) + "."
-        yield ("The order still rests on how much evidence each signal has, on what this store has shown so far and, for the rest, "
-               "on a starting assumption: about one registered signal in three is real, with a modest effect.")
+        yield "THE CHANCES ARE NOT SHOWN, because " + "; and ".join(r.against) + "."
     if entries:
         yield ""
         yield "What this store's signals have shown, by kind (near-copies once)"
@@ -244,6 +332,10 @@ def report(r: Ranking, top: int | None = None, kind: str | None = None) -> Itera
         yield f"  {NAMES.get(k, k)}: {len(pairs)} with an unseen result, {held}; {start}{tells}.{few}"
     if r.entries:
         yield f"  {_shuffled(r)}"
+        yield ""
+        yield from _settings(r)
+        yield ""
+        yield from _strength_check(r)
     yield ""
     yield from _check(r)
     yield ""
@@ -256,16 +348,17 @@ def report(r: Ranking, top: int | None = None, kind: str | None = None) -> Itera
         yield ""
     for place, e in entries[:top]:
         card = e.cards[0]
-        chance = "" if r.against else f"{e.chance:4.0%}  "
-        yield f"{place:4d}.  {chance}{e.signal_id}  {about(card)}  | {_line(card.get('title'))}"
-        why = (f"finder's t {e.finder.t:.1f}{_past(e)} on {e.finder.years:.1f} years, "
-               + (f"{_shuffle(r, e)}, " if e.pair.shuffle is not None else "")
-               + (f"unseen t {e.later.t:+.1f} on {e.later.years:.1f} years" if e.later else "no unseen result")) if r.against else _why(r, e)
-        yield f"         {why[:1].upper()}{why[1:]}." + (f" Its card: {_status(card)}." if _past(e) else "")
+        chance = "" if r.against else f"  chance {e.chance:.0%}"
+        s, shown = e.strength, _shown(r, e)
+        yield (f"{place:4d}.  {s.expected:+.2f} a year ({s.low:+.2f} to {s.high:+.2f}){chance}  {e.signal_id}  {about(card)}  "
+               f"| {_line(card.get('title'))}")
+        yield f"         {shown[:1].upper()}{shown[1:]}. Its card: {_status(card)}."
+        if not r.against:
+            yield f"         Chance: {_why(r, e)}."
         yield f"         Adds: {_adds(e)}."
         if len(e.cards) > 1:
             yield (f"         Counted once with its near-copies, by the average of their results: "
-                   f"{', '.join(c['signal_id'] + (f' (its card: {_status(c)})' if _past(e) else '') for c in e.cards[1:])}.")
+                   f"{', '.join(f"{c['signal_id']} (its card: {_status(c)})" for c in e.cards[1:])}.")
     if top is not None and len(entries) > top:
         yield f"  ... and {len(entries) - top} more."
     if apart:

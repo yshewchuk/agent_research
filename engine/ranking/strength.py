@@ -7,7 +7,7 @@ A t over n years is t / sqrt(n) a year, and t x sqrt(n) is what those years add 
                searched year x searched years + unseen years + caution
 
     searched sum     from the finder's own days: the weighted sum of the pieces of evidence there are (PIECES)
-    searched year    how much a year the finder searched counts beside a year it never saw
+    searched year    how much a year the finder searched counts beside a year it never saw: at most as much
     picked           what is taken off because the signal was chosen out of many, for each kind of outcome
     unseen sum       all years the finder never saw, each at full weight: those held back at registration, and the
                      new days since (new_days.py), as one running total
@@ -36,25 +36,27 @@ from .model import HELD_UP, LUCKY_SPREAD, Pair, family
 
 # what the finder's own days say, each in t's. Where a signal lacks one, its finder's t stands in
 PIECES: dict[str, Callable[[Pair], float | None]] = {"finder_t": lambda p: p.finder_t, "shuffle": lambda p: p.shuffle}
-NODES = np.arange(-2.0, 2.01, 1.0)               # values tried of `searched year` and `caution`, in spreads of the belief
+NODES = np.arange(-3.0, 3.01, 1.0)               # values tried of `searched year` and `caution`, in spreads of the belief
 SURE = 1e-6                                      # the least spread of a belief: "it is this"
 
 
 @dataclass(frozen=True)
 class Start:
-    """Where a setting starts, and how unsure that is before the instance's signals are read. For `searched year` and
-    `caution`, which cannot be below 0, it is unsure by a factor: 0.7 is about twice as much or half of it."""
+    """Where a setting starts, and how unsure that is before the instance's signals are read: a standard deviation. For
+    `searched year` and `caution`, which cannot be below 0, it is one of the logarithm: 0.7 is a factor of two."""
     value: float
     unsure: float
 
 
 @dataclass(frozen=True)
 class Settings:
-    searched_year: Start = Start(0.5, 0.5)
-    caution: Start = Start(4.0, 0.5)
-    picked: Start = Start(1.0, 1.0)
+    """The starting beliefs. These are, rounded, the ones under which 65 made-up records (proof.py) of 60 to 300 signals
+    are most probable. On 100 fresh records the forecast did not lean, and its 90% range held the truth 91% of the time."""
+    searched_year: Start = Start(0.7, 0.4)
+    caution: Start = Start(12.0, 1.0)
+    picked: Start = Start(1.0, 2.0)
     picked_by_kind: Mapping[str, Start] = field(default_factory=dict)          # where a kind has its own
-    weights: Mapping[str, Start] = field(default_factory=lambda: {name: Start(1 / len(PIECES), 0.25) for name in PIECES})
+    weights: Mapping[str, Start] = field(default_factory=lambda: {name: Start(0.5, 0.15) for name in PIECES})
 
 
 @dataclass(frozen=True)
@@ -75,7 +77,7 @@ class Forecast:
     def __init__(self, pairs: Sequence[Pair], settings: Settings = Settings()):
         self.pairs, self.settings = list(pairs), settings
         self.kinds = sorted({p.kind for p in pairs})
-        years, caution = np.meshgrid(_values(settings.searched_year), _values(settings.caution), indexing="ij")
+        years, caution = np.meshgrid(np.minimum(_values(settings.searched_year), 1.0), _values(settings.caution), indexing="ij")
         self._searched_year, self._caution = years.ravel(), caution.ravel()                       # one for each point of the grid
         log_belief = -0.5 * sum(np.meshgrid(*(NODES ** 2 if s.unsure > 0 else np.zeros(1)
                                               for s in (settings.searched_year, settings.caution)), indexing="ij")).ravel()
@@ -144,5 +146,8 @@ class Forecast:
         for name, (values, unsure) in rows.items():
             middle = float(weights @ values)
             half = HELD_UP * math.sqrt(float(weights @ (unsure + (values - middle) ** 2)))
-            out[name] = Strength(middle, middle - half, middle + half)
+            low, high = middle - half, middle + half
+            if name in ("searched year", "caution"):                    # no further than what was tried
+                low, high = max(low, float(values.min())), min(high, float(values.max()))
+            out[name] = Strength(middle, low, high)
         return out
