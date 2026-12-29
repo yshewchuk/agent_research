@@ -42,7 +42,7 @@ from .config import Instance
 from .curated import _bars_span
 from .evaluation import (EvaluationError, _account, _load, _remove_jobs, _signal_values, checked_spec, signal_codes,
                          signal_data)
-from .gates import RETURN, claim_of
+from .gates import PASSED, RETURN, claim_of
 from .gates.edge import fair_benchmark
 from .groups import table
 from .ledger import Ledger, _dump, read_ledger
@@ -109,10 +109,12 @@ class Account:
 # ---------- which strategies, and what is recorded ----------
 
 def passed(ledger: Ledger) -> list[tuple[dict, dict]]:
-    """(spec, evaluation) of each strategy whose latest evaluation passed."""
+    """(spec, evaluation) of each strategy whose latest evaluation has the older verdict `passed`, from when a final test
+    approved a strategy. It is read as it was written, so that the accounts opened then go on. No evaluation gets that
+    verdict now: a test alone approves nothing, and a tested strategy can be followed (engine/paper_follow.py)."""
     latest = {e.get("strategy_id"): e for e in ledger.evaluations()}
     return [(s, latest[s["strategy_id"]]) for s in ledger.strategies()
-            if latest.get(s["strategy_id"], {}).get("verdict") == "passed"]
+            if latest.get(s["strategy_id"], {}).get("verdict") == PASSED]
 
 
 def refused(spec: dict) -> str | None:

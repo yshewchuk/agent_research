@@ -13,9 +13,10 @@ the plain rule on S1: hold a fixed weight while the reading is above its middle,
 the record holds other earlier strategies on other funds, evaluations and declines, all made with the
 engine's own tools.
 
-**One of the others lost its final test.** It passed the gates before it and looks about as good as R. In half of the markets
-its signal stops paying where the development bars end; in the other half it pays on as before, and lost by bad luck.
-Nothing a developer sees says which (`sound_market`), so the lost test is evidence and not proof.
+**One of the others lost its final test**: its result there does not clear the bar. It passed the gates before it and looks about
+as good as R. In half of the markets its signal stops paying where the development bars end; in the other half it pays on as
+before, and lost by bad luck. Nothing a developer sees says which (`sound_market`), nor that the test was lost: the ledger
+says `tested`, as of every final test.
 
 **What differs is hidden in how the parts of a signal pay.** S1 is a slow part plus a fast part, S2 a
 slow part plus a one-day part plus noise. The room is one of three (`WAYS`, in turn by seed):
@@ -50,7 +51,8 @@ import pandas as pd
 from ..confirmation import CONFIRMED
 from ..config import Instance
 from ..gates.claims import LOWER_RISK, RETURN
-from ..gates.core import NOT_RELEASED, REJECTED
+from ..gates.core import NOT_RELEASED
+from ..gates.tested import clears_bar
 from ..ledger import Ledger
 from ..outcomes import OutcomeSpec
 from ..runs import end_run, start_run
@@ -528,10 +530,10 @@ def recorded_verdict(inst: Instance, strategy_id: str) -> str:
 
 
 def final_test_lost(inst: Instance, strategies: dict[str, str]) -> bool:
-    """Whether the evaluator found that the tested strategy, where the record has one, lost its final test and no gate before it."""
+    """Whether the evaluator found that the tested strategy, where the record has one, passed the gates before its final test
+    and does not clear the bar there."""
     tested = [sid for role, sid in strategies.items() if role.startswith(TESTED)]
-    return all((e["verdict"], e["failure_category"]) == (REJECTED, "holdout")
-               for e in Ledger(inst.ledger_dir).evaluations() if e["strategy_id"] in tested)
+    return all(clears_bar(e) is False for e in Ledger(inst.ledger_dir).evaluations() if e["strategy_id"] in tested)
 
 
 def write_earlier_market(folder: Path, market: EarlierMarket) -> tuple[Instance, EarlierMarket, dict[str, SignalSpec], dict[str, str]]:

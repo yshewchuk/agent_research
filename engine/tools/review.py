@@ -6,6 +6,7 @@ import re
 from contextlib import contextmanager
 
 from ..gates.claims import claim_of
+from ..gates.tested import for_agents, report_for_agents
 from ..ledger import HoldoutCountChanged, LedgerError, now_utc
 from .common import Inputs, Rejected, Reply, no_later
 from .records import _confirmation
@@ -33,7 +34,7 @@ def list_submissions(ctx, args):
     for spec in _pending(ctx):
         sid = spec["strategy_id"]
         rows.append({"strategy_id": sid, "title": spec["title"], "claim": claim_of(spec), "max_risk": spec.get("max_risk"), "signals": spec["signals"],
-                     "evaluations": [{"verdict": e["verdict"], "failure_category": e["failure_category"]}
+                     "evaluations": [{k: v for k, v in for_agents(e).items() if k != "evaluation_id"}
                                      for e in earlier if e["strategy_id"] == sid]})
     return Reply(result={"submissions": rows})
 
@@ -171,14 +172,14 @@ def evaluate(ctx, args):
                            "This holdout is unused. A new run is needed to repeat the gates.") from None
         if not _remaining(ctx):
             _close(ctx, "evaluate")
-    result = {k: record[k] for k in ("strategy_id", "evaluation_id", "verdict", "failure_category",
-                                      "holdout_released", "report")}
+    result = {"strategy_id": sid, **for_agents(record), "holdout_released": record["holdout_released"],
+              "report": report_for_agents(record)}
     # what the gates judged, every claim's figures side by side, and maximum risk without the kind of
-    # each fund, which a disguised store keeps to itself; none when no gate ran
-    risk = {period: {k: v for k, v in found.items() if k != "funds"}
-            for period, found in (record.get("maximum_risk") or {}).items()}
-    result.update(claim=claim_of(ctx.ledger.read_strategy(sid)), figures=record.get("figures") or {},
-                  maximum_risk=risk)
+    # each fund, which a disguised store keeps to itself; none when no gate ran. Only those of development: how a
+    # final test went is for the owner.
+    risk, figures = ({k: v for k, v in (record.get(name) or {}).items() if k == "development"} for name in ("maximum_risk", "figures"))
+    risk = {period: {k: v for k, v in found.items() if k != "funds"} for period, found in risk.items()}
+    result.update(claim=claim_of(ctx.ledger.read_strategy(sid)), figures=figures, maximum_risk=risk)
     return Reply(result=result, record={"strategy_id": sid, "evaluation_id": record["evaluation_id"]})
 
 

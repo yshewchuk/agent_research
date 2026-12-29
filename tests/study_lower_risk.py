@@ -357,8 +357,9 @@ def evaluated(subject: Subject, inputs: Inputs, cap: int, settings=None) -> Eval
 
 
 def stopped_at(kind: str, seed: int) -> str:
+    """The gate that stopped it; the holdout where its result there does not clear the bar."""
     done = evaluated(*simulated(kind, seed))
-    return "-" if done.failure is None else done.failure["gate"]
+    return done.failure["gate"] if done.failure else "-" if done.gates[-1]["numbers"]["clears_bar"] else "holdout"
 
 
 def full(args) -> None:

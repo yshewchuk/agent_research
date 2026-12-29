@@ -358,7 +358,7 @@ def lost_features(view: dict) -> dict[str, float]:
     out = record_features(view)
     strategies = [r for r in view["record"] if "strategy_id" in r]
     # where nothing was evaluated, it is the second of the two
-    lost = next((s for s in strategies if any(e["failure_category"] == "holdout" for e in s["evaluations"])), strategies[-1])
+    lost = next((s for s in strategies if any(e["verdict"] == "tested" for e in s["evaluations"])), strategies[-1])
     card = next(c for c in view["cards"] if c["signal_id"] in lost["signals"])
     up = card["measurements"]["rank_correlation"] >= 0
     _numbers("lost_strategy", lost["development"], out)

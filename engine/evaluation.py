@@ -21,8 +21,10 @@ Evaluating a strategy (`evaluate_strategy`):
    counts as used. The signals are then recomputed on the longer history and on histories cut
    inside the holdout. If withholding later bars changes an earlier value the strategy is rejected
    (failure category `signal_used_later_data`), with the holdout counted as used.
+   A test without a fault gives the verdict `tested`, whatever its figures (engine/gates/tested.py).
 6. The result goes to `evaluations/ev-NNNN.json` in the ledger and a readable report under the
-   instance's reports/evaluations/. A developer sees only the verdict and failure category.
+   instance's reports/evaluations/. A developer sees only the verdict and failure category, and no
+   agent learns how a final test went.
 
 Two rules on what a strategy builds on are checked here again, by the instance's settings at
 the time of the evaluation (docs/evaluation.md, "What a strategy may build on"). A strategy that
@@ -970,7 +972,8 @@ def calibration_text(report: dict) -> str:
         f"{report['calibration_holdout_first_day']}; nothing after the store's cap {report['store_cap']} was read.",
         f"Random strategies: {r['n']}, seed {report['seed']}; {report['seconds']:.0f} s",
         "",
-        "Share of random strategies stopped at each gate:",
+        "Share of random strategies stopped at each gate. A final test stops nothing: at the holdout this counts those whose",
+        "result does not clear the bar, which is what the calibration measures.",
     ]
     lines += [f"  {gate}: {_share(share)}" for gate, share in r["stopped_at"].items()]
     passed = r.get("passed_gate")
@@ -994,10 +997,10 @@ def calibration_text(report: dict) -> str:
                      + ("" if item["consistent"] is None else f"; consistent: {'yes' if item['consistent'] else 'NO'}"))
 
     rate("reaching the holdout", fp["reach_holdout"])
-    rate("passing overall", fp["pass_overall"])
+    rate("clearing the holdout's bar", fp["pass_overall"])
     if "family_bound" in fp:
         fb = fp["family_bound"]
-        lines.append(f"  a family with no edge, over its {fb['tests']} tests, passes some test at most "
+        lines.append(f"  a family with no edge, over its {fb['tests']} tests, clears the bar of some test at most "
                      f"{_share(fb['at_most'])} of the time (alpha_holdout {fb['alpha_holdout']:g})")
     for name, item in fp["diagnostics"].items():
         rate(name.replace("_", " "), item)

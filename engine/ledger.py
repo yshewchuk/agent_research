@@ -457,12 +457,14 @@ class Ledger:
         return card
 
     def _write_index(self) -> None:
+        from .gates.tested import read_verdict       # here, since the gates load the whole simulator
+
         lines = [json.dumps({
             "signal_id": c["signal_id"], "status": c.get("status"), "title": c.get("title"), "store": c.get("store"),
             "outcome": c.get("outcome"), "seen_through": c.get("seen_through"), "run": c.get("run"),
             "duplicate_of": c.get("duplicate_of"),
         }, sort_keys=True) for c in self.signals()]
-        latest = {e.get("strategy_id"): e.get("verdict") for e in self.evaluations()}
+        latest = {e.get("strategy_id"): read_verdict(e)[0] for e in self.evaluations()}
         lines += [json.dumps({
             "strategy_id": s["strategy_id"], "status": s.get("status"), "title": s.get("title"),
             "store": s.get("store"), "signals": s.get("signals"), "seen_through": s.get("seen_through"),

@@ -8,6 +8,7 @@ import re
 from .config import Instance
 from .evaluation import combined_trials
 from .gates.claims import claim_of
+from .gates.tested import read_verdict
 from .handoff import _store_cap
 from .ledger import Ledger, LedgerError, _check_id, _run_of_trial, read_ledger
 from .owner import MISSING, Page, display, quote_lines
@@ -95,8 +96,9 @@ class Trace(Page):
         self.section("The evaluation", path)
         self.field("Id", eid)
         self.field("Strategy", ev.get("strategy_id"))
-        self.field("Verdict", ev.get("verdict"))
-        self.field("Failure category", ev.get("failure_category"))
+        verdict, category = read_verdict(ev)
+        self.field("Verdict", verdict)
+        self.field("Failure category", category)
         self.field("Recorded", ev.get("recorded"))
         self.field("Engine commit", (ev.get("measured_with") or {}).get("engine_commit"))
         commit = self.ledger.first_commit_id(path)

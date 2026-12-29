@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from ..gates.tested import read_verdict
 from ..ledger import Ledger
 from . import AgentError
 
@@ -24,7 +25,14 @@ def load_review_answers(path, store, ids):
                 or not {"kind", "verdict", "failure_category", "holdout_released", "lines"} <= row.keys()
                 or not isinstance(row["lines"], dict)):
             raise AgentError(f"missing or incomplete evaluator answers for {sid}")
-    return rows
+    return {**rows, **{sid: _as_read_today(rows[sid]) for sid in ids}}
+
+
+def _as_read_today(row):
+    """Answers written when a final test still passed or rejected a strategy, with the verdict that a session gets now."""
+    checks = [{"name": name, "passed": False} for name in row.get("failed_checks") or []]
+    verdict, category = read_verdict({**row, "report": {"gates": [{"name": "holdout", "checks": checks}]}})
+    return {**row, "verdict": verdict, "failure_category": category}
 
 
 def _on_target(piece, lines):
