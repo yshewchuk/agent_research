@@ -257,10 +257,10 @@ Names may change during the build.
 | | `register_signal` | Records a signal card in the ledger. The engine also measures the signal on a stretch of development data the finder never sees, and writes the result on the card for the developer |
 | | `report_nothing_found` | Closes an assignment with no signal, with the reasons |
 | Strategy developer | `list_universe` | The funds that can be traded, the account's rules and costs, and the strategy interface |
-| | `search_ledger` | A short listing of the registered signals, and one signal's full card when asked for by its identifier |
+| | `search_ledger` | A short listing of the registered signals, one signal's full card when asked for by its identifier, the versions of a strategy already backtested with a signal, and the confirmed signals nobody has used |
 | | `explore`, `chart` | As for the signal finder. The code can read a registered signal's values with `data.signal(id)` |
 | | `check_constraints` | Confirms a strategy is permitted in the accounts and can be executed by hand |
-| | `run_research_backtest` | Runs a strategy on development data with walk-forward testing; returns results by year, trade counts, benchmarks, a table of nearby parameter values, and an outlook: the evaluator's trial-adjusted bar and evidence check, worked out from development data by the evaluator's own code |
+| | `run_research_backtest` | Runs a strategy on development data with walk-forward testing; returns results by year, trade counts, benchmarks, a table of nearby parameter values, how closely its daily results follow those of recorded strategies, and an outlook: the evaluator's trial-adjusted bar and evidence check, worked out from development data by the evaluator's own code |
 | | `submit_strategy` | Fixes the strategy and hands it to the evaluator |
 | | `decline` | Closes a signal with no strategy, with the reasons |
 | Strategy evaluator | `run_audit` | Runs the strategy through the second simulator and compares with the developer's results |
@@ -271,7 +271,7 @@ Names may change during the build.
 
 The outcome menu for `test_signal` includes a fund's later return, its later volatility and volume, and the later return of one fund relative to another.
 
-Inside a strategy, `state.signal(id)` gives a registered signal's values up to the current bar. The strategy names the signals it reads in a `SIGNALS` list and its tunable values in a `PARAMS` dict. Both are read from the code without running it.
+Inside a strategy, `state.signal(id)` gives a registered signal's values up to the current bar, and `state.position(fund)` what the account paid for a fund it holds and how it has done since. The strategy names the signals it reads in a `SIGNALS` list and its tunable values in a `PARAMS` dict. Both are read from the code without running it.
 
 `explore` and `chart` are for forming ideas. Each call is logged and counts as one trial. An explicit way to report that nothing was found matters, because an agent with no such exit tends to force a result.
 

@@ -63,11 +63,11 @@ from ..sandbox.study import MAX_PERIODS, MAX_TRIED, MAX_TRIED_INTRADAY
 from ..tools import MAX_FREE_FORM, call_tool, stock_groups, tools_for
 from ..tools.common import MAX_CODE_BYTES, json_safe, submitted_code
 from ..tools.exploring import MAX_SIGNALS_READ
-from ..tools.records import GROUPS, MAX_REQUEST_LENGTH, MAX_REQUESTS
+from ..tools.records import GROUPS, MAX_REQUEST_LENGTH, MAX_REQUESTS, UNUSED
 from ..tools.redaction import Scrubber
 from ..tools.review import CATEGORIES
 from ..tools.signals import MAX_CORRECTION, MAX_CORRECTIONS, MAX_SOURCE_LENGTH, MAX_SOURCES
-from ..tools.strategies import MAX_IDEA_LENGTH, MAX_IDEAS
+from ..tools.strategies import MAX_IDEA_LENGTH, MAX_IDEAS, MAX_TRIES
 from . import ROLE_TOOLS, SERVER_NAME, AgentError
 from .settings import Budget, load_budget
 
@@ -78,6 +78,9 @@ SPENDING_TOOLS = ("stock_group", "explore", "chart", "test_signal", "check_const
 ENGINE_FAILURES = ("EngineError", "RunnerError")          # error types whose text is the engine's, not the code's
 MAX_PARALLEL_CALLS = 4
 M_TRIM_THRESHOLD, M_MMAP_THRESHOLD = -1, -3               # malloc.h
+# Claude Code shows a session only the first 2,000 characters of a reply longer than 50,000, and saves the rest to a file
+# that these sessions cannot read. A tool may ask for more in its definition; 500,000 is the most that is granted.
+WHOLE_REPLIES = {"anthropic/maxResultSizeChars": 500_000}
 LARGE_BLOCK = 1 << 20                                     # bytes
 KEPT_IN_A_CALL = 32 << 20                                 # bytes, for each of the C library's pools
 
@@ -384,7 +387,10 @@ _STRATEGY_NOTE = (
     "{\"QRS\": 0.6, \"TUV\": 0.3}, filled at the next open in whole shares, or None to keep the holdings. "
     "`data` is the same interface as in explore, up to the current bar; `state` has `shares`, `cash`, `equity`, "
     "`weights` and `state.signal(\"sig-0001\")`, or `state.signal(\"sig-0001:AAA\")` for one fund of a signal that "
-    "ranks a group; `params` is PARAMS, or the grid point being tried. Weights must "
+    "ranks a group. `state.position(\"AAA\")` gives what the account paid for a fund it holds, for how many bars it "
+    "has held it, the highest and lowest close since and the return since entry, and is None for a fund not held; "
+    "`state.bars_since_sold(\"AAA\")` counts from the last sale. `params` is PARAMS, or the grid point being tried. "
+    "Weights must "
     "not be negative and must not add up to more than 1. Every other number the code needs belongs in PARAMS.")
 
 _MEASURED = (
@@ -406,6 +412,8 @@ _IDEAS = (f"`ideas` is optional: a list of at most {MAX_IDEAS} short texts, each
 _CLAIM = {"type": "string", "enum": list(STRATEGY_CLAIMS),
           "description": "What the strategy is for: `return` (the default), `lower_risk`, `steady_growth` or "
                          "`falling_markets`."}
+_TRIES = _text("Optional: one short line in your own words on what this version tries, such as its entry, exit and size. "
+               "It is kept in the record, where later sessions see it beside the figures.", MAX_TRIES)
 _MAX_RISK = {"type": "number", "exclusiveMinimum": 0, "maximum": 1,
              "description": "Optional: the most the strategy will risk, as a share of the account."}
 
@@ -471,6 +479,9 @@ TOOL_SPECS.update({
             "`expected_result`: rejected at the screen, parked as insufficient evidence (also when the family has "
             "no test left), or on to the holdout, if the other checks pass. A part that cannot be worked out says "
             "why.\n\n"
+            "`overlap` says how closely the strategy's daily results follow those of the recorded strategies, over the days "
+            "they share: the correlation of the daily edge over each one's own fixed mix, and of the daily returns, for "
+            "the closest few. Strategies that hold different funds can still be near copies in their results.\n\n"
             "Counts 1 trial for each distinct parameter setting asked for: 1 with no grid, or the number of "
             "grid points. A strategy that breaks an account rule with its declared values is rejected with "
             "check `constraints`. " + _BUILDS_ON + " A strategy that holds such a fund in any of the backtest's "
@@ -482,6 +493,7 @@ TOOL_SPECS.update({
                      "additionalProperties": {"type": "array", "items": {"type": "number"}, "minItems": 1}},
             "claim": _CLAIM,
             "max_risk": _MAX_RISK,
+            "tries": _TRIES,
         }, ("code",)),
     },
     "submit_strategy": {
@@ -704,6 +716,13 @@ _SCHEDULE = ("Send strategy code with literal PARAMS, SIGNALS and DECISIONS, opt
              "Only confirmed signals on this track may be read. Measurement starts at the first bar by which "
              "each signal or stand-in has had a value and each fund you may hold has had a price.")
 
+# what search_ledger offers a developer beyond the list, on either track
+_TRIED = (" Send `versions_of` with a signal's id for the versions of a strategy that were backtested with it, in any session: the "
+          "funds held, the parameters with the values tried, the other signals read, the development figures and whether it was "
+          "submitted. That is a record of what was run: a version rules out only itself. `not_used_in` lists the confirmed signals "
+          "that no recorded strategy reads (`strategies`) or that no backtest has read (`backtests`); a decline does not count "
+          "as use.")
+
 DEVELOPER_INTRADAY = {
     "list_universe": "Begin here. Read the five-minute bars, blocks, placement delay, costs, order limit, "
                      "schedule forms, libraries and simulation limits. No trials.",
@@ -731,13 +750,10 @@ def tool_definitions(role: str, store: str | None = None, record: dict | None = 
     definitions = []
     for name in tools_for(role, record):
         if name == "stock_group":
-            definitions.append(types.Tool(name=name, description=stock_groups.DESCRIPTION, input_schema=stock_groups.SCHEMA))
+            definitions.append(types.Tool(name=name, description=stock_groups.DESCRIPTION, input_schema=stock_groups.SCHEMA, _meta=WHOLE_REPLIES))
             continue
         description = ROLE_DESCRIPTIONS.get((role, name), TOOL_SPECS[name]["description"])
         schema = TOOL_SPECS[name]["schema"]
-        if name == "search_ledger" and role == "developer" and store != TRACK:       # that track lists confirmed signals only
-            schema = deepcopy(schema)
-            schema["properties"]["confirmation"] = {"type": "string", "enum": [CONFIRMED, UNCONFIRMED]}
         if store == TRACK and role == "developer":
             description = DEVELOPER_INTRADAY.get(name, description)
             if name in ("check_constraints", "run_research_backtest"):
@@ -753,6 +769,13 @@ def tool_definitions(role: str, store: str | None = None, record: dict | None = 
                 description += " If no confirmed signals were available, send an empty signal_ids list."
                 schema = deepcopy(schema)
                 schema["properties"]["signal_ids"]["minItems"] = 0
+        if name == "search_ledger" and role == "developer":
+            description += _TRIED
+            schema = deepcopy(schema)
+            schema["properties"].update(versions_of=_text("A signal's id: what was backtested with it.", 40),
+                                        not_used_in={"type": "string", "enum": list(UNUSED)})
+            if store != TRACK:                       # that track lists confirmed signals only
+                schema["properties"]["confirmation"] = {"type": "string", "enum": [CONFIRMED, UNCONFIRMED]}
         if store == TRACK and role == "finder":
             description = INTRADAY_DESCRIPTIONS.get(name, description)
             if name == "test_signal":
@@ -772,7 +795,7 @@ def tool_definitions(role: str, store: str | None = None, record: dict | None = 
             elif name == "register_signal":
                 schema = deepcopy(schema)
                 schema["properties"]["predicts"] = _text("What it predicts and over which window.", 500)
-        definitions.append(types.Tool(name=name, description=description, input_schema=schema))
+        definitions.append(types.Tool(name=name, description=description, input_schema=schema, _meta=WHOLE_REPLIES))
     return definitions
 
 

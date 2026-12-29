@@ -111,6 +111,44 @@ time, as `state.signal("sig-0001:AAA")`; `SIGNALS` lists the signal itself. Even
 they are a buffer that grows bar by bar, as in the sandbox.
 Each simulation should use a fresh source so strategy globals start fresh too.
 
+### What a strategy knows of its own trades
+
+`state.position(fund)` is `None` for a fund the account does not hold at this close, never held
+ones included. For one it holds it gives five values:
+
+- `entry_price`: the average price paid per share, with the spread and slippage of each fill
+  and without commissions;
+- `bars_held`: 1 at the close of the bar it was bought on, then one more for each bar of `data`,
+  whether or not the fund traded on it;
+- `highest_close` and `lowest_close` of the bars held, up to this one. On five-minute bars every
+  bar counts, not only those the strategy is asked on;
+- `return_since_entry`: the fund's latest close over `entry_price`, less 1.
+
+`state.bars_since_sold(fund)` is for a fund not held: 1 at the close of the bar on which its last
+share was sold. It is `None` while the fund is held and when it never was. Both raise `KeyError`
+for a name that is not a tradeable fund.
+
+The prices are on the scale of `data.price(fund)` and `data.series(fund)`, the adjusted close, and
+must not be compared with the `raw_` fields. A fill is put on that scale by its own bar's
+adjusted close over raw close. Adjusted prices are carried forward from the first bar, so what a
+position holds never has to be restated. What changes a position:
+
+| Event | `entry_price` | `bars_held`, highest and lowest close |
+| --- | --- | --- |
+| Buying more | the average, weighted by shares | go on |
+| Selling a part | stays | go on |
+| Selling everything, then buying again | starts afresh | start afresh |
+| Split | stays, as the adjusted close does | go on |
+| Split that leaves less than one share, paid out in cash | the position has ended, as in a sale | |
+| Dividend | stays; the adjusted close counts it as a gain | go on |
+
+They follow the account's real fills: a late, missed or reduced order shows as what it became. A
+walk-forward test and every other run starts from cash, so with nothing held and nothing sold. A
+paper account is replayed from its first session at each update and knows the same after a
+restart. The engine keeps the average price and the bar numbers and hands them over when they
+change; the rest is worked out beside the strategy, from the bars it already has
+(`State` in `engine/sandbox/strategy.py`).
+
 `simulate` raises `RuleBreach` with the bar, rule and detail. `check_constraints` runs
 the same simulation and returns these fields on the first breach with `permitted=False`.
 Negative weights, non-finite weights, unknown or non-tradeable names, and totals above
@@ -324,6 +362,29 @@ simulation, with the plain mix for `steady_growth`. No strategy code runs and no
 counted. The trial log records `beside_mix_seconds`. When the outlook is unavailable, so is this.
 `search_ledger` leaves it out of a strategy's card, as it does the outlook. Five-minute backtests
 have their own version ([intraday-simulator.md](intraday-simulator.md#comparisons-and-stress)).
+
+### Beside the recorded strategies
+
+`overlap` (`engine/tools/overlap.py`) says how closely the strategy's daily results follow those of
+the strategies on the record. Two strategies that hold different funds can still be near copies in
+their results, so it compares results and not holdings. For the five closest it gives the
+correlation of the daily edge, each strategy's return less that of the fixed mix at its own average
+weights, and of the daily returns. The rows are ordered by the first. The second is high for any
+two strategies that are mostly invested.
+
+- Only strategies of the run's own store, seen through a day no later than its cap, are compared.
+  Each is run again as it was recorded, on the run's own data and account, from its own first
+  measured day. Its recorded results, evaluations, holdout tests and paper accounts are not read.
+- The days compared are those on which both were measured, at least 250 of them.
+- Each strategy is run once. Its daily returns and edges are kept in the instance's cache, under
+  `cache/strategy_days/`, in a folder named by the data, the cap, the account's settings, the way the edge is
+  measured and the engine's commit. When one of these changes, the next backtest runs them all again. The
+  five newest folders are kept, and `research purge-data` clears them with the rest of the cache.
+- One backtest starts no more recorded strategies after 60 seconds. `left_out` counts those that
+  wait for a later backtest, those that share too few days, and those that could not be run.
+- These runs count no trial. The trial log records `overlap_seconds` and `overlap_simulations`.
+
+It is on daily bars only. `search_ledger` leaves it out of a strategy's card, as it does the outlook.
 
 ### The outlook
 
