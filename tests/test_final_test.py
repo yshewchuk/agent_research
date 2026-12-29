@@ -134,7 +134,8 @@ def seen_by_agents(inst, found, monkeypatch) -> str:
 
 def test_agents_get_the_same_replies_whatever_the_test_showed(inst, monkeypatch):  # noqa: F811
     seen = {name: seen_by_agents(inst, found, monkeypatch) for name, (found, _) in RISKY.items()}
-    assert len(set(seen.values())) == 2                       # without figures of development in the record, and with them
+    for whole in (True, False):                               # records with the figures of development, and without them
+        assert len({text for name, text in seen.items() if ("figures" in RISKY[name][0]) is whole}) == 1
     for text in seen.values():
         assert "tested" in text and "How it went is not shown" in text
         assert not any(word in text for word in ("rejected", ': "passed"', "ev-0001 passed", "clears_bar", "yearly_result",
