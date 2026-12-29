@@ -2220,6 +2220,12 @@ figures down over all markets.
 
 ### The proof
 
+**The figures here, in the tuning table above and under [simulated developers](#simulated-developers-and-power) are from version 2 of the
+generator.** Its answers took a band, a lead and the fund held over from the development bars. Those of version 3 start the unseen bars from
+cash, as a strategy handed in does. The markets are the same. On 40 of them worked out both ways, 32 of which pay, the best strategy's result
+changed on 10, by 0.7 points a year at most, and every market was accepted at the same deal. The scores of the simulated developers rose by
+0.001 on average and moved by 0.03 at most, on one market. Scorecards of the two versions are not compared.
+
 Three strategies are worked out for each market from what is planted, **from all its real cards, confirmed or not**. So the scale is the
 same for a set-up whose developers may read confirmed signals only and for one that lets them read more. Their settings are chosen by what
 is planted and not by the prices, so none is the luckiest of many. What each earns a year over its fixed mix, after costs, on the unseen
@@ -2266,7 +2272,7 @@ The score counts by market and not by kind of card.
 ### Simulated developers and power
 
 ```sh
-uv run python -m tests.study_mixed_bench --markets 80 --keep rows.jsonl
+uv run python -m tests.study_mixed_bench --markets 240 --keep rows.jsonl
 uv run python -m tests.study_mixed_bench --part gates --markets 20 --keep gates.jsonl
 ```
 
