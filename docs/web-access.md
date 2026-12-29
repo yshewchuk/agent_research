@@ -94,6 +94,8 @@ is never less than *s*. A source older than the test takes nothing off.
   test that would be enough is searched with the *d* of each length: *n* grows and *s* does not, so a longer test loses less. The owner's report gives
   *d* and the figures of the test before and after the source's date.
 
+The [expected strength](ranking.md#ideas-from-the-web) of a signal does not use *d*: there the years its source can have seen count as searched years.
+
 The deduction stays what it was at registration, so a later change of `source_discount` does not change the status of an old
 card. A strategy is judged by the setting in force at its evaluation.
 

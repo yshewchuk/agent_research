@@ -7,6 +7,8 @@ they know no more than the session may: a card counts only when everything on it
 A later one is left out of the whole calculation, so it moves neither its own strength nor what the ranking learns from the
 store. Results on new days, paper accounts, final tests and evaluations are not on the cards and are never read.
 
+The years of its test that the web source of an idea can have seen count as searched years, as in the list (evidence.py, `split`).
+
 The list's check of its own figures is not made here. It takes most of a minute and changes no strength.
 """
 from __future__ import annotations
