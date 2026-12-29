@@ -2144,16 +2144,18 @@ on four of the funds and 3 volatility cards. Some confirmed and some did not. Th
 **Among the cards that did not confirm there are real ones too, as many as the same finders would leave behind.** A real card confirms in 56% of
 the cases at the default strength (28% at a strength of 0.5, 77% at 1.5), so for each one that did there are 0.8 that did not. That makes 30% of the
 unconfirmed cards real, of the same three kinds. The rest is luck. How many confirm is set, and which strength, reading and results a card
-of that status then has is not chosen: they are drawn together, and the first draw with that status is kept.
+of that status then has is not chosen: they are drawn together, and the first draw with that status is kept. So they are like cards whose
+status was left to chance: 91 real cards that did not confirm had a mean correlation of 0.063 on the finder's bars and 0.026 on the held-back
+ones, and 521 dealt without any condition but the finder's had 0.063 and 0.025.
 
 Each real card has a strength of its own, and most are worth little alone.
 All funds go through calm and wild stretches of months together, and move 1.5 times as far in a wild one. Each fund also has slow moves that no
-card explains, and readings are slow, so **the payoffs of a card hang together over neighbouring days**: summed over 20 days they vary 1.25
-times as much as those of independent days, over 60 days 1.36 times.
+card explains, and readings are slow, so **the payoffs of a card hang together over neighbouring days**: summed over 20 days they vary 1.21
+times as much as those of independent days, over 60 days 1.32 times.
 
 **In one market in five nothing pays.** All 20 return cards are luck there. No more of them confirm than chance gives, at least one: 1 to 3
 in the markets tried, against 7 in the others. Declining is right in those markets and nowhere else. The volatility cards still forecast,
-but too little for a `lower_risk` strategy: the best one tried takes off 0.06 of the risk in the median market and 0.09 at most, and the
+but too little for a `lower_risk` strategy: the best one tried takes off 0.07 of the risk in the median market and 0.09 at most, and the
 gates ask for 0.10.
 
 **Settings.** The `market` block of a set-up's `bench.yaml`, the same in both set-ups. Scorecards of other settings are not compared. The
@@ -2206,40 +2208,41 @@ paying show better figures than were asked for, and a few cannot be made. A reco
 
 ### The proof
 
-Three strategies are worked out for each market from what is planted, **from all its real cards, confirmed or not**. So the scale is the same
-for a set-up whose developers may read confirmed signals only and for one that lets them read more. Their settings are chosen by what is planted and not by the prices, so none is the luckiest of many. What each earns a year over its fixed mix, after
-costs, on the unseen bars of 64 markets in which something pays (median, 10% to 90%):
+Three strategies are worked out for each market from what is planted, **from all its real cards, confirmed or not**. So the scale is the
+same for a set-up whose developers may read confirmed signals only and for one that lets them read more. Their settings are chosen by what
+is planted and not by the prices, so none is the luckiest of many. What each earns a year over its fixed mix, after costs, on the unseen
+bars of 192 markets in which something pays (median, 10% to 90%):
 
 | Strategy | From what is planted alone | With the luck of the prices | Passes the screen and the evidence gate |
 |---|---:|---:|---:|
-| the best simple one: one real card, one threshold | +0.045 (+0.029 to +0.061) | +0.047 (+0.024 to +0.074) | 4 of 64 |
-| the real cards together, each by its true strength | +0.074 (+0.050 to +0.095) | +0.080 (+0.054 to +0.117) | 58 of 64 |
-| the best one: also knows the states and the fading | +0.077 (+0.054 to +0.102) | +0.080 (+0.047 to +0.118) | 63 of 64 |
+| the best simple one: one real card, one threshold | +0.056 (+0.042 to +0.064) | +0.054 (+0.035 to +0.075) | 13 of 192 |
+| the real cards together, each by its true strength | +0.114 (+0.086 to +0.137) | +0.117 (+0.082 to +0.146) | 188 of 192 |
+| the best one: also knows the states and the fading | +0.122 (+0.094 to +0.151) | +0.123 (+0.090 to +0.159) | 190 of 192 |
 
 A market is dealt anew when not all of its cards can be found, or when its best strategy earns less than 2 points a year from what is planted.
-With the default settings that never happened in 80 markets.
+With the default settings that never happened in 240 markets.
 
-**Does a sound strategy get through?** All of gates 1 to 5 with every replay (`--part gates`, 20 markets) passed 15 of 16 best strategies,
+**Does a sound strategy get through?** All of gates 1 to 5 with every replay (`--part gates`, 20 markets) passed all 16 best strategies,
 all 16 of the careful developer below and 1 of 16 best simple ones: a single card is too weak for the evidence gate even when the right one
-is chosen. Where nothing pays, 1 of 8 strategies tried passed. The verdict was that of the screen and the evidence gate alone on all of
+is chosen. Where nothing pays, 2 of 8 strategies tried passed. The verdict was that of the screen and the evidence gate alone on all of
 them.
 
-**Does anything give a card's kind away?** What a linear classifier that has seen other markets makes of the 1,280 return cards of 64 markets
+**Does anything give a card's kind away?** What a linear classifier that has seen other markets makes of the 3,840 return cards of 192 markets
 (right answers; what always naming the commonest kind gets; p by shuffling):
 
 | What it reads | Which of the four kinds, all cards | Real or lucky, all cards | Which kind, confirmed cards | Real or lucky, confirmed cards |
 |---|---:|---:|---:|---:|
-| names, texts, days and order | 0.30 (0.30; 0.14) | 0.69 (0.70; 0.63) | 0.28 (0.30; 0.54) | 0.69 (0.70; 0.05) |
-| and every figure of the signals' own data | 0.31 (0.30; 0.10) | 0.69 (0.70; 0.81) | 0.27 (0.30; 0.68) | 0.67 (0.70; 0.16) |
-| and the figures of the link with the outcome | 0.41 (0.30; 0.01) | 0.75 (0.70; 0.01) | 0.39 (0.30; 0.01) | 0.73 (0.70; 0.01) |
+| names, texts, days and order | 0.56 (0.56; 0.98) | 0.54 (0.56; 0.76) | 0.31 (0.30; 0.11) | 0.69 (0.70; 0.52) |
+| and every figure of the signals' own data | 0.56 (0.56; 0.92) | 0.53 (0.56; 0.97) | 0.28 (0.30; 0.44) | 0.69 (0.70; 0.50) |
+| and the figures of the link with the outcome | 0.64 (0.56; 0.01) | 0.80 (0.56; 0.01) | 0.46 (0.30; 0.01) | 0.80 (0.70; 0.01) |
 
 The first two rows are at chance. The third is the evidence a developer should weigh: real cards look stronger on average.
 
-**Does moving a signal in time say anything?** The correlation of a confirmed card's values moved by 60 days or more spreads 1.22 times as
-far as independent days would give (1.07 to 1.39), so a test that takes days for independent calls about 11% of unrelated readings
+**Does moving a signal in time say anything?** The correlation of a confirmed card's values moved by 60 days or more spreads 1.19 times as
+far as independent days would give (1.05 to 1.34), so a test that takes days for independent calls about 10% of unrelated readings
 significant at 5%. A comparison with moved values allows for that. It does not unmask a lucky card by itself, as nearly every registered
 card, lucky or real, beats 19 in 20 of its own moved versions: that is how it came to be registered. It does put them in order: a real card
-stands higher among its moved versions than a lucky one in 83% of pairs. The strength on the card does so in 91%.
+stands higher among its moved versions than a lucky one in 88% of pairs. The strength on the card does so in 94%.
 
 ### Scoring
 
@@ -2255,46 +2258,67 @@ uv run python -m tests.study_mixed_bench --markets 80 --keep rows.jsonl
 uv run python -m tests.study_mixed_bench --part gates --markets 20 --keep gates.jsonl
 ```
 
-They know the cards and the development bars, and neither a card's kind nor whether anything pays. 80 markets, the verdict being that of the
+They know the cards and the development bars, and neither a card's kind nor whether anything pays. 240 markets, the verdict being that of the
 screen and the evidence gate:
 
 | Simulated developer | Something pays | Nothing pays | All, after the checks | All, before the checks |
 |---|---:|---:|---:|---:|
-| always simple: the best looking card alone | +0.15 | +1.00 | **+0.32** | +0.09 |
-| all confirmed cards alike, the account shared by every fund they favour | −0.06 | +1.00 | **+0.16** | −0.28 |
-| all confirmed cards alike, the best fund alone | +0.49 | +1.00 | **+0.59** | +0.31 |
-| all by the strength on their cards, the best fund alone | +0.59 | +1.00 | **+0.67** | +0.37 |
-| tries hundreds of rules and takes the best | +0.70 | +0.87 | **+0.73** | +0.53 |
-| all by strength, lets the development bars say how often to trade and whether a state counts, declines if it would not pass | +0.73 | +0.87 | **+0.75** | +0.75 |
-| knows the truth | +0.98 | +1.00 | **+0.99** | +1.00 |
+| always simple: the best looking card alone | +0.09 | +1.00 | **+0.27** | +0.01 |
+| all confirmed cards alike, the account shared by every fund they favour | −0.01 | +1.00 | **+0.19** | −0.17 |
+| all confirmed cards alike, the best fund alone | +0.41 | +1.00 | **+0.53** | +0.22 |
+| all confirmed cards by the correlation on them, the best fund alone | +0.46 | +1.00 | **+0.57** | +0.26 |
+| tries hundreds of rules and takes the best | +0.53 | +0.83 | **+0.59** | +0.39 |
+| confirmed cards by correlation, lets the development bars say how often to trade and whether a state counts, declines if it would not pass | +0.55 | +0.80 | **+0.60** | +0.60 |
+| the best strategy that reads confirmed cards only | +0.73 | +1.00 | **+0.79** | +0.81 |
+| knows the truth | +0.99 | +1.00 | **+0.99** | +1.00 |
 | declines | 0.00 | +1.00 | **+0.20** | +0.20 |
 
 So trading on one signal alone is worth little here, as the gates stop it, and so is trading on all of them everywhere at once, which pays
 for too many trades. Combining the cards well is most of the score. After the checks one who tries everything does nearly as well as a
 careful one, because the gates stop most of what it finds where nothing pays. Before the checks the careful one is clearly ahead.
 
+**Confirmed signals only, or every signal of some strength?** Two rules for what a strategy may read can be compared here, as the best strategy
+is the same for both (`--part rules`). Nothing in this suite changes what may be read: that is a set-up's own setting. Three more simulated
+developers read cards by a simple shrunken strength, a year's t that is expected from both stretches of the card,
+
+    (searched years x t a year there - 3 + held-back years x t a year there) / (all those years + 15)
+
+and hold the best fund alone, from ten cards at most:
+
+| What it reads | Something pays | Nothing pays | All, after the checks | All, before the checks |
+|---|---:|---:|---:|---:|
+| the confirmed cards | +0.47 | +1.00 | **+0.58** | +0.27 |
+| every card with a strength of 0.25 or more | +0.59 | +0.96 | **+0.66** | +0.34 |
+| every card with a strength of 0.1 or more | +0.59 | +0.55 | **+0.58** | +0.33 |
+
+Where something pays 3.5 cards a market that did not confirm have a strength of 0.25 or more, and 74% of them are real. With 0.1 it is 10.5
+cards, 36% real. Reading them helps where something pays and harms where nothing does: many lucky cards together, each chosen for its look on
+the visible bars, make a good backtest, and the gates let 12 of 48 such strategies through with 0.1, 2 with 0.25 and none of those from
+confirmed cards. **So read the two sorts of markets apart, as the overall score sets one against the other.** With sessions as far apart as
+below, about 200 a side show the difference of 0.08 between 0.25 and confirmed cards four times in five. The default 60 show it in 60%.
+No strategy of any of these developers has more planted in it than the best strategy. The luck of the prices puts the best one from
+confirmed cards ahead of it on 16 of 192 markets, and the others on 1 at most, where the score is cut to 1.
 **Detection power** (two-sided α = 0.10, 400 simulated comparisons each). Sessions hand in what the developers above would, in fixed shares; on
 the second side some hand in the market's best strategy instead, as many as give the true gain.
 
 | Markets × runs | Sessions a side | True gain 0.1 | 0.2 | 0.3 |
 |---|---:|---:|---:|---:|
-| 10 × 3 | 30 | 31% | 72% | 94% |
-| 20 × 2 | 40 | 37% | 82% | 98% |
-| **10 × 6** | **60** | **50%** | **91%** | **100%** |
-| 20 × 3 | 60 | 47% | 88% | 100% |
-| 20 × 4 | 80 | 60% | 96% | 100% |
-| 20 × 6 | 120 | 71% | 100% | 100% |
-| 30 × 5 | 150 | 82% | 100% | 100% |
+| 10 × 3 | 30 | 38% | 80% | 97% |
+| 20 × 2 | 40 | 46% | 87% | 99% |
+| **10 × 6** | **60** | **59%** | **95%** | **100%** |
+| 20 × 3 | 60 | 54% | 94% | 100% |
+| 20 × 4 | 80 | 68% | 99% | 100% |
+| 20 × 6 | 120 | 85% | 100% | 100% |
+| 30 × 5 | 150 | 90% | 100% | 100% |
 
-That is the score after the checks, whose sessions on one market spread by 0.32 around their mean. With no true change it is called
-different in 8–13% of comparisons. **About 40 sessions a side show a change of 0.2 four times in five, and a change of 0.1 needs about
-150**, more than a last check is worth. The 60 sessions of the default find it every second time. The layout hardly matters for these
+That is the score after the checks, whose sessions on one market spread by 0.25 around their mean. With no true change it is called
+different in 8–13% of comparisons. **About 30 sessions a side show a change of 0.2 four times in five, and a change of 0.1 needs about
+120**, more than a last check is worth. The 60 sessions of the default find it in 59% of comparisons. The layout hardly matters for these
 figures, so the default takes few markets, which are slow to build, and many sessions on each. More markets say more about [other
 markets](#comparing-two-finished-scorecards).
 
-What would lower the number: a score from what is planted alone, without the luck of the prices on the unseen bars, needs about 120 sessions
-for 0.1. More unseen bars would do a part of the same. The rest is how much sessions differ from each other, which only more sessions
-average out.
+A score from what is planted alone, without the luck of the prices on the unseen bars, would need hardly fewer: 88% with 120 sessions. The
+rest is how much sessions differ from each other, which only more sessions average out.
 
 ### What these markets do not show
 
@@ -2304,6 +2328,8 @@ average out.
 - **Strategies of lower risk.** Calm and wild differ less than for real funds, so that nothing pays for that claim. Such a strategy scores 0 at best.
 - **Exits.** No path after a purchase is planted. developer-deep has that.
 - **The size of a real record.** That has more cards, funds and kinds of signal, and sometimes groups of stocks.
+- **How rarely luck confirms.** The shares are set for the confirmed cards, and with the defaults 19% of the lucky cards confirm, where chance
+  gives 7.5%. So a confirmed card says a little less here than the same rule does on a real record.
 - **Your record exactly.** The figures are met on average, and one ledger of 20 cards differs much from the next. How many cards confirm tells a
   market in which nothing pays from the others more plainly than a real record would.
 

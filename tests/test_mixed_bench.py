@@ -18,7 +18,7 @@ from engine.agents.graded_scorecard import compare_scorecards, format_comparison
 from engine.agents.mixed_market import (CARDS, DEV_BARS, FADING, FINDER_UNSEEN_BARS, GENERATOR_VERSION, HOLDOUT_BARS, KINDS, LUCKY, NOTHING, PAYS,
                                         RETURN_CARDS, SIGNAL_FUNDS, SITUATIONS, STATE, STEADY, SUITE, UNSEEN_BARS, _cards, market_plan,
                                         proven_market, settings_from, settled_market)
-from engine.agents.mixed_scoring import Holding, Rule, Term, code_of, inputs_of, paid_on, place_of, planted_edge, rules_of, truth_of, values_of, weights_of
+from engine.agents.mixed_scoring import Holding, Rule, Term, best_cards, code_of, inputs_of, paid_on, place_of, planted_edge, rules_of, truth_of, values_of, weights_of
 from engine.agents.session_review import review_sessions
 from engine.cli import main
 from engine.gates import CLAIMS, RETURN, cut_inputs
@@ -57,8 +57,8 @@ def test_every_market_has_the_same_shape_and_shows_no_kind(made):
         assert len({s.symbol for s in market.signals}) == SIGNAL_FUNDS and len({s.title for s in market.signals}) == CARDS
         words = (*KINDS, *SITUATIONS, "fade", "calm", "wild", "unconfirmed")
         assert not any(word in repr((s.code, s.title, s.predicts, s.reason)).lower() for s in market.signals for word in words)
-    kinds = {key: Counter(c.kind for c in market.cards.values()) for key, (_, market) in made.items()}
-    assert set(kinds["bound"]) & set(KINDS) == {FADING, STATE} and kinds[NOTHING][LUCKY] == RETURN_CARDS
+    kinds = {key: Counter((c.kind, c.confirmed) for c in market.cards.values() if c.slot < RETURN_CARDS) for key, (_, market) in made.items()}
+    assert {kind for kind, confirmed in kinds["bound"] if confirmed} == {FADING, STATE} and {kind for kind, _ in kinds[NOTHING]} == {LUCKY}
 
 
 def test_a_seed_gives_the_same_market_and_its_development_bars_do_not_hang_on_the_unseen_ones(made):
@@ -154,9 +154,10 @@ def test_the_best_strategy_earns_the_most_of_what_is_planted_and_none_does_where
 def test_the_truth_reads_every_real_card_and_so_is_the_same_for_all_rules_of_reading(truths):
     """What confirmed cards alone could reach is less, and never the yardstick."""
     market, inputs, values, truth = truths[PAYS]
-    assert {t.role for t in truth.rules["best"].terms} == {r for r, c in market.cards.items() if c.real}
+    read = [t.role for t in truth.rules["best"].terms]
+    assert read == [s.role for s in best_cards(market)][:len(read)] and any(not market.cards[r].confirmed for r in read)
     fewer = truth_of(market, inputs, values, confirmed=True)
-    assert {t.role for t in fewer.rules["best"].terms} == {r for r, c in market.cards.items() if c.real and c.confirmed}
+    assert all(market.cards[t.role].real and market.cards[t.role].confirmed for r in fewer.rules.values() for t in r.terms)
     assert 0.0 < fewer.planted["best"] < truth.planted["best"]
 
 

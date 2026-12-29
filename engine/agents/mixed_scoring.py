@@ -138,7 +138,8 @@ def best_cards(market: MixedMarket, confirmed: bool = False) -> list[SignalSpec]
 
 
 def rules_of(market: MixedMarket, values: dict[str, np.ndarray], confirmed: bool = False) -> dict[str, list[Rule]]:
-    """What is tried for each of the three. The weights are what a card pays, in basis points a day a unit of its reading."""
+    """What is tried for each of the three. The weights are what a card pays, in basis points a day a unit of its reading. The best one
+    reads as many of the strongest cards as earn the most: a weak one on another fund can cost more in trades than it brings."""
     signs, roles = signs_of(market), {c.slot: r for r, c in market.cards.items()}
     simple, together, best = [], [], []
     for spec in best_cards(market, confirmed):
@@ -155,7 +156,7 @@ def rules_of(market: MixedMarket, values: dict[str, np.ndarray], confirmed: bool
         return {}
     return {"simple": [r for t in simple for r in tuned(Rule(f"simple: {t.role}", (t,)), values)],
             "together": tuned(Rule("the real cards by their strength", tuple(together)), values),
-            "best": tuned(Rule("knows the truth", tuple(best)), values)}
+            "best": [r for n in range(1, len(best) + 1) for r in tuned(Rule("knows the truth", tuple(best[:n])), values)]}
 
 
 def paid_on(market: MixedMarket, funds: tuple[str, ...]) -> np.ndarray:
