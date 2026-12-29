@@ -78,6 +78,9 @@ SPENDING_TOOLS = ("stock_group", "explore", "chart", "test_signal", "check_const
 ENGINE_FAILURES = ("EngineError", "RunnerError")          # error types whose text is the engine's, not the code's
 MAX_PARALLEL_CALLS = 4
 M_TRIM_THRESHOLD, M_MMAP_THRESHOLD = -1, -3               # malloc.h
+# Claude Code shows a session only the first 2,000 characters of a reply longer than 50,000, and saves the rest to a file
+# that these sessions cannot read. A tool may ask for more in its definition; 500,000 is the most that is granted.
+WHOLE_REPLIES = {"anthropic/maxResultSizeChars": 500_000}
 LARGE_BLOCK = 1 << 20                                     # bytes
 KEPT_IN_A_CALL = 32 << 20                                 # bytes, for each of the C library's pools
 
@@ -739,7 +742,7 @@ def tool_definitions(role: str, store: str | None = None, record: dict | None = 
     definitions = []
     for name in tools_for(role, record):
         if name == "stock_group":
-            definitions.append(types.Tool(name=name, description=stock_groups.DESCRIPTION, input_schema=stock_groups.SCHEMA))
+            definitions.append(types.Tool(name=name, description=stock_groups.DESCRIPTION, input_schema=stock_groups.SCHEMA, _meta=WHOLE_REPLIES))
             continue
         description = ROLE_DESCRIPTIONS.get((role, name), TOOL_SPECS[name]["description"])
         schema = TOOL_SPECS[name]["schema"]
@@ -784,7 +787,7 @@ def tool_definitions(role: str, store: str | None = None, record: dict | None = 
             elif name == "register_signal":
                 schema = deepcopy(schema)
                 schema["properties"]["predicts"] = _text("What it predicts and over which window.", 500)
-        definitions.append(types.Tool(name=name, description=description, input_schema=schema))
+        definitions.append(types.Tool(name=name, description=description, input_schema=schema, _meta=WHOLE_REPLIES))
     return definitions
 
 
