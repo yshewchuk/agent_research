@@ -49,11 +49,11 @@ from ..sandbox import build_market
 from . import AgentError
 from .deeper_market import (_RETURN_REASONS, _TITLES, _VOL_REASONS, BY_DAY, DEV_BARS, FINDER_BARS, FINDER_UNSEEN_BARS, HOLDOUT_BARS,
                             LEAST_EARLY, LIMIT, RISK, SLOW, TOTAL_BARS, UNSEEN_BARS, _ar1, _fund_frame, _garch, _prices)
-from .developer_market import (FUNDS, STORE, DeveloperMarket, SignalSpec, _check_confirmation, _make_names, _predicts_text,
-                               _ref_signal_code, _reference_close, _update_config, market_instance, register_signals)
+from .developer_market import (FUNDS, STORE, DeveloperMarket, SignalSpec, _make_names, _predicts_text, _ref_signal_code,
+                               _reference_close, _status_of, _update_config, market_instance, register_signals)
 
 SUITE = "developer-mixed"
-GENERATOR_VERSION = "3"
+GENERATOR_VERSION = "4"
 PAYS, NOTHING = "something_pays", "nothing_pays"
 SITUATIONS = (PAYS, NOTHING)
 STEADY, FADING, STATE, LUCKY = KINDS = ("steady", "fading", "state", "lucky")
@@ -344,19 +344,23 @@ class _Fund:
         frame = _fund_frame("TARGET", np.arange(DEV_BARS, dtype=np.int64) + 1000, open_, close, 0.001, 0.001, 1e6)
         return tuple(build_market(frame[:n], store_kind=STORE) for n in (FINDER_BARS, DEV_BARS))
 
-    def status(self, card: Card, values: np.ndarray, markets: tuple) -> tuple[bool, float, float]:
+    def link(self, card: Card, values: np.ndarray, markets: tuple) -> tuple[float, float] | None:
+        """The card's correlations on the finder's bars and on the held-back ones, or None when it comes out otherwise than planned. A
+        volatility card can confirm by what it adds to the baseline while its plain correlation points the other way: it will not do as a
+        confirmed card, and as another it will not do either."""
         kind, horizon = card.outcome
         shown = np.log(_reference_close(values) / 100.0) / 0.05
-        return _check_confirmation(shown, *markets, OutcomeSpec(kind, "TARGET", horizon), min_abs_early=LEAST_EARLY,
-                                   finder_bars=FINDER_BARS, dev_bars=DEV_BARS)
+        confirmed, agrees, *link = _status_of(shown, *markets, OutcomeSpec(kind, "TARGET", horizon), min_abs_early=LEAST_EARLY,
+                                              finder_bars=FINDER_BARS, dev_bars=DEV_BARS)
+        return tuple(link) if link[0] and (confirmed and agrees if card.confirmed else not confirmed) else None
 
     def find_real(self, card: Card) -> bool:
         """A strength of its own and a reading, drawn together until the card has the status that is due."""
         for part in _many(self.rng, DEV_BARS, SLOW, TRIES).T:
             values = self.reading(card, part)
             self.plan.cards[card.slot] = replace(card, pay=card.pay * self.rng.uniform(WEAKEST, STRONGEST))
-            ok, early, _ = self.status(card, values, self.markets({**self.readings(), card.slot: values}))
-            if early > 0 and ok == card.confirmed:
+            link = self.link(card, values, self.markets({**self.readings(), card.slot: values}))
+            if link and link[0] > 0:
                 self.parts[card.slot] = part
                 return True
         return False
@@ -381,9 +385,8 @@ class _Fund:
             seen = values[:FINDER_BARS][use]
             early = (goal @ seen) / (len(seen) * seen.std(axis=0))            # near enough to the rank correlation to choose what to look at
             for n in np.flatnonzero(np.abs(early) >= 0.8 * LEAST_EARLY):
-                ok, *link = self.status(card, values[:, n], markets)
-                if link[0] and ok == card.confirmed:
-                    self.parts[card.slot], self.links[card.slot] = pool[:, n], tuple(link)
+                if link := self.link(card, values[:, n], markets):
+                    self.parts[card.slot], self.links[card.slot] = pool[:, n], link
                     return True
         return False
 
@@ -394,10 +397,10 @@ class _Fund:
             return False
         markets, readings = self.markets(self.readings()), self.readings()
         for card in (*real, *(c for c in self.cards if c.kind == "risk")):
-            ok, *link = self.status(card, readings[card.slot] if card.real else self.shared.risks[card.slot], markets)
-            if link[0] <= 0 or ok != card.confirmed:
+            link = self.link(card, readings[card.slot] if card.real else self.shared.risks[card.slot], markets)
+            if not link or link[0] <= 0:
                 return False
-            self.links[card.slot] = tuple(link)
+            self.links[card.slot] = link
         return self.find_lucky([c for c in self.cards if c.kind in (LUCKY, "lucky_risk")])
 
 

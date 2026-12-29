@@ -138,25 +138,29 @@ def _payer(market: MixedMarket, role: str) -> float:
     return card.pay * (float(market.left[DEV_BARS:].mean()) if card.kind == FADING else 1.0)
 
 
+def real_cards(market: MixedMarket, confirmed: bool = False) -> list[SignalSpec]:
+    """The real return cards, or the `confirmed` ones of them, the strongest first."""
+    return sorted((s for s in market.signals if (c := market.cards[s.role]).real and c.confirmed >= confirmed), key=lambda s: -_payer(market, s.role))
+
+
 def best_cards(market: MixedMarket, confirmed: bool = False) -> list[SignalSpec]:
-    """The real return cards, or the `confirmed` ones of them, the strongest first, as many as one strategy may read with their
-    volatility cards."""
-    cards = sorted((s for s in market.signals if (c := market.cards[s.role]).real and c.confirmed >= confirmed), key=lambda s: -_payer(market, s.role))
+    """As many of them, the strongest first, as one strategy may read with their volatility cards."""
+    cards = real_cards(market, confirmed)
     while len(cards) + len({market.cards[s.role].state[0] for s in cards if market.cards[s.role].kind == STATE}) > MAX_SIGNALS:
         cards.pop()
     return cards
 
 
 def rules_of(market: MixedMarket, values: dict[str, np.ndarray], confirmed: bool = False) -> dict[str, list[Rule]]:
-    """What is tried for each of the three. The weights are what a card pays, in basis points a day a unit of its reading. The best one
-    reads as many of the strongest cards as earn the most: a weak one on another fund can cost more in trades than it brings."""
-    signs, roles = signs_of(market), {c.slot: r for r, c in market.cards.items()}
-    simple, together, best = [], [], []
+    """What is tried for each of the three, each within the signals that a strategy of its own may read. The weights are what a card pays,
+    in basis points a day a unit of its reading. The best one reads as many of the strongest cards as earn the most: a weak one on
+    another fund can cost more in trades than it brings."""
+    signs, roles, cards = signs_of(market), {c.slot: r for r, c in market.cards.items()}, real_cards(market, confirmed)
+    simple = [Term(s.role, s.symbol, float(signs[s.role])) for s in cards]
+    together = [Term(s.role, s.symbol, 1e4 * signs[s.role] * _payer(market, s.role)) for s in cards[:MAX_SIGNALS]]
+    best = []
     for spec in best_cards(market, confirmed):
-        card, weight = market.cards[spec.role], 1e4 * signs[spec.role]
-        simple.append(Term(spec.role, spec.symbol, float(signs[spec.role])))
-        together.append(Term(spec.role, spec.symbol, weight * _payer(market, spec.role)))
-        state = None
+        card, weight, state = market.cards[spec.role], 1e4 * signs[spec.role], None
         if card.kind == STATE:
             shown_by_card = roles[card.state[0]]
             state = shown_by_card, float(card.state[1] * signs[shown_by_card])

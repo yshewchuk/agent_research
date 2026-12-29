@@ -225,32 +225,41 @@ def _make_names(rng: np.random.Generator, count: int) -> list[str]:
     return names
 
 
-def _check_confirmation(values: np.ndarray, finder_md, dev_md, spec: OutcomeSpec, min_abs_early: float = 0.035,
-                        finder_bars: int = FINDER_BARS, dev_bars: int = DEV_BARS) -> tuple[bool, float, float]:
-    """Exact confirmation check, by the rule for what `spec` predicts, matching `engine/tools/signals.py` + `engine/heldback.py`."""
+def _check_confirmation(*args, **sizes) -> tuple[bool, float, float]:
+    """(whether the card confirms and points the way it says, its correlation on the finder's bars and on the held-back ones), of what
+    `_status_of` takes."""
+    confirmed, agrees, early, held = _status_of(*args, **sizes)
+    return confirmed and agrees, early, held
+
+
+def _status_of(values: np.ndarray, finder_md, dev_md, spec: OutcomeSpec, min_abs_early: float = 0.035,
+               finder_bars: int = FINDER_BARS, dev_bars: int = DEV_BARS) -> tuple[bool, bool, float, float]:
+    """Exact confirmation check, by the rule for what `spec` predicts, matching `engine/tools/signals.py` + `engine/heldback.py`: whether
+    the engine confirms the card, whether what it is judged by points the way of its correlation on the finder's bars, that correlation
+    and the held-back one."""
     y_f = outcome_values(finder_md, spec)
     x_f = values[:finder_bars]
     ok_f = np.isfinite(x_f) & np.isfinite(y_f)
     if int(ok_f.sum()) < max(100, MIN_INDEPENDENT_WINDOWS * spec.horizon):
-        return False, 0.0, 0.0
+        return False, False, 0.0, 0.0
     early = spearman(x_f[ok_f], y_f[ok_f])
     if early is None or not math.isfinite(early) or abs(early) < min_abs_early:
-        return False, 0.0, 0.0
+        return False, False, 0.0, 0.0
     y_h = outcome_values(dev_md, spec)[finder_bars:]
     x_h = values[finder_bars:dev_bars]
     ok_h = np.isfinite(x_h) & np.isfinite(y_h)
     if int(ok_h.sum()) < 100:
-        return False, float(early), 0.0
+        return False, False, float(early), 0.0
     late = spearman(x_h[ok_h], y_h[ok_h])
     if late is None or not math.isfinite(late):
-        return False, float(early), 0.0
+        return False, False, float(early), 0.0
     fst = heldback_stretch(finder_md, x_f, spec, 0)
     hst = heldback_stretch(dev_md, values[:dev_bars], spec, finder_bars)
     judged = heldback_judge(spec, fst, hst, late)
     dec = confirmation({"measurements": {"rank_correlation": early}, "unseen": {"judged": judged}})
     # a volatility card says which way it points from `early`: what it adds to the baseline must point there too
     agrees = judged.get("finder_result", early) * early > 0
-    return dec["status"] == CONFIRMED and agrees, float(early), float(late)
+    return dec["status"] == CONFIRMED, agrees, float(early), float(late)
 
 
 def _not_duplicate(values: np.ndarray, existing: list[np.ndarray], limit: float = 0.72) -> bool:

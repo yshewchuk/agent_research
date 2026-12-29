@@ -53,6 +53,15 @@ from engine.sim.declared import MAX_SIGNALS
 from tests.study_deeper_bench import CONSTRAINTS, view_of
 
 YEAR = 252
+NONE_PAYS = "Something pays in none of these markets, so there is nothing to show of"
+
+
+def paying(rows: list[dict], what: str) -> list[dict]:
+    """The rows of markets in which something pays; without any it says that `what` is left out."""
+    out = [r for r in rows if r["situation"] == PAYS]
+    if not out:
+        print(f"{NONE_PAYS} {what}")
+    return out
 
 
 # ---------- a quick backtest ----------
@@ -243,10 +252,11 @@ def developers_of(market: MixedMarket, bars: Bars, truth: Truth, ideas: dict[str
 
 
 def show_developers(rows: list[dict]) -> None:
-    pays = [r for r in rows if r["situation"] == PAYS]
-    print(f"{len(pays)} markets in which something pays, {len(rows) - len(pays)} in which nothing does; first deal in {sum(r['deal'] == 0 for r in rows)}")
-    print("The strategies of the truth: a year over the fixed mix on the unseen bars, median (10%..90%)")
-    for name in ("simple", "together", "best"):
+    print(f"{sum(r['situation'] == PAYS for r in rows)} markets in which something pays, {sum(r['situation'] == NOTHING for r in rows)} in which nothing does; "
+          f"first deal in {sum(r['deal'] == 0 for r in rows)}")
+    if pays := paying(rows, "the strategies of the truth"):
+        print("The strategies of the truth: a year over the fixed mix on the unseen bars, median (10%..90%)")
+    for name in ("simple", "together", "best") if pays else ():
         for key in ("planted", "unseen"):
             v = np.array([r["developers"]["known"][name][key] for r in pays])
             print(f"  {name:9s} {key:8s} {np.median(v):+.3f} ({np.quantile(v, .1):+.3f}..{np.quantile(v, .9):+.3f})"
@@ -267,8 +277,8 @@ def show_developers(rows: list[dict]) -> None:
 # ---------- cards that did not confirm ----------
 
 def show_rules(rows: list[dict], trials: int = 400) -> None:
-    pays, places = [r for r in rows if r["situation"] == PAYS], ((10, 6), (20, 6), (40, 6), (80, 6), (160, 6))
-    for title, some in (("where something pays", pays), ("in all markets", rows)):
+    pays, places = paying(rows, "real cards and the best strategy"), ((10, 6), (20, 6), (40, 6), (80, 6), (160, 6))
+    for title, some in (("where something pays", pays), ("in all markets", rows)) if pays else (("in all markets", rows),):
         cards = [c for r in some for c in r["strengths"]]
         for status, of in (("confirmed", [c for c in cards if c["confirmed"]]), ("others", [c for c in cards if not c["confirmed"]])):
             told = [f"{len(of) / len(some):.1f} a market, {np.mean([c['kind'] != LUCKY for c in of]):.0%} real ("
@@ -277,8 +287,9 @@ def show_rules(rows: list[dict], trials: int = 400) -> None:
                 over = [c["kind"] != LUCKY for c in of if c["strength"] >= least]
                 told.append(f"strength {least:g} or more: {len(over) / len(some):.1f}, {np.mean(over):.0%} real" if over else f"strength {least:g} or more: none")
             print(f"  {title:21s} {status:9s} " + "; ".join(told))
-    print("Ahead of the best strategy of the truth on the unseen bars, so cut to 1, where something pays; by what is planted")
-    for name in (SOUND, CONFIRMED_ONLY, *LEAST_STRENGTHS, BEST_CONFIRMED):
+    if pays:
+        print("Ahead of the best strategy of the truth on the unseen bars, so cut to 1, where something pays; by what is planted")
+    for name in (SOUND, CONFIRMED_ONLY, *LEAST_STRENGTHS, BEST_CONFIRMED) if pays else ():
         of = [(r["developers"]["handed"][name], r["developers"]["best"]) for r in pays if r["developers"]["handed"][name]["verdict"]]
         print(f"  {name:26s} {sum(h['measure'] > b['unseen'] for h, b in of)}/{len(of)}   {sum(h['planted_measure'] > b['planted'] for h, b in of)}/{len(of)}")
     rng, names, shares = np.random.default_rng(0), list(HABITS), np.array(list(HABITS.values()))
@@ -326,7 +337,10 @@ def show_power(rows: list[dict], trials: int = 400) -> None:
         for markets, runs in LAYOUTS:
             rates = []
             for gain in (0.0, 0.1, 0.2, 0.3):
-                changed, called = gain / (top - base), 0
+                if gain > top - base:                                  # more than there is to gain
+                    rates.append("   -")
+                    continue
+                changed, called = gain / (top - base) if gain else 0.0, 0
                 for _ in range(trials):
                     pairs = []
                     for m in rng.choice(len(table), markets, replace=markets > len(table)):
@@ -335,8 +349,8 @@ def show_power(rows: list[dict], trials: int = 400) -> None:
                         pairs.append((list(table[m, first]), list(table[m, second])))
                     verdict = compare_graded(pairs, deals=400)["verdict"]
                     called += verdict == "better" or (not gain and verdict == "worse")
-                rates.append(called / trials)
-            print(f"  {markets:3d} x {runs} = {markets * runs:3d}:  " + "  ".join(f"{r:4.0%}" for r in rates), flush=True)
+                rates.append(f"{called / trials:4.0%}")
+            print(f"  {markets:3d} x {runs} = {markets * runs:3d}:  " + "  ".join(rates), flush=True)
 
 
 # ---------- all of gates 1 to 5 ----------
@@ -408,7 +422,9 @@ def _told(cards: list[dict], key: str, labels: list[str], markets: list[int], sa
 
 
 def show_looks(rows: list[dict]) -> None:
-    cards = [(c, r["seed"]) for r in rows if r["situation"] == PAYS for c in r["look"]]
+    cards = [(c, r["seed"]) for r in paying(rows, "the kinds of cards") for c in r["look"]]
+    if not cards:
+        return
     print(f"{len(cards)} return cards of {len({s for _, s in cards})} markets in which something pays: how often a classifier names the kind (chance; p)")
     for key, title in LOOKS.items():
         said = []
@@ -422,11 +438,11 @@ def show_looks(rows: list[dict]) -> None:
 # ---------- moving a signal's values in time ----------
 
 def shifts_of(settled: Settled) -> list[dict]:
-    """For each confirmed return card: its rank correlation on the finder's bars, and its place among those of the same values moved by 60 bars
-    or more. And how payoffs of one day go with those of the days after."""
+    """For each confirmed return card, on the finder's bars: its rank correlation, and its place among those of the same values moved by 60
+    bars or more. And how payoffs of one day go with those of the days after."""
     out = []
     for fund in settled.funds.values():
-        after = outcome_values(fund.markets(fund.readings())[1], OutcomeSpec("forward_return", "TARGET", 1))
+        after = outcome_values(fund.markets(fund.readings())[0], OutcomeSpec("forward_return", "TARGET", 1))
         n = int(np.isfinite(after).sum())
         y = _ranks(after[:n])
         for card in fund.cards:
@@ -454,11 +470,14 @@ def _ahead(real: np.ndarray, lucky: np.ndarray) -> float:
 def show_shifts(rows: list[dict]) -> None:
     cards = [c for r in rows for c in r["shifts"]]
     real, lucky = ([c for c in cards if (c["kind"] == LUCKY) == no] for no in (False, True))
-    print(f"{len(real)} real and {len(lucky)} lucky confirmed return cards")
+    print(f"{len(real)} real and {len(lucky)} lucky confirmed return cards, on the finder's bars")
     print(f"  spread of the correlation of moved values, 1 where days are independent: {np.mean([c['wide'] for c in cards]):.2f} "
           f"({np.quantile([c['wide'] for c in cards], .1):.2f}..{np.quantile([c['wide'] for c in cards], .9):.2f})")
     print("  variance of payoffs summed over 5, 20 and 60 days, 1 where days are independent: "
           + ", ".join(f"{np.mean([c['blocks'][i] for c in cards]):.2f}" for i in range(3)))
+    if not real or not lucky:
+        print("  Without cards of both sorts there is nothing to compare.")
+        return
     print(f"  as good a place among the moved ones as 1 in 20: {np.mean([c['place'] <= .05 for c in real]):.0%} of the real, {np.mean([c['place'] <= .05 for c in lucky]):.0%} of the lucky")
     for key, sign in (("shown", 1), ("place", -1)):
         print(f"  a real card is ahead of a lucky one by {'its strength' if sign > 0 else 'its place among the moved ones'}: "
@@ -572,7 +591,7 @@ def tune(goal: dict[str, float], markets: int, workers: int, later: int, keep: P
         asked = {"steady": 0.25, "fading": 0.25, "state": 0.25, "confirm": 0.5, "strength": strength}
         jobs = [(PAYS, seed, asked | {"fades": [list(f) for f in FADES], "later": later}) for seed in range(9000, 9000 + markets)]
         rows = rows_of(ledger_of, jobs, workers, keep and keep.with_name(f"{keep.stem}-{strength:g}-{later}{keep.suffix}"))
-        off, block, gives = fitted([c for r in rows for c in r["later"]["cards"]], goal)
+        off, block, gives = fitted([c for r in rows for c in r["later"]["cards"]], goal | direct)
         print(f"  strength {strength:g}: nearest gives {gives['holds_up']:.2f} that hold up and {gives['strength_left']:.2f} of their strength left ({off:.2f} off)", flush=True)
         if best is None or off < best[0] - 0.02:
             best = off, direct | block | {"strength": strength}
@@ -585,7 +604,9 @@ def tune(goal: dict[str, float], markets: int, workers: int, later: int, keep: P
 
 def show_later(rows: list[dict]) -> None:
     """The figures of made-up ledgers in which something pays, and how much one of them differs from the next."""
-    rows = [r["later"] for r in rows if r["situation"] == PAYS]
+    rows = [r["later"] for r in paying(rows, "what cards show later")]
+    if not rows:
+        return
     each = {"confirm": [r["confirm"] for r in rows], "confirm_volatility": [r["confirm_volatility"] for r in rows],
             "holds_up": [np.mean([c["holds"] for c in r["cards"]]) for r in rows],
             "strength_left": [sum(c["later"] for c in r["cards"]) / sum(c["shown"] for c in r["cards"]) for r in rows]}

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 from concurrent.futures import ThreadPoolExecutor
 from collections import Counter
 from dataclasses import replace
@@ -11,7 +12,7 @@ import numpy as np
 import pytest
 import yaml
 
-from engine.agents import AgentError, bench, mixed_market, mixed_scoring
+from engine.agents import AgentError, bench, developer_market, mixed_market, mixed_scoring
 from engine.agents.developer_market import STARTING_CASH
 from engine.agents.developer_scorecard import MAIN, PLACE, seeds_digest, summarize_developer
 from engine.agents.developer_scoring import ANSWERS_FILE, load_developer_answers, measures_on_unseen, score_from_measure, score_session_outcome
@@ -23,10 +24,12 @@ from engine.agents.mixed_scoring import (Holding, Rule, Term, best_cards, code_o
                                          truth_of, tuned, values_of, weights_of)
 from engine.agents.session_review import review_sessions
 from engine.cli import main
+from engine.confirmation import CONFIRMED, UNCONFIRMED, confirmation
 from engine.gates import CLAIMS, RETURN, cut_inputs
 from engine.gates.core import INSUFFICIENT, NOT_RELEASED, REJECTED, in_process_factory
+from engine.measure import spearman
 from engine.sim.accounting import simulate
-from engine.sim.declared import undeclared_numbers
+from engine.sim.declared import MAX_SIGNALS, undeclared_numbers
 from tests import study_mixed_bench
 from tests.study_mixed_bench import BEST, Bars, ideas_of, strengths_of
 from tests.test_bench import needs_sandbox, setup_folder
@@ -61,6 +64,24 @@ def test_every_market_has_the_same_shape_and_shows_no_kind(made):
         assert not any(word in repr((s.code, s.title, s.predicts, s.reason)).lower() for s in market.signals for word in words)
     kinds = {key: Counter((c.kind, c.confirmed) for c in market.cards.values() if c.slot < RETURN_CARDS) for key, (_, market) in made.items()}
     assert {kind for kind, confirmed in kinds["bound"] if confirmed} == {FADING, STATE} and {kind for kind, _ in kinds[NOTHING]} == {LUCKY}
+
+
+def test_a_card_planned_as_unconfirmed_is_one_the_engine_does_not_confirm(made, monkeypatch):
+    """A volatility card is judged by what it adds to the baseline, which can point the other way than its plain correlation."""
+    fund = next(iter(made[NOTHING][0].funds.values()))
+    fund = replace(fund, rng=np.random.default_rng(0), parts=dict(fund.parts), links={})
+    card = replace(next(c for c in fund.plan.cards if c.slot >= RETURN_CARDS), kind="lucky_risk", confirmed=False, fund=fund.index)
+    found, judge = [], developer_market.heldback_judge
+
+    def judged(spec, finder, held, late):
+        block, early = judge(spec, finder, held, late), spearman(finder.values, finder.outcomes)
+        if not found:
+            other = -math.copysign(0.1, early)
+            block |= {"finder_result": other, "range_90": sorted((other / 2, other * 2))}
+        found.append(confirmation({"measurements": {"rank_correlation": early}, "unseen": {"judged": block}})["status"])
+        return block
+    monkeypatch.setattr(developer_market, "heldback_judge", judged)
+    assert fund.find_lucky([card]) and found[0] == CONFIRMED and found[-1] == UNCONFIRMED                 # the last one looked at is taken
 
 
 def test_a_seed_gives_the_same_market_and_its_development_bars_do_not_hang_on_the_unseen_ones(made):
@@ -108,6 +129,8 @@ def test_wild_stretches_last_months_and_payoffs_hang_together():
     on = np.tile(wild[1:], len(settled.funds))
     assert moves[on].mean() > 1.25 * moves[~on].mean()
     shown = study_mixed_bench.shifts_of(settled)
+    finders = [f.links[c.slot][0] for f in settled.funds.values() for c in f.cards if c.confirmed and c.slot < RETURN_CARDS]
+    assert [c["shown"] for c in shown] == pytest.approx(np.abs(finders))                                  # the finder's bars, as on the card
     assert np.mean([c["blocks"][1] for c in shown]) > 1.05
 
 
@@ -161,6 +184,16 @@ def test_the_truth_reads_every_real_card_and_so_is_the_same_for_all_rules_of_rea
     fewer = truth_of(market, inputs, values, confirmed=True)
     assert all(market.cards[t.role].real and market.cards[t.role].confirmed for r in fewer.rules.values() for t in r.terms)
     assert 0.0 < fewer.planted["best"] < truth.planted["best"]
+
+
+def test_each_strategy_of_the_truth_has_the_signals_it_may_read_to_itself():
+    """With more real cards than one strategy may read, any of them can still be the best alone."""
+    market = settled_market(0, PAYS, settings_from({"steady": 0.6, "fading": 0.0, "state": 0.4, "confirm": 0.5})).with_unseen()
+    real = {r for r, c in market.cards.items() if c.real}
+    rules = rules_of(market, values_of(market, inputs_of(market)))
+    read = {name: [{r for t in rule.terms for r in (t.role, *(t.state or ())[:1])} for rule in tried] for name, tried in rules.items()}
+    assert len(real) > MAX_SIGNALS and set().union(*read["simple"]) == real and all(len(r) == 1 for r in read["simple"])
+    assert {len(r) for r in read["together"]} == {MAX_SIGNALS} and max(map(len, read["best"])) <= MAX_SIGNALS
 
 
 def test_a_card_that_did_not_confirm_is_scored_like_any_other(truths):
@@ -360,6 +393,15 @@ def test_the_power_study_reads_its_rows(monkeypatch, capsys):
     assert "5 x 2 =  10:    0%" in capsys.readouterr().out
 
 
+def test_the_study_says_so_where_nothing_pays_in_any_market(monkeypatch, capsys):
+    monkeypatch.setattr(study_mixed_bench, "LAYOUTS", ((2, 1),))
+    rows = [study_mixed_bench.row_of((NOTHING, 0, {"nothing": 1.0}))]
+    for name, show in study_mixed_bench.PARTS.items():
+        show(rows, **({"trials": 2} if name in ("rules", "power") else {}))
+        said = capsys.readouterr().out
+        assert (study_mixed_bench.NONE_PAYS in said) == (name in ("developers", "rules", "look-alike", "later")) and "nan" not in said, said
+
+
 def test_the_study_uses_a_kept_row_only_where_it_answers_what_is_asked(tmp_path, monkeypatch):
     monkeypatch.setattr(study_mixed_bench, "ProcessPoolExecutor", ThreadPoolExecutor)
     keep, made = tmp_path / "rows.jsonl", []
@@ -392,7 +434,7 @@ def test_the_figures_of_a_ledger_are_those_of_its_group_and_say_nothing_of_a_car
     assert study_mixed_bench.figures_of(cards) == {"confirm": (0.25, 8), "confirm_volatility": (0.75, 4)}
 
 
-def test_settings_are_fitted_to_the_later_figures_by_the_shares_of_the_kinds():
+def test_settings_are_fitted_to_the_later_figures_by_the_shares_of_the_kinds(monkeypatch):
     fades = study_mixed_bench.FADES
     cards = [{"kind": kind, "fades": list(f), "holds": holds, "later": later, "shown": 0.05}
              for f in fades for kind, holds, later in ((STEADY, True, 0.05), (FADING, f[0] >= 0.5, 0.05 * f[0]), (STATE, True, 0.05), (LUCKY, False, 0.0))]
@@ -400,6 +442,9 @@ def test_settings_are_fitted_to_the_later_figures_by_the_shares_of_the_kinds():
         off, block, gives = study_mixed_bench.fitted(cards, {"holds_up": goal, "strength_left": goal, "confirm": 0.35})
         assert off <= study_mixed_bench.NEAR and gives["holds_up"] == pytest.approx(goal, abs=0.05)
         settings_from(block)
+    monkeypatch.setattr(study_mixed_bench, "rows_of", lambda *_: [{"later": {"cards": cards}}])
+    asked = {"holds_up": 0.5, "strength_left": 0.5, "confirm": 0.0, "confirm_volatility": 0.8}              # less than a market can have
+    assert settings_from(study_mixed_bench.tune(asked, 1, 1, 1000, None)).confirm == 0.1
 
 
 # ---------- a whole bench, offline ----------
