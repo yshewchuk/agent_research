@@ -52,7 +52,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import yaml
 
-from . import __version__, intraday, measure, runtimes, stock_groups
+from . import __version__, intraday, looked, measure, runtimes, stock_groups
 from .cache import Cache
 from .config import ConfigError, Instance
 from .curated import schema_for
@@ -605,6 +605,7 @@ class SubmittedRunner:
         # the runner returns only once the child has locked itself down and begun the code;
         # if the sandbox did not start it raises RunnerError, and nothing is noted
         self._ctx.code_ran = True
+        looked.add(self._ctx.cache, result.looked)
         return result
 
     def stock_group(self, *args):
