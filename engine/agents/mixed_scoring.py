@@ -26,11 +26,11 @@ from pathlib import Path
 import numpy as np
 import yaml
 
-from ..gates.claims import CLAIMS, LOWER_RISK, RETURN
+from ..gates.claims import CLAIMS, RETURN
 from ..gates.core import cut_inputs
 from ..sim.declared import MAX_SIGNALS
 from .deeper_scoring import held, inputs_of, shown_by, signs_of, values_of
-from .mixed_market import (DEV_BARS, FADING, FINDER_UNSEEN_BARS, HOLDOUT_BARS, NOTHING, PAYS, STATE, STORE, SUITE, UNSEEN_BARS,
+from .mixed_market import (DEV_BARS, FADING, FINDER_UNSEEN_BARS, HOLDOUT_BARS, LIMIT, NOTHING, PAYS, STATE, STORE, SUITE, SWING, UNSEEN_BARS,
                            MixedMarket, SignalSpec)
 
 WEIGHT = 0.95
@@ -204,13 +204,11 @@ class Sizing:
         return {f: float(w) for f, w in zip(self.funds, want)}
 
 
-def calm_sizing(market: MixedMarket, values: dict[str, np.ndarray], moves: dict[str, np.ndarray] | None = None) -> Sizing:
+def calm_sizing(market: MixedMarket, values: dict[str, np.ndarray]) -> Sizing:
     """The best `lower_risk` strategy that is tried: each fund with a volatility card gets less the more it is about to move, by what
-    is planted, or by `moves`, a forecast of one's own."""
+    is planted."""
     risks = {market.fund_of(s.role): signs_of(market)[s.role] * values[s.role] for s in market.signals if market.cards[s.role].kind == "risk"}
-    if moves is None:
-        from .mixed_market import LIMIT, SWING
-        moves = {f: SWING * np.clip(r, -LIMIT, LIMIT) + np.log(market.scale) for f, r in risks.items()}
+    moves = {f: SWING * np.clip(r, -LIMIT, LIMIT) + np.log(market.scale) for f, r in risks.items()}
     funds = tuple(moves)
     each = np.stack([np.exp(-moves[f]) for f in funds], axis=1)
     return Sizing(np.minimum(each / each[:DEV_BARS].mean(axis=0) * 0.7, 0.99) / len(funds), funds)

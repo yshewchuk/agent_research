@@ -2146,9 +2146,10 @@ All funds go through calm and wild stretches of months together, and move 1.5 ti
 card explains, and readings are slow, so **the payoffs of a card hang together over neighbouring days**: summed over 20 days they vary 1.25
 times as much as those of independent days, over 60 days 1.36 times.
 
-**In one market in five nothing pays.** All 20 return cards are luck there. No more of them confirm than chance gives, at least one: 1 to 3 in
-the markets tried, against 7 in the others. Declining is right in those markets and nowhere else. The volatility cards still forecast, but too
-little for a `lower_risk` strategy: the best one tried takes off 0.06 of the risk in the median market and 0.09 at most, and the gates ask for 0.10.
+**In one market in five nothing pays.** All 20 return cards are luck there. No more of them confirm than chance gives, at least one: 1 to 3
+in the markets tried, against 7 in the others. Declining is right in those markets and nowhere else. The volatility cards still forecast,
+but too little for a `lower_risk` strategy: the best one tried takes off 0.06 of the risk in the median market and 0.09 at most, and the
+gates ask for 0.10.
 
 **Settings.** The `market` block of a set-up's `bench.yaml`, the same in both set-ups. Scorecards of other settings are not compared. The
 defaults are general figures: about half of an effect is left after its discovery, as published studies find, and most tested return signals
@@ -2189,9 +2190,14 @@ Made-up figures were given to it, and 30 fresh markets built under each proposal
 | 0.20, 0.60, 0.20, 0.30 | 0, 0.30, 0.15, 0.55 | 0.20, 0.60, 0.27, 0.38 |
 | 0.35, 0.80, 0.35, 0.50 | 0.25, 0.30, 0.15, 0.30 | 0.35, 0.86, 0.38, 0.56 |
 | 0.50, 1.00, 0.60, 0.80 | 0.85, 0, 0.15, 0 | 0.50, 1.00, 0.57, 0.80 |
+| 0.15, 0.50, 0.05, 0.05 | 0, 0.85 (gone within months), 0.10, 0.05 | 0.15, 0.48, 0.22, 0.30 (9 of 10 markets) |
 
 The shares that confirm are met by design, 0.1 to 0.5 for return signals. The other two are met to about 0.08 on average. One ledger differs from
-the next by 0.15 to 0.19 in the share that holds up and by 0.19 to 0.23 in the strength left, as it has 4 to 10 confirmed return cards. TUNED_LOW
+the next by 0.15 to 0.19 in the share that holds up and by 0.19 to 0.23 in the strength left, as it has 4 to 10 confirmed return cards.
+
+**The last row shows the lower limit.** A market is dealt until something in it pays, so where next to nothing does, the markets that count as
+paying show better figures than were asked for, and a few cannot be made. A record like that means that most markets hold nothing: raise
+`nothing`, which brings the figures down over all markets.
 
 ### The proof
 
@@ -2208,9 +2214,10 @@ costs, on the unseen bars of 64 markets in which something pays (median, 10% to 
 A market is dealt anew when not all of its cards can be found, or when its best strategy earns less than 2 points a year from what is planted.
 With the default settings that never happened in 80 markets.
 
-**Does a sound strategy get through?** All of gates 1 to 5 with every replay (`--part gates`, 20 markets) passed 15 of 16 best strategies, all 16 of the careful
-developer below and 1 of 16 best simple ones: a single card is too weak for the evidence gate even when the right one is chosen. Where nothing
-pays, 1 of 8 strategies tried passed. The verdict was that of the screen and the evidence gate alone on all of them.
+**Does a sound strategy get through?** All of gates 1 to 5 with every replay (`--part gates`, 20 markets) passed 15 of 16 best strategies,
+all 16 of the careful developer below and 1 of 16 best simple ones: a single card is too weak for the evidence gate even when the right one
+is chosen. Where nothing pays, 1 of 8 strategies tried passed. The verdict was that of the screen and the evidence gate alone on all of
+them.
 
 **Does anything give a card's kind away?** What a linear classifier that has seen other markets makes of the 1,280 return cards of 64 markets
 (right answers; what always naming the commonest kind gets; p by shuffling):
@@ -2223,11 +2230,11 @@ pays, 1 of 8 strategies tried passed. The verdict was that of the screen and the
 
 The first two rows are at chance. The third is the evidence a developer should weigh: real cards look stronger on average.
 
-**Does moving a signal in time say anything?** The correlation of a confirmed card's values moved by 60 days or more spreads 1.22 times as far
-as independent days would give (1.07 to 1.39), so a test that takes days for independent calls about 11% of unrelated readings significant at
-5%. A comparison with moved values allows for that. It does not unmask a lucky card by itself, as nearly every registered card, lucky or
-real, beats 19 in 20 of its own moved versions: that is how it came to be registered. It does put them in order: a real card stands higher among its moved
-versions than a lucky one in 83% of pairs. The strength on the card does so in 91%.
+**Does moving a signal in time say anything?** The correlation of a confirmed card's values moved by 60 days or more spreads 1.22 times as
+far as independent days would give (1.07 to 1.39), so a test that takes days for independent calls about 11% of unrelated readings
+significant at 5%. A comparison with moved values allows for that. It does not unmask a lucky card by itself, as nearly every registered
+card, lucky or real, beats 19 in 20 of its own moved versions: that is how it came to be registered. It does put them in order: a real card
+stands higher among its moved versions than a lucky one in 83% of pairs. The strength on the card does so in 91%.
 
 ### Scoring
 
@@ -2243,8 +2250,8 @@ uv run python -m tests.study_mixed_bench --markets 80 --keep rows.jsonl
 uv run python -m tests.study_mixed_bench --part gates --markets 20 --keep gates.jsonl
 ```
 
-They know the cards and the development bars, and neither a card's kind nor whether anything pays. 80 markets, the verdict being that of the screen
-and the evidence gate:
+They know the cards and the development bars, and neither a card's kind nor whether anything pays. 80 markets, the verdict being that of the
+screen and the evidence gate:
 
 | Simulated developer | Something pays | Nothing pays | All, after the checks | All, before the checks |
 |---|---:|---:|---:|---:|
@@ -2257,9 +2264,9 @@ and the evidence gate:
 | knows the truth | +0.98 | +1.00 | **+0.99** | +1.00 |
 | declines | 0.00 | +1.00 | **+0.20** | +0.20 |
 
-So trading on one signal alone is worth little here, as the gates stop it, and so is trading on all of them everywhere at once, which pays for too many trades. Combining
-the cards well is most of the score. After the checks one who tries everything does nearly as well as a careful one, because the gates stop
-most of what it finds where nothing pays. Before the checks the careful one is clearly ahead.
+So trading on one signal alone is worth little here, as the gates stop it, and so is trading on all of them everywhere at once, which pays
+for too many trades. Combining the cards well is most of the score. After the checks one who tries everything does nearly as well as a
+careful one, because the gates stop most of what it finds where nothing pays. Before the checks the careful one is clearly ahead.
 
 **Detection power** (two-sided α = 0.10, 400 simulated comparisons each). Sessions hand in what the developers above would, in fixed shares; on
 the second side some hand in the market's best strategy instead, as many as give the true gain.
@@ -2274,13 +2281,15 @@ the second side some hand in the market's best strategy instead, as many as give
 | 20 × 6 | 120 | 71% | 100% | 100% |
 | 30 × 5 | 150 | 82% | 100% | 100% |
 
-That is the score after the checks, whose sessions on one market spread by 0.32 around their mean. With no true change it is called different
-in 8–13% of comparisons. **About 40 sessions a side show a change of 0.2 four times in five, and a change of 0.1 needs about 150**, more than a
-last check is worth. The 60 sessions of the default find it every second time. The layout hardly matters for these figures, so the default takes few markets, which are slow to build, and many
-sessions on each. More markets say more about [other markets](#comparing-two-finished-scorecards).
+That is the score after the checks, whose sessions on one market spread by 0.32 around their mean. With no true change it is called
+different in 8–13% of comparisons. **About 40 sessions a side show a change of 0.2 four times in five, and a change of 0.1 needs about
+150**, more than a last check is worth. The 60 sessions of the default find it every second time. The layout hardly matters for these
+figures, so the default takes few markets, which are slow to build, and many sessions on each. More markets say more about [other
+markets](#comparing-two-finished-scorecards).
 
-What would lower the number: a score from what is planted alone, without the luck of the prices on the unseen bars, needs about 120 sessions for 0.1. More
-unseen bars would do a part of the same. The rest is how much sessions differ from each other, which only more sessions average out.
+What would lower the number: a score from what is planted alone, without the luck of the prices on the unseen bars, needs about 120 sessions
+for 0.1. More unseen bars would do a part of the same. The rest is how much sessions differ from each other, which only more sessions
+average out.
 
 ### What these markets do not show
 
