@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import itertools
 import json
+import os
 import shutil
 import time
 from concurrent.futures import ProcessPoolExecutor
@@ -28,6 +29,7 @@ from engine.gates.outlook import development_edge, evidence, holdout_bar
 from engine.ledger import Ledger
 from engine.measure import measure_signal
 from engine.outcomes import OutcomeSpec, baseline_values, outcome_values
+from engine.ranking.strategy_check import order_agrees
 from engine.ranking.strategy_model import RANGE, Settings, lucky_best
 from engine.sim.accounting import RuleBreach, simulate
 from engine.sim.stats import stats
@@ -82,19 +84,21 @@ def forecast(r: dict, s: Settings) -> tuple[np.ndarray, np.ndarray]:
     return above / below, 1 / np.sqrt(below)
 
 
-def ranks(x) -> np.ndarray:
-    return np.argsort(np.argsort(x)).astype(float)
+def order_of(score: np.ndarray, truth: np.ndarray) -> float:
+    """Rank correlation with the truth, equal truths sharing one rank. Where all came out the same there is no order to
+    find: not a number, and left out of the averages."""
+    return order_agrees(score, truth) if np.ptp(truth) else np.nan
 
 
 def judged(records: list[dict], s: Settings) -> dict[str, float]:
     order, off, lean, inside = [], [], [], []
     for r in records:
         e, half = forecast(r, s)
-        order.append(np.corrcoef(ranks(e), ranks(r["true"] + 1e-9 * np.arange(len(e))))[0, 1])
+        order.append(order_of(e, r["true"]))
         off.append(((e - r["true"]) ** 2).mean())
         lean.append((e - r["true"]).mean())
         inside.append((np.abs(e - r["true"]) <= RANGE * half).mean())
-    return {"order": np.mean(order), "error": np.sqrt(np.mean(off)), "too_high": np.mean(lean), "in_range": np.mean(inside)}
+    return {"order": np.nanmean(order), "error": np.sqrt(np.mean(off)), "too_high": np.mean(lean), "in_range": np.mean(inside)}
 
 
 def defaults(count: int, seed: int) -> None:
@@ -102,7 +106,8 @@ def defaults(count: int, seed: int) -> None:
     records = {w: [r for r in (record(rng, *w) for _ in range(count)) if len(r["true"]) >= 15] for w in WORLDS}
     everything = [r for some in records.values() for r in some]
     print(f"{len(everything)} records of up to 40 strategies, in {len(WORLDS)} kinds of world; the true result averages "
-          f"{np.mean([r['true'].mean() for r in everything]):.2f} of a year's noise, development said {np.mean([r['result'].mean() for r in everything]):.2f}")
+          f"{np.mean([r['true'].mean() for r in everything]):.2f} of a year's noise, development said {np.mean([r['result'].mean() for r in everything]):.2f}. "
+          f"In {sum(not np.ptp(r['true']) for r in everything)} of them all came out the same: they have no order, and count for the sizes only")
     print("One setting changed at a time. order: rank correlation with the truth; error, too_high: in a year's noise;")
     print("in_range: how often the truth lies in the 90% range")
     base = Settings()
@@ -116,8 +121,7 @@ def defaults(count: int, seed: int) -> None:
         for v in values:
             line(f"{name} {v:g}", Settings(**{name: v}))
     for name, key in (("development result alone", "result"), ("signals alone", "strength")):
-        order = [np.corrcoef(ranks(r[key]), ranks(r["true"] + 1e-9 * np.arange(len(r["true"]))))[0, 1] for r in everything]
-        print(f"  {name:24s} order {np.mean(order):+.3f}")
+        print(f"  {name:24s} order {np.nanmean([order_of(r[key], r['true']) for r in everything]):+.3f}")
     print("The defaults in each kind of world (share real, yearly t of a real signal, left after development):")
     for w, some in records.items():
         if some:
@@ -151,12 +155,12 @@ def _backtest(env, make, claim: str, shows: bool = False) -> dict | None:
         d, share = figures["difference"], None
         t = {RETURN: d["edge_t"], LOWER_RISK: d["downside_t"], FALLING: figures["declines"]["beyond_mix_t"],
              STEADY: min(figures["steady"]["over_mix_t"], figures["steady"]["over_plain_t"])}[claim]
-        if shows and claim == RETURN:
-            share = evidence(dev.edge, run, HOLDOUT_BARS, 0, env.settings, quick_search=True)["edge_shows"]["share"]
-        elif shows:
-            share = judge.evidence(judge.measure(run, dev.mix, env.dev_inputs, dev.block), HOLDOUT_BARS, holdout_bar(0, env.settings)[0])["share"]
     except (RuleBreach, TypeError, ValueError):
         return None
+    if shows and claim == RETURN:
+        share = evidence(dev.edge, run, HOLDOUT_BARS, 0, env.settings, quick_search=True)["edge_shows"]["share"]
+    elif shows:                                                  # 0.0: no web source stands behind a simulated developer's signals
+        share = judge.evidence(judge.measure(run, dev.mix, env.dev_inputs, dev.block), HOLDOUT_BARS, holdout_bar(0, env.settings)[0], 0.0)["share"]
     return None if t is None else {"t": t, "development": {"bars": DEV_BARS, "full_period": stats(run), "outlook": {
         "figures": figures, "evidence": {"share": share}}}}
 
@@ -191,10 +195,21 @@ def _developer(env, rng) -> dict | None:
     return {"claim": claim, "signals": sorted(used), "development": best["development"], "tries": tries, "later": later}
 
 
+def _made(trial: Path, settings: dict) -> dict | None:
+    """The market as an earlier call left it, or None where it did not finish it. One made with other settings is refused."""
+    try:
+        kept = json.loads((trial / "rows.json").read_text())
+    except (OSError, ValueError):
+        return None
+    if kept.get("settings") != settings:
+        raise SystemExit(f"{trial} was made with {kept.get('settings')}, and this call asks for {settings}: take another folder")
+    return kept
+
+
 def _market(job: tuple[Path, str, str, int, int]) -> str:
     out, name, situation, seed, sessions = job
-    trial = out / "trials" / "made-up" / name
-    if (trial / "rows.json").is_file():
+    trial, settings = out / "trials" / "made-up" / name, {"situation": situation, "seed": seed, "sessions": sessions}
+    if _made(trial, settings) is not None:
         return name
     shutil.rmtree(trial, ignore_errors=True)
     env, rows = build_env(seed, situation), []
@@ -215,13 +230,17 @@ def _market(job: tuple[Path, str, str, int, int]) -> str:
             rows[-1]["strategies"].append({"strategy_id": sid, "claim": found["claim"], "gates_verdict": found["later"]["gates_verdict"],
                                            "gates_passed": found["later"]["gates_verdict"] == NOT_RELEASED, "unseen_measure": float(found["later"]["measure"])})
         shutil.rmtree(folder / ".git")
-    (trial / "rows.json").write_text(json.dumps({"situation": situation, "runs": rows}))
+    # in place only once it is whole
+    (trial / "rows.json.part").write_text(json.dumps({"settings": settings, "runs": rows}))
+    os.replace(trial / "rows.json.part", trial / "rows.json")
     return name
 
 
 def bench(out: Path, markets: int, sessions: int, seed: int, workers: int) -> None:
     """Takes up where an earlier call for the same folder stopped."""
     plan, clock = market_plan(seed, markets), time.monotonic()
+    for name, situation, key in plan:                            # before anything is made
+        _made(out / "trials" / "made-up" / name, {"situation": situation, "seed": key, "sessions": sessions})
     with ProcessPoolExecutor(max_workers=workers) as pool:
         for i, name in enumerate(pool.map(_market, [(out, name, sit, key, sessions) for name, sit, key in plan]), 1):
             print(f"{name}: {i} of {len(plan)} markets, {time.monotonic() - clock:.0f} s", flush=True)

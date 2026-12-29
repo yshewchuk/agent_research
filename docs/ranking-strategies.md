@@ -30,14 +30,19 @@ nothing of costs: a signal that is real but too dear to trade starts a strategy 
 
 A strategy gets nothing for being old or for a good recent stretch, and no rule drops one. One that fades loses its place by itself.
 
-**What is measured** is what the evaluator compares for the job, as a yearly return:
+**What is measured** is what the evaluator compares for the job, as a yearly return. Lower risk is the one exception, below:
 
 | Job | Result |
 |---|---|
 | return | the return over the fixed mix at the strategy's own average holdings |
-| lower risk | the difference in yearly return to that mix, mostly near 0. What counts is the worth of its smaller swings |
+| lower risk | the yearly log growth over that mix's, mostly near 0. What counts is the worth of its smaller swings |
 | steady growth | how much steadier it is than the harder of the two mixes, times its own yearly volatility |
 | falling markets | the growth over the fixed mix during the declines, spread over all years. Unseen days count by the declines in them, so a stretch without one says nothing |
+
+For lower risk the list uses yearly log growth (the daily log returns added up, over the years) on development, final test and paper
+alike, while the gates judge the difference of the two compounded yearly returns. Compounding would raise a strategy's first days on paper
+to a full year and move its place far too much. Where an evaluation lacks one of the two yearly returns, or one of them is
+-100%, no growth can be worked out: the strategy is then named with the reason and gets no figure.
 
 **Risk.** For return and lower risk, what the strategy's swings are worth beside the mix's is worked out by the same formula and added.
 The price is the evaluator's own: swings at *S* of the mix's are worth a share 1 - S^(1/2) of its yearly return, so return counts twice as
@@ -67,7 +72,7 @@ release of that strategy's own test:
 - Strategies are run again only on their session's own copy of the data, which ends at the cap.
 - A strategy's signals are ranked beside those that were measured on no later day than its cap. Their [new days](ranking.md#new-days) count
   only if `holdout_last_day` in `config/evaluation.yaml` is set and lies before all of them. Without it a coming test would run through
-  those days. The list says so.
+  those days. The list says so. A signal that could not be measured has no new days and is passed over.
 
 Paper days count as they are recorded, against the fixed mix. For steady growth that is one mix and not the harder of two, since a paper
 account follows no plain mix. [Paper trading](paper-trading.md) starts them after the sealed years, and leaves out a period that
@@ -110,17 +115,17 @@ not beat the simple orders. Rank correlation with what came later, 90% ranges in
 
 | | This list | Development alone | Evidence check alone |
 |---|---|---|---|
-| return, all 84 handed in | 0.78 (0.70 to 0.83) | **0.83** (0.76 to 0.87) | 0.81 (0.74 to 0.84) |
+| return, all 84 handed in | 0.80 (0.72 to 0.84) | **0.83** (0.76 to 0.87) | 0.81 (0.74 to 0.84) |
 | return, the 35 that passed | 0.41 (0.14 to 0.64) | 0.47 (0.24 to 0.67) | 0.28 (0.00 to 0.53) |
-| steady growth, all 24 | 0.60 (0.26 to 0.79) | 0.51 (0.20 to 0.73) | 0.62 (0.34 to 0.82) |
-| falling markets, all 16 | 0.69 (0.36 to 0.88) | 0.64 (0.28 to 0.85) | 0.02 (-0.37 to 0.43) |
+| steady growth, all 24 | 0.58 (0.25 to 0.77) | 0.51 (0.20 to 0.73) | 0.62 (0.34 to 0.82) |
+| falling markets, all 16 | 0.73 (0.40 to 0.91) | 0.64 (0.28 to 0.85) | 0.02 (-0.37 to 0.43) |
 
-Over all return strategies the list is worse than the development result alone by 0.05 (0.02 to 0.09). Among those that passed, which is what the
-list holds, no difference can be told from luck. Without the start from the signals and without the price of the risk it is level (0.84). The
-start probably costs order here because some signals of these markets are real and too dear to trade, and the price of the risk because
-what came later is the return alone. Effects do not fade in these markets, development is long and few versions are tried, so the development result
-is about as good as it can be. The settings were left as they are: they are not to be fitted to the markets of one benchmark. If your
-own benchmark folders say the same, `support: 0` is the first thing to try.
+Over all return strategies the list is worse than the development result alone by 0.03 (0.01 to 0.06). Among those that passed, which is what the
+list holds, no difference can be told from luck. The gap comes mostly from the price of the risk, since what came later is the return
+alone here: without it the list is about level (0.83). The start from the signals makes no difference for return (0.80 without it). For
+steady growth and falling markets the order is lower without it (0.52 and 0.60), on too few strategies to be sure. Effects do not fade in these
+markets, development is long and few versions are tried, so the development result is about as good as it can be. The settings were left as
+they are: they are not to be fitted to the markets of one benchmark.
 
 ## The settings
 
@@ -129,7 +134,8 @@ which finders keep the signals that look good, developers try versions of a stra
 records differ in how many signals are real, how strong they are and how much of an effect is left later. The defaults are round numbers
 from the middle of a flat stretch, not the best for one kind of record.
 
-719 records of up to 40 strategies in 12 kinds of world, one setting changed at a time. *Order* is the rank correlation with the true result.
+719 records of up to 40 strategies in 12 kinds of world, one setting changed at a time. *Order* is the rank correlation with the true result,
+equal results sharing one rank.
 *Off* is the usual distance from it and *too high* the average one, both in units of how far a strategy's result varies from one year to the next.
 *In range* is how often the truth lies in the 90% range.
 

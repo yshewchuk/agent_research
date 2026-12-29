@@ -59,29 +59,42 @@ class Checked:
 
 
 def check(folder: Path, settings: Settings = Settings()) -> Checked:
+    unreadable = NotReadable(f"{folder} holds no scorecard.json of a finished benchmark")
     try:
         card = json.loads((folder / "scorecard.json").read_text())
-        bench, cells = card["bench"], card.get("cells") or {}
+        bench = {**card["bench"]}
     except (OSError, ValueError, KeyError, TypeError):
-        raise NotReadable(f"{folder} holds no scorecard.json of a finished benchmark") from None
+        raise unreadable from None
     if bench.get("suite") != SUITE:
         raise NotReadable(f"it is a benchmark of the suite {bench.get('suite')}, and only the suite {SUITE} says what each strategy did later")
     if bench.get("reserved"):
         raise NotReadable("it is a benchmark on reserved markets, whose single results are not kept")
     if not bench.get("finished"):
         raise NotReadable("the benchmark is not finished")
+    try:
+        sessions = _sessions(card.get("cells") or {})
+    except (AttributeError, KeyError, TypeError):
+        raise unreadable from None
     cases, left_out, strengths = [], {}, {}
     with tempfile.TemporaryDirectory(prefix="rank-check-") as scratch:
-        for setup, markets in cells.items():
-            for market, cell in markets.items():
-                for row in cell["runs"]:
-                    if row.get("scored") and row.get("strategies"):
-                        for found in _session(folder, setup, market, row, settings, strengths, Path(scratch)):
-                            if isinstance(found, Case):
-                                cases.append(found)
-                            else:
-                                left_out[found] = left_out.get(found, 0) + 1
+        for setup, market, row in sessions:
+            for found in _session(folder, setup, market, row, settings, strengths, Path(scratch)):
+                if isinstance(found, Case):
+                    cases.append(found)
+                else:
+                    left_out[found] = left_out.get(found, 0) + 1
     return Checked(folder, cases, left_out)
+
+
+def _sessions(cells: Mapping) -> list[tuple[str, str, Mapping]]:
+    """(set-up, market, session) of every scored session that handed in strategies. Anything else than a scorecard's own
+    shape raises."""
+    out = [(setup, market, row) for setup, markets in cells.items() for market, cell in markets.items()
+           for row in cell["runs"] if row.get("scored") and row.get("strategies")]
+    for scored in (s for *_, row in out for s in row["strategies"]):
+        if not isinstance(scored["strategy_id"], str) or not isinstance(scored.get("unseen_measure"), int | float | None):
+            raise TypeError(scored)
+    return out
 
 
 def _session(folder: Path, setup: str, market: str, row: Mapping, settings: Settings, strengths: dict, scratch: Path) -> Iterator[Case | str]:
