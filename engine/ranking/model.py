@@ -72,6 +72,7 @@ class Pair:
     later_years: float = 0.0
     shuffle: float | None = None                 # the strength of the shuffle on the finder's days, or None without one
     finder_years: float = 9.0
+    teaches: bool = True                         # whether its unseen result may move what is learned from the store
 
 
 @dataclass(frozen=True)
@@ -169,6 +170,7 @@ class Fit:
         # how well each point of the grid explains each pair; nothing to explain where there is no unseen result
         likely = 1 + self._before[..., None] * (self._times - 1)[:, None, None, None, :]
         self._log_likely = np.log(likely).reshape(len(self.pairs), len(self._adds), math.prod(_shape))
+        self._log_likely[[not p.teaches for p in self.pairs]] = 0.0
         self._kind = np.array([p.kind for p in pairs], dtype=object)
         self._session = np.array([p.session for p in pairs], dtype=object)
         self._sum = {k: self._log_likely[self._kind == k].sum(0) for k in self.kinds}
@@ -204,8 +206,8 @@ class Fit:
             return float((weights * before).sum())
         likely = 1 + before * (self._times[i] - 1)
         real = weights * before * self._times[i]
-        # a pair in the fit has weighed the grid already; one left out does so now
-        return float(real.sum() / (weights * likely).sum() if left_out else (real / likely).sum())
+        # a pair in the fit has weighed the grid already; one left out, or that does not teach, does so now
+        return float(real.sum() / (weights * likely).sum() if left_out or not pair.teaches else (real / likely).sum())
 
     def held_up(self, i: int, left_out: bool = True) -> float:
         """The chance that pair `i`'s unseen t reaches HELD_UP, from the finder's side alone."""

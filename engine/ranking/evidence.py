@@ -15,6 +15,12 @@ figure (`kinder`): a signal that only restates the past can still add a little t
 read by its plain correlation. The figure is worked out from the stored code on the card's own days (`development_values`),
 or the signal is set apart (`not_beyond`).
 
+A signal whose idea came from the web may have been picked with the years of the test in view. The days on or before the date
+of its idea (`idea`, engine/sources.py) then count as searched and not as unseen (`split`, and `entry`, where both the owner's
+list and a session's strengths get it from). A card has one result for its whole stretch. Where the source had seen part of
+that, some of the luck it picked is still in the rest: the rest counts for the signal and teaches the store nothing
+(`Pair.teaches`). The deduction that the confirmation makes for such a source is not read here.
+
 Two signals are near-copies when their results share most of their luck. A result is a sum, over the days, of the
 signal's place times the outcome's place, so two results move together by about
 
@@ -42,6 +48,7 @@ from ..outcomes import GroupSpec, baseline_values, group_of, outcome_values, sto
 from ..runner import RunnerError
 from ..runs import RunError, rebuilt
 from ..sandbox import later
+from ..sessions import sessions_between
 from ..stock_groups import GroupError
 from ..tools.kept_values import KeptValues
 from ..util import parse_date
@@ -60,9 +67,12 @@ SAME_T = 0.25                    # and the recomputed result, in its standard er
 
 @dataclass(frozen=True)
 class Result:
-    """A card's result on one stretch, above 0 where it goes the way that was claimed."""
+    """A card's result on one stretch, above 0 where it goes the way that was claimed. `first` and `last`: the days it runs
+    through, where they are known."""
     t: float
     years: float
+    first: str | None = field(default=None, compare=False)
+    last: str | None = field(default=None, compare=False)
 
 
 @dataclass
@@ -84,6 +94,7 @@ class Entry:
     finder: Result
     later: Result | None         # all it has shown on days the finder never saw
     new_years: float = 0.0       # of those, the part on new days
+    seen_by_source: float = 0.0  # years of the test that a web source can have seen: they are among the finder's
     strength: Strength | None = None
     chance: float = math.nan
     adds: dict = field(default_factory=dict)
@@ -173,7 +184,7 @@ def results(card: Mapping) -> tuple[Result, Result | None] | None:
         judged = judgment(card) if beyond_baseline(card) else judged_by(card)
         t = _t(judged.get("result_less_lean"), judged.get("range_90")) if judged is not None else _t(*_statistic(card, measured))
         if t is not None and _years(measured) > 0:
-            after = Result(math.copysign(1.0, finder) * t, _years(measured))
+            after = Result(math.copysign(1.0, finder) * t, _years(measured), *(card["unseen"].get(day) for day in ("first_day", "last_day")))
     return Result(abs(finder), _years(card["measurements"])), after
 
 
@@ -184,7 +195,7 @@ def new_results(rows: Sequence[Mapping]) -> dict[str, Result]:
     for row in rows:
         t, years = _t(row.get("average_day"), row.get("range_90")), row.get("days", 0) / YEAR
         if t is not None and years > 0:
-            out[row["signal_id"]] = Result(t, years)
+            out[row["signal_id"]] = Result(t, years, row.get("first_day"), row.get("last_day"))
     return out
 
 
@@ -195,6 +206,22 @@ def running_total(*parts: Result | None) -> Result | None:
         return None
     years = sum(p.years for p in parts)
     return Result(sum(p.t * math.sqrt(p.years) for p in parts) / math.sqrt(years), years)
+
+
+def split(card: Mapping, part: Result | None) -> tuple[Result | None, Result | None]:
+    """(what the web source of the card's idea can have seen of a stretch, the rest): each with its share of the trading
+    days, and so of the years and of what they add up to. A card does not say on which days its result came about. All of
+    the stretch is the rest where the idea has no such source, and none of it where its days are not known."""
+    idea = card.get("idea")
+    if part is None or not idea:
+        return None, part
+    if not (isinstance(part.first, str) and isinstance(part.last, str)) or idea["date"] >= part.last:
+        return part, None
+    if idea["date"] < part.first:
+        return None, part
+    first, date, last = map(parse_date, (part.first, idea["date"], part.last))
+    seen = len(sessions_between(first, date)) / max(1, len(sessions_between(first, last)))
+    return tuple(Result(part.t * math.sqrt(share), part.years * share) if share > 0 else None for share in (seen, 1 - seen))
 
 
 def claimed(card: Mapping) -> bool:
@@ -432,18 +459,30 @@ def near_copies(cards: Sequence[dict], values: dict[str, Values]) -> list[list[d
 
 def entry(cards: list[dict], values: Mapping[str, Values] | None = None, new: Mapping[str, Result] | None = None) -> Entry | None:
     """Near-copies as one piece of evidence: the average of their results, so that none is picked. None when no card
-    has a result with a range. `new`: what they have shown on new days."""
-    new = new or {}
-    known = [(*r, new.get(c["signal_id"])) for c in cards if (r := results(c)) is not None]
-    if not known:
+    has a result with a range. `new`: what they have shown on new days. What a web source can have seen of the unseen and
+    the new days goes to the finder's side."""
+    finders, after, moved, since, by_source, teaches = [], [], [], [], [], True
+    for card in cards:
+        if (found := results(card)) is None:
+            continue
+        own, held = found
+        (seen, held), (seen_new, new_days) = split(card, held), split(card, (new or {}).get(card["signal_id"]))
+        source, shuffle = running_total(seen, seen_new), getattr((values or {}).get(card["signal_id"]), "shuffle", None)
+        finders.append(running_total(own, source) if source else own)
+        if shuffle is not None:                     # it was made on the finder's days, so for the others their t stands in
+            moved.append(running_total(Result(shuffle, own.years), source).t if source else shuffle)
+        teaches = teaches and not (seen and held)              # of new days it can have seen one at most, that of the registration
+        if (total := running_total(held, new_days)) is not None:
+            after.append(total)
+        since.append(new_days.years if new_days else 0.0)
+        by_source.append(source.years if source else 0.0)
+    if not finders:
         return None
-    finder = Result(*(float(np.mean(v)) for v in zip(*((r.t, r.years) for r, *_ in known))))
-    after = [total for _, held, since in known if (total := running_total(held, since)) is not None]
+    finder = Result(*(float(np.mean(v)) for v in zip(*((r.t, r.years) for r in finders))))
     unseen = Result(*(float(np.mean(v)) for v in zip(*((r.t, r.years) for r in after)))) if after else None
-    moved = [v.shuffle for c in cards if (v := (values or {}).get(c["signal_id"])) is not None and v.shuffle is not None]
     pair = Pair(cards[0]["outcome"]["kind"], str(cards[0].get("run")), finder.t, unseen and unseen.t,
-                unseen.years if unseen else 0.0, float(np.mean(moved)) if moved else None, finder.years)
-    return Entry(cards, pair, finder, unseen, float(np.mean([since.years if since else 0.0 for *_, since in known])))
+                unseen.years if unseen else 0.0, float(np.mean(moved)) if moved else None, finder.years, teaches)
+    return Entry(cards, pair, finder, unseen, float(np.mean(since)), float(np.mean(by_source)))
 
 
 # ---------- what a signal adds ----------

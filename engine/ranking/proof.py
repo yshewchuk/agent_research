@@ -110,7 +110,7 @@ def band_line(b: Band) -> str:
 
 def on_the_store(fit: Fit, z: float = 1.6449) -> list[Band]:
     """The pairs in three equal parts, from those least to those most expected to be confirmed."""
-    use = [i for i, p in enumerate(fit.pairs) if p.later_t is not None]
+    use = [i for i, p in enumerate(fit.pairs) if p.later_t is not None and p.teaches]
     if len(use) < 6:
         return []
     said = np.array([fit.held_up(i) for i in use])
@@ -122,7 +122,7 @@ def on_the_store(fit: Fit, z: float = 1.6449) -> list[Band]:
 def strengths_on_the_store(forecast: Forecast, z: float = 1.6449, kind: str | None = None) -> list[Band]:
     """The unseen yearly result, forecast from the finder's side alone, in thirds. kind: of these signals alone, in halves
     where they are few, and not at all where they are fewer."""
-    use = [i for i, p in enumerate(forecast.pairs) if p.later_t is not None and kind in (None, p.kind)]
+    use = [i for i, p in enumerate(forecast.pairs) if p.later_t is not None and p.teaches and kind in (None, p.kind)]
     if len(use) < (6 if kind is None else HALVES):
         return []
     pairs = [forecast.pairs[i] for i in use]
@@ -178,7 +178,7 @@ def made_up(rng, layout: Sequence[Pair], truths: dict[str, Truth] | None = None,
         if p.shuffle is not None:
             start, slope, spread = lines.get(family(p.kind), (0.0, 1.0, 0.0))
             moved = start + slope * finder_t + spread * (rng.choice(beyond[family(p.kind)]) + truth.shuffle * is_real)
-        pairs.append(Pair(p.kind, p.session, finder_t, None if p.later_t is None else later_t, p.later_years, moved, p.finder_years))
+        pairs.append(Pair(p.kind, p.session, finder_t, None if p.later_t is None else later_t, p.later_years, moved, p.finder_years, p.teaches))
         true.append(truth.left * strength * is_real)
     return pairs, np.array(true), truths
 
@@ -259,7 +259,7 @@ def why_off(own: list[Band], made: list[Band], alike: tuple[float, list[Band]] |
 def why_not(fit: Fit, own: list[Band], made: dict) -> list[str]:
     """What speaks against calling the numbers chances, in plain words; empty when nothing does. `own` comes from
     on_the_store with a range wide enough for three looks at once."""
-    pairs = [p for p in fit.pairs if p.later_t is not None]
+    pairs = [p for p in fit.pairs if p.later_t is not None and p.teaches]
     sessions, reasons = len({p.session for p in pairs}), []
     if len(pairs) < LEAST_PAIRS or sessions < LEAST_SESSIONS:
         reasons.append(f"only {len(pairs)} signals from {sessions} sessions have an unseen result, near-copies counted once; "

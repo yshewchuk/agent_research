@@ -303,7 +303,7 @@ def _strength_check(r: Ranking) -> Iterator[str]:
         yield ("  The same by kind, in halves where a kind has few. Only a large error shows here, one well beyond the range, since a kind's "
                "settings were found from these same signals. The made-up kinds below say more.")
     for k in r.forecast.kinds if own else []:
-        parts, count = strengths_on_the_store(r.forecast, kind=k), sum(e.pair.kind == k and e.later is not None for e in r.entries)
+        parts, count = strengths_on_the_store(r.forecast, kind=k), sum(e.pair.kind == k and e.later is not None and e.pair.teaches for e in r.entries)
         yield f"    {NAMES.get(k, k)}, {count} signals: {_parts(parts, True) or 'too few to say'}"
     if not r.made["strengths"]:
         return
@@ -414,6 +414,8 @@ def report(r: Ranking, top: int | None = None, kind: str | None = None) -> Itera
         yield (f"{place:4d}.  {s.expected:+.2f} a year ({s.low:+.2f} to {s.high:+.2f}){doubt}{chance}  {e.signal_id}  {about(card)}  "
                f"| {_line(card.get('title'))}")
         yield f"         {shown[:1].upper()}{shown[1:]}. Its card: {_status(card)}."
+        if e.seen_by_source:
+            yield f"         The web source of its idea can have seen {e.seen_by_source:.1f} years of the test, and these count as searched."
         if not r.against:
             yield f"         Chance: {_why(r, e)}."
         yield f"         Adds: {_adds(e)}."
