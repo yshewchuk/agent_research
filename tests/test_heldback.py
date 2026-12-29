@@ -7,11 +7,13 @@ from functools import partial
 import numpy as np
 import pytest
 
-from engine.confirmation import (CHANCE_SHARE, CHANCE_SHARE_BEFORE, CONFIRMED, OPPOSITE_SIGN, RANGE_INCLUDES_ZERO,
-                                 UNAVAILABLE, UNCONFIRMED, at_registration, chance_summary, confirmation, history_text)
-from engine.heldback import RULE, Stretch, judge, stretch
-from engine.measure import spearman
-from engine.outcomes import OutcomeSpec
+from engine.confirmation import (ADDED, CHANCE_SHARE, CHANCE_SHARE_BEFORE, CONFIRMED, OPPOSITE_SIGN, RANGE_INCLUDES_ZERO,
+                                 UNAVAILABLE, UNCONFIRMED, at_registration, chance_summary, confirmation, history_text,
+                                 judged_beyond)
+from engine.heldback import ADDED_RULE, RULE, Stretch, judge, recent_past, rule_of, stretch
+from engine.measure import partial_spearman, spearman
+from engine.outcomes import DEFINITION, OUTCOME_KINDS, OutcomeSpec, baseline_values
+from engine.sandbox.market import MarketData
 from tests import study_confirmation as study
 
 RETURN = OutcomeSpec("forward_return", "A", 1)
@@ -63,12 +65,110 @@ def test_the_payoff_result_uses_the_finders_sides_and_equals_the_difference_when
     assert again["result_less_lean"] == pytest.approx(2 * (y.mean() - finder.outcomes.mean()))
 
 
-def test_volatility_keeps_the_ordinary_result_with_longer_blocks():
-    finder, held = part(*draw(1, 900), h=5), part(*draw(2, 400), h=5)
-    got = judge(VOLATILITY, finder, held, spearman(held.values, held.outcomes))
-    assert got["lean"] == 0.0 and got["result_less_lean"] == pytest.approx(got["result"]) and got["block_length"] == 50
-    moved = part(finder.values, finder.outcomes + 100, h=5)               # the level on the finder's bars plays no part
-    assert judge(VOLATILITY, moved, held, got["result"]) == got
+KINDS = ("forward_volatility", "forward_downside_volatility", "forward_volume")
+
+
+def activity(seed=1, n=1500, planted=0.0):
+    market, nothing, size, known = study.activity(np.random.default_rng(seed), 0, n, 0.3, planted)
+    return market, {**nothing, "known": known}, size
+
+
+def sides(market, values, spec, cut=1100):
+    """The finder's stretch, whose outcomes end at its cap, and the held-back one."""
+    whole = stretch(market, values, spec, 300)
+    return whole.only(whole.units < cut - 300 - spec.horizon), stretch(market, values, spec, cut)
+
+
+def test_what_is_added_to_volatility_by_hand():
+    market, signals, size = activity(planted=0.2)
+    finder, held = sides(market, signals["known"], VOLATILITY)
+    got = judge(VOLATILITY, finder, held, None)
+
+    def rows(s):
+        base = [np.mean(finder.baseline < v) + np.mean(finder.baseline == v) / 2 - 0.5 for v in s.baseline]
+        logs = np.log(s.past / s.baseline[:, None])
+        ends = np.quantile(np.log(finder.past / finder.baseline[:, None]), [0.01, 0.99], axis=0)
+        return np.column_stack([np.ones(len(base)), base, np.square(base), np.power(base, 3), np.clip(logs, *ends)])
+
+    place = lambda among, v: np.array([np.mean(among < x) + np.mean(among == x) / 2 for x in v]) - 0.5  # noqa: E731
+    known, later, ratio = rows(finder), rows(held), finder.outcomes / finder.baseline
+    own = place(ratio, ratio)
+    fit_x, fit_y = (np.linalg.lstsq(known, v, rcond=None)[0] for v in (place(finder.values, finder.values), own))
+    x = place(finder.values, held.values) - later @ fit_x
+    y = place(ratio, held.outcomes / held.baseline) - later @ fit_y
+    size_ = math.sqrt(np.sum(x * x) * np.sum(y * y))
+    assert got["result_less_lean"] == pytest.approx(np.sum(x * y) / size_, rel=1e-6)
+
+    def of_sum(p, block):
+        found = np.mean([p[i:i + block].sum() ** 2 for i in range(len(p) - block + 1)]) * len(p) / block
+        return found / (1 - (5 ** 2 - 1) / (3 * 5 * block))
+    block = got["block_length"]
+    assert block == len(held.values) // 8 and (got["rule"], got["statistic"]) == (ADDED_RULE, ADDED)
+    weights = (later.T @ x) @ np.linalg.pinv(known)
+    margin = 1.6449 * math.sqrt(of_sum(x * y, block) + of_sum(weights * (own - known @ fit_y), block)) / size_
+    left = got["result_less_lean"]
+    assert got["range_90"] == pytest.approx([left - margin, left + margin], rel=1e-6)
+    assert got["finder_result"] == partial_spearman(finder.values, finder.outcomes, [finder.baseline])
+    assert got["result"] == partial_spearman(held.values, held.outcomes, [held.baseline])
+    assert got["lean"] == pytest.approx(got["result"] - left)
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_only_what_is_added_is_confirmed(kind):
+    """A value that moves the next bar's volatility and volume is confirmed, on the side the finder saw. The recent past
+    is not, though its plain result is far larger."""
+    spec, (market, signals, size) = OutcomeSpec(kind, "A", 1), activity(planted=0.5, n=3000)
+    got = [judge(spec, *sides(market, sign * signals["known"], spec, 2100), None) for sign in (1, -1)]
+    assert [confirmation({"unseen": {"judged": g}})["status"] for g in got] == [CONFIRMED] * 2
+    assert got[0]["finder_result"] > 0 > got[1]["finder_result"]
+    assert got[1]["result_less_lean"] == pytest.approx(-got[0]["result_less_lean"])
+    assert got[1]["range_90"] == pytest.approx([-v for v in reversed(got[0]["range_90"])])
+    # the baseline itself, on another scale: nothing is left of it, and it says so
+    base = np.sqrt(sides(market, np.ones(len(market)), spec)[0].baseline)
+    values = np.sqrt(baseline_values(market, spec))
+    assert len(base) and "taken out" in judge(spec, *sides(market, values, spec, 2100), None)["unavailable"]
+
+
+@pytest.mark.parametrize("bars", ["daily", "five-minute"])
+def test_the_recent_past_holds_nothing_later(bars):
+    if bars == "daily":
+        market, cut, clock = activity(n=600)[0], 400, None
+    else:
+        market = study.session_activity(np.random.default_rng(1), 30, 0.3, 0.0)[0]
+        cut = 25 * study.SESSION + 30
+        clock = {k: v[:cut] for k, v in market.clock.items()}
+    known = MarketData(market.keys[:cut], False, market.symbols, {k: v[:cut] for k, v in market.arrays.items()}, "disguised",
+                       clock=clock)
+    for kind in KINDS:
+        spec = OutcomeSpec(kind, "A", 5, window=None if clock is None else "bars")
+        whole, part_ = recent_past(market, spec), recent_past(known, spec)
+        assert np.isfinite(whole[-1]).all() and np.allclose(whole[:cut], part_, rtol=1e-9, atol=0, equal_nan=True)
+
+
+def test_on_five_minute_bars_the_time_of_day_adds_nothing():
+    market, _, _, known = study.session_activity(np.random.default_rng(3), 125, 0.3, 0.5)
+    spec, day = OutcomeSpec("forward_volume", "A", 5, window="bars"), study.SESSION
+    clock = market.clock["since_open"].astype(float)
+
+    def of(values):
+        whole = stretch(market, values, spec, 25 * day)
+        return whole.only(whole.units < 40), stretch(market, values, spec, 65 * day)
+    assert judge(spec, *of(np.cos(clock)), None)["unavailable"].endswith("the time of day taken out")
+    finder, held = of(known)
+    assert judge(spec, finder, held, None)["range_90"][0] > 0
+    # a time of day the finder had no bar at has nothing to be set against, and is left out
+    early = finder.only(finder.slots < 60)
+    got = judge(spec, early, held, None)
+    assert got["result_less_lean"] == judge(spec, early, held.only(held.slots < 60), None)["result_less_lean"]
+
+
+def test_old_cards_are_judged_against_todays_baseline():
+    """The baseline of the first definition was easy to add to. The outcome is the same under each."""
+    market, signals, _ = activity()
+    first, now = (sides(market, signals["known"], OutcomeSpec("forward_volume", "A", 5, definition=d)) for d in (1, DEFINITION))
+    for a, b in zip(first, now):
+        assert np.array_equal(a.baseline, b.baseline) and np.array_equal(a.outcomes, b.outcomes)
+    assert judge(OutcomeSpec("forward_volume", "A", 5, definition=1), *first, 0.5) == judge(VOLATILITY, *now, None)
 
 
 def test_the_result_does_not_depend_on_scale_or_direction():
@@ -140,6 +240,25 @@ def test_what_chance_gives_is_counted_by_the_rule_each_card_was_judged_by():
     assert got["expected_by_chance"] == pytest.approx(CHANCE_SHARE_BEFORE["order"] + 3 * CHANCE_SHARE)
 
 
+def test_a_status_by_what_is_added_goes_by_the_finders_own_result_beyond_the_baseline():
+    """The plain result may point the other way. The latest block decides, and with it the statistic it names."""
+    added = {"rule": ADDED_RULE, "statistic": ADDED, "finder_result": 0.05, "range_90": [0.01, 0.1]}
+    one = card([0.2, 0.4], found=-0.3)
+    one["unseen"]["judged"] = added
+    assert confirmation(one)["status"] == CONFIRMED and judged_beyond(one)
+    one["unseen"]["judged"] = {**added, "finder_result": -0.05}
+    assert confirmation(one)["reason"] == OPPOSITE_SIGN
+    one["unseen"]["judged"] = {"rule": ADDED_RULE, "statistic": ADDED, "unavailable": "nothing is left"}
+    assert confirmation(one)["reason"] == UNAVAILABLE
+    old = card([0.2, 0.4], [0.2, 0.4], found=0.3)                        # judged by rule 2 on its plain result
+    assert confirmation(old)["status"] == CONFIRMED and not judged_beyond(old)
+    old["rechecks"] = [{"rule": ADDED_RULE, "date": "2030-01-02T00:00:00Z", "judged": {**added, "range_90": [-0.1, 0.1]}}]
+    assert confirmation(old)["reason"] == RANGE_INCLUDES_ZERO and judged_beyond(old)
+    assert at_registration(old)["status"] == CONFIRMED
+    assert {k: rule_of(k) for k in OUTCOME_KINDS if k in KINDS} == dict.fromkeys(KINDS, ADDED_RULE)
+    assert rule_of("forward_return") == rule_of("forward_relative_return") == RULE
+
+
 # ---------- chance and power, in small ----------
 
 def test_the_study_measures_the_earlier_rule_and_each_five_minute_outcome_as_the_engine_does(monkeypatch):
@@ -178,6 +297,15 @@ def test_a_signal_from_its_own_past_is_confirmed_as_rarely_as_any_other():
     now, before = (np.array([r[name][k] for r in rows]) for k in (0, 1))
     assert (before < 0).sum() >= 20 and (now != 0).sum() <= 16
     assert np.mean([r[k][0] != 0 for r in rows for k in r]) < 0.08
+
+
+@pytest.mark.heavy
+def test_volatility_and_volume_that_go_on_as_they_were_are_rarely_confirmed():
+    """A small part of the study, on its own markets: the plain result confirms most of the signals that restate the past."""
+    rows = [study.activity_day(1500, 504, 0.5, 0.0, 77, i) for i in range(30)]
+    now, before = (np.array([r[k][j] != 0 for r in rows for k in r if "restated" in k[0]]) for j in (0, 1))
+    assert now.mean() < 0.08 and before.mean() > 0.5
+    assert np.mean([r[k][0] != 0 for r in rows for k in r if "restated" not in k[0]]) < 0.08
 
 
 @pytest.mark.heavy

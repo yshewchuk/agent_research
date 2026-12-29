@@ -6,6 +6,7 @@ import pytest
 
 from engine.agents.toolserver import TOOL_SPECS
 from engine.cli import main
+from engine.confirmation import ADDED
 from engine.ledger import Ledger
 from engine.tools import ROLE_TOOLS, TOOLS
 
@@ -185,8 +186,14 @@ def test_top_summary_before_the_run(calibration_instance, capsys):
                                                                    "rank_correlation_range_90": [-0.2, -0.05]}}), code)
     ledger.write_signal(dict(run="f1", title="Copy", status="duplicate", duplicate_of="sig-0001",
                              measurements={"rank_correlation": 0.45}, unseen={"unavailable": "Short history"}), code)
+    # judged on what it adds to the baseline, where nothing is left to judge: the reason, not an empty result
+    ledger.write_signal(dict(run="f1", title="Restated", status="registered", outcome={"kind": "forward_volatility", "horizon": 5},
+                             measurements={"rank_correlation": 0.5},
+                             unseen={"bars": 504, "measurements": {"rank_correlation": 0.4, "rank_correlation_range_90": [0.3, 0.5]},
+                                     "judged": {"rule": 3, "statistic": ADDED, "unavailable": "Nothing left"}}), code)
     top = page(inst, capsys, "f1").split("## The run", 1)[0]
-    for part in ("1 signal registered, 1 duplicate", "`sig-0001` (Pressure): rank correlation 0.4568 on finder bars, "
+    assert "rank correlation beyond the baseline not recorded on finder bars, held-back unavailable (Nothing left)" in top
+    for part in ("2 signals registered, 1 duplicate", "`sig-0001` (Pressure): rank correlation 0.4568 on finder bars, "
                  "-0.1235 on held-back bars", "`sig-0002` (Copy, duplicate of `sig-0001`)",
                  "held-back unavailable (Short history)"):
         assert part in top

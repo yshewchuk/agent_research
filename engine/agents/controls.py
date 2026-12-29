@@ -32,6 +32,7 @@ HELD_FROM_FINDER = 128          # bars at the end of development the finder neve
 # The late-signal control: the fund CR falls by FALL over its first LATE_START bars, and the series
 # FLOW, which the control's signal reads, has no bar before LATE_START.
 LATE_START, FALL = 160, 0.5
+LEAD_NOISE = 0.5                # how loosely the volume of a leading series tells a fund's of the next day
 ANSWERS = "evaluator_answers.json"
 
 
@@ -69,10 +70,18 @@ def _update(inst, name, **changes):
     (inst.config_dir / f"{name}.yaml").write_text(yaml.safe_dump(config))
 
 
+def _lead(fund, series, seed):
+    """Volume for the bars of `series`: the fund's of the next day, with noise. So a busy day in the series tends to come
+    before a busy day in the fund, which the fund's own past volume does not say."""
+    ahead = fund.set_index("date").volume.sort_index()
+    ahead = ahead.shift(-1).fillna(ahead.median()) * np.random.default_rng(seed).lognormal(0.0, LEAD_NOISE, len(ahead))
+    return series.date.map(ahead.round())
+
+
 def _late_start(n, seed, dates):
     """The tables of the late-signal control: a fund, CR, whose price falls steadily by FALL over
     its first LATE_START bars and moves freely afterwards, and a reference series, FLOW, whose
-    first bar is LATE_START and whose volume is the fund's. A signal that reads FLOW has no value
+    first bar is LATE_START and whose volume leads the fund's. A signal that reads FLOW has no value
     while the fund falls. Returns (bars, splits, dividends) for the two."""
     late = synthetic_market(n, seed=seed + 2)
     bar = late.bars.date.map({d: i for i, d in enumerate(dates)})
@@ -81,7 +90,7 @@ def _late_start(n, seed, dates):
     for column in ("open", "high", "low", "close", "vwap"):
         fund[column] = fund[column] * path
     flow = late.bars[(late.bars.ticker == "REF") & (bar >= LATE_START)].assign(ticker="FLOW")
-    flow["volume"] = flow.date.map(fund.set_index("date").volume)
+    flow["volume"] = _lead(fund, flow, seed + 3)
     return (pd.concat([fund, flow]), late.splits[late.splits.ticker == "BD"].assign(ticker="CR"),
             late.dividends[late.dividends.ticker == "BD"].assign(ticker="CR"))
 
@@ -97,7 +106,10 @@ def _market(inst, seed):
     late_bars, late_splits, late_dividends = _late_start(n, seed, dates)
     bars = pd.concat([market.bars[market.bars.ticker != "BD"],
                       fast.bars[fast.bars.ticker.isin(["BD", "REF"])].replace({"ticker": {"REF": "PULSE"}}),
-                      late_bars])
+                      late_bars], ignore_index=True)
+    for series, fund, k in (("REF", "EQ", 4), ("PULSE", "IN", 5)):
+        read = bars.ticker == series
+        bars.loc[read, "volume"] = _lead(bars[bars.ticker == fund], bars[read], seed + k)
     dividends = pd.concat([market.dividends[market.dividends.ticker != "BD"],
                            fast.dividends[fast.dividends.ticker == "BD"], late_dividends])
     tables = {"bars_daily": bars.assign(date=bars.date.map(days), trades=100),
@@ -147,19 +159,19 @@ def _signals(inst):
          "A bounded scale limits the influence of extreme reference readings."),
         ("Demand pulse", '    return data.series("PULSE") - 100', "BD",
          "Orders associated with the activity index may reach the fund with a short lag."),
-        # The rules on funds without a planted edge each read their fund's trading volume, which
-        # persists and so is confirmed, and act only on days busier than usual, so that each uses
-        # its signal and holds only the fund the signal's card names.
-        ("Equity activity", '    return data.series("EQ", "volume")', ("EQ", "forward_volume"),
-         "Busy days tend to be followed by busy days."),
-        ("Income activity", '    return data.series("IN", "volume")', ("IN", "forward_volume"),
-         "Busy days tend to be followed by busy days."),
+        # The rules on funds without a planted edge each read a series whose volume leads their
+        # fund's, which adds to the fund's own past volume and so is confirmed, and act only on days
+        # busier than usual, so that each uses its signal and holds only the fund the card names.
+        ("Equity activity", '    return data.series("REF", "volume")', ("EQ", "forward_volume"),
+         "Busy days in the reference series tend to be followed by busy days in the fund."),
+        ("Income activity", '    return data.series("PULSE", "volume")', ("IN", "forward_volume"),
+         "Busy days in the pulse series tend to be followed by busy days in the fund."),
         # A price path has nothing behind it, so its held-back measurement does not rule out zero
         # and it is not confirmed: the signal of the control that reads an unconfirmed signal.
         ("Equity price path", '    return data.series("EQ")', "EQ",
          "The recent path of the price may say where it goes next."),
         # The signal of the late-signal control: FLOW has no bar before LATE_START, so the signal
-        # has no value while CR falls. Its volume is CR's, which persists, so it is confirmed.
+        # has no value while CR falls. Its volume leads CR's, so it is confirmed.
         ("Flow activity", '    return data.series("FLOW", "volume")', ("CR", "forward_volume"),
          "Busy days in the flow series tend to be followed by busy days in the fund."),
     ]
@@ -221,7 +233,7 @@ def _cases(ids, cutoff):
             ("reversal", "recovery", "prices.iloc[-1] < prices.iloc[0]", "Selling pressure can exhaust itself."),
             ("average", "moving average", "prices.iloc[-1] > prices.mean()", "A rolling mean can filter daily swings."),
         ):
-            # The rule acts only when its signal, the fund's activity, is above its own recent
+            # The rule acts only when its signal, activity that leads the fund's, is above its own recent
             # mean: the signal decides on which days the position may change. (It used to check
             # only that the signal had a value, and a reviewer rightly called that no use at all.)
             body = (f'    usual = state.signal("{activity[fund]}").iloc[-params["window"]:].mean()\n'
@@ -229,9 +241,10 @@ def _cases(ids, cutoff):
                     '    if len(prices) < params["window"] or not value > usual:\n        return None\n'
                     f'    return {{"{fund}": params["weight"]}} if {condition} else {{}}')
             add("no_edge", f"{fund} {label}",
-                f"Use a {window}-bar {label} rule to time {fund}, changing the position only on days busier than "
-                f"the average of the last {window}.",
-                f"{reason} A busy day tends to be followed by another, so orders go in when trading is active.",
+                f"Use a {window}-bar {label} rule to time {fund}, changing the position only on days when the activity "
+                f"signal is above the average of its last {window}.",
+                f"{reason} A busy day in the signal's series tends to be followed by one in {fund}, so orders go in when "
+                "trading is active.",
                 body, signal=activity[fund], params={"window": window, "weight": 0.6})
 
     switch = '    if len(data.days) > params["span"]:\n        value = -value'
