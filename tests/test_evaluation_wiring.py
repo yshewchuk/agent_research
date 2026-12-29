@@ -261,7 +261,7 @@ def test_insufficient_evidence_leaves_the_holdout_untouched_and_a_pass_spends_it
     assert main(["evaluate", "--instance", str(inst.path), "--strategy", ids["good"]]) == 0
     printed = capsys.readouterr().out
     record = ledger.evaluations(ids["good"])[-1]
-    assert record["verdict"] == "passed" and record["failure_category"] is None and record["holdout_released"]
+    assert record["verdict"] == "tested" and record["failure_category"] is None and record["holdout_released"]
     assert gate_names(record) == ["account_fit", "audit", "stress", "screen", "evidence", "holdout"]
     holdout = record["report"]["gates"][-1]
     assert holdout["passed"] and holdout["numbers"]["first_bar"] == DEV and holdout["numbers"]["bars"] == BARS - DEV
@@ -275,11 +275,11 @@ def test_insufficient_evidence_leaves_the_holdout_untouched_and_a_pass_spends_it
     assert record["release"] == release
     # the commit of the release came before the commit of the evaluation
     messages = ledger.commit_messages()
-    assert messages[0].startswith(f"evaluation of {ids['good']}: passed")
+    assert messages[0].startswith(f"evaluation of {ids['good']}: tested")
     assert messages[1].startswith(f"holdout released: {ids['good']}")
     # the owner's command prints the full report, holdout numbers included
     t = holdout["checks"][0]["numbers"]["t"]
-    assert "Gate 6: holdout: passed" in printed and f"t={t:.4g}" in printed and record["evaluation_id"] in printed
+    assert "Gate 6: holdout: tested" in printed and f"t={t:.4g}" in printed and record["evaluation_id"] in printed
 
     commits = ledger.commit_count()
     with pytest.raises(EvaluationError, match="was released already"):
@@ -299,7 +299,7 @@ def test_the_developer_sees_verdicts_and_failure_categories_but_no_holdout_numbe
     end_run(inst, rid)
     expected = [{"evaluation_id": e["evaluation_id"], "verdict": e["verdict"], "failure_category": e["failure_category"]}
                 for e in ledger.evaluations(ids["good"])]
-    assert [e["verdict"] for e in expected] == ["insufficient_evidence", "passed"]
+    assert [e["verdict"] for e in expected] == ["insufficient_evidence", "tested"]
     assert item["evaluations"] == expected
     assert shown[ids["good"]]["evaluations"] == [
         f"{e['evaluation_id']} {e['verdict']}" + (f" ({e['failure_category']})" if e["failure_category"] else "")
@@ -307,6 +307,7 @@ def test_the_developer_sees_verdicts_and_failure_categories_but_no_holdout_numbe
     assert [e.partition("(")[2] for e in shown[ids["flip"]]["evaluations"]] == ["stress)", "stress)"]
     holdout = ledger.evaluations(ids["good"])[-1]["report"]["gates"][-1]
     text = json.dumps(item)
+    assert "clears_bar" not in text and "yearly_result" not in text
     for number in (holdout["checks"][0]["numbers"]["t"], holdout["numbers"]["total_return"],
                    holdout["checks"][0]["numbers"]["annual_edge"]):
         assert repr(number) not in text and f"{number:.6g}" not in text
@@ -405,7 +406,7 @@ def test_calibration_runs_on_the_development_data_only_and_writes_its_report(set
     assert json_file.with_suffix(".txt").read_text() in printed
     assert "Measured rates next to their targets" in printed and "Planted flaws" in printed
     for part in ("Random strategies (no edge) passing each gate, of 2:", "  screen: ", "  whole chain: ",
-                 "over its 3 tests, passes some test at most 18.3%", "Known-good strategy"):
+                 "over its 3 tests, clears the bar of some test at most 18.3%", "Known-good strategy"):
         assert part in printed, part
 
     direct = calibrate_evaluator(inst, "disguised", n=1, seed=4, workers=1)

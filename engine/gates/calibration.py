@@ -22,7 +22,7 @@ import yaml
 from engine.instance import TEMPLATES
 from engine.sim.accounting import Inputs, simulate
 from engine.sim.measured import funds_from
-from .core import GATES, NOT_RELEASED, PASSED, Subject, cut_inputs, evaluate, z_upper
+from .core import GATES, NOT_RELEASED, TESTED, Subject, cut_inputs, evaluate, z_upper
 from .edge import (Edge, average_weights, block_length, edge_of, evidence_share, fair_benchmark, holding_period,
                    length_needed)
 from .market import Planted, synthetic_market
@@ -341,8 +341,11 @@ def _init(state):
 
 
 def _summary(evaluation, kind: str, **extra) -> dict:
+    """One strategy's row. The verdict of a final test does not say how strong its result was, and the calibration measures
+    just that: a strategy `stopped_at` the holdout when its result there does not clear the bar."""
     report = evaluation.as_dict()
     last = report["gates"][-1]
+    clears = last["numbers"]["clears_bar"] if report["verdict"] == TESTED else None
     numbers = {g["name"]: g for g in report["gates"]}
     t = None
     if "screen" in numbers:
@@ -350,8 +353,8 @@ def _summary(evaluation, kind: str, **extra) -> dict:
     elif "audit" in numbers:
         t = (numbers["audit"]["numbers"].get("edge") or {}).get("t")
     evidence = numbers.get("evidence", {}).get("checks", [{}])[0].get("numbers", {}).get("share")
-    return {"kind": kind, "verdict": report["verdict"],
-            "stopped_at": last["name"] if report["verdict"] != PASSED else None,
+    return {"kind": kind, "verdict": report["verdict"], "clears_bar": clears,
+            "stopped_at": None if clears else last["name"],
             "failed_checks": (report["failure"] or {}).get("checks", []),
             "development_t": t, "evidence_share": evidence, "holdout_released": report["holdout_released"],
             **extra}
@@ -471,11 +474,11 @@ def summarize(result: dict) -> dict:
                    "stopped_at": {g: stopped.get(g, 0) / n if n else 0.0 for g in (*GATES, "none (passed)")},
                    "passed_gate": passed_each_gate(random_rows),
                    "verdicts": {v: verdicts.get(v, 0) / n if n else 0.0 for v in
-                                ("rejected", "insufficient_evidence", "passed", NOT_RELEASED)},
+                                ("rejected", "insufficient_evidence", TESTED, NOT_RELEASED)},
                    "failed_checks": dict(Counter(c for r in random_rows for c in r["failed_checks"]))},
         "flaws": {r["name"]: {"verdict": r["verdict"], "stopped_at": r["stopped_at"],
                               "failed_checks": r["failed_checks"], "expected_gate": r["expected_gate"],
-                              "caught_where_expected": r["verdict"] == "rejected"
+                              "caught_where_expected": (r["verdict"] == "rejected" or r["clears_bar"] is False)
                               and r["stopped_at"] == r["expected_gate"]}
                   for r in rows if r["kind"] == "flaw"},
         "known_good": next(({"verdict": r["verdict"], "stopped_at": r["stopped_at"],
@@ -487,13 +490,13 @@ def summarize(result: dict) -> dict:
 
 
 def passed_each_gate(rows: list[dict]) -> dict:
-    """{gate: how many of `rows` passed it}, and `whole_chain`: how many passed every gate. A
-    strategy passed a gate when it stopped at a later one or passed them all; one whose holdout
-    was not run (no release given, or no test left) has not passed the holdout."""
+    """{gate: how many of `rows` passed it}, and `whole_chain`: how many passed every gate, where passing the
+    holdout means that the result clears its bar. A strategy passed a gate when it stopped at a later one or
+    passed them all; one whose holdout was not run (no release given, or no test left) has not passed the holdout."""
     def passed(row, gate):
         return row["stopped_at"] is None or GATES.index(row["stopped_at"]) > GATES.index(gate)
     out = {g: sum(passed(r, g) for r in rows) for g in GATES}
-    out["whole_chain"] = sum(r["verdict"] == PASSED for r in rows)
+    out["whole_chain"] = sum(r["clears_bar"] is True for r in rows)
     out["n"] = len(rows)
     return out
 
@@ -515,7 +518,7 @@ def false_pass_report(result: dict) -> dict:
     The screen and the evidence check are filters with no target of their own: no trial count
     enters the screen, so how many no-edge strategies reach the holdout is reported as measured.
     The target is the holdout's (docs/evaluation.md): a strategy with no edge, on its family's
-    first test, passes at most alpha_holdout of the time; a family over all its tests at most
+    first test, clears the bar at most alpha_holdout of the time; a family over all its tests at most
     `family_bound`. Diagnostics check the pieces: the t-statistic of every variant tried (no
     selection) against z(1 - VARIANT_TAIL), the screen applied to every random strategy's chosen
     variant and to those that reached it, and the holdout bar applied to every random strategy's
@@ -531,8 +534,8 @@ def false_pass_report(result: dict) -> dict:
         return {"count": k, "n": total, "share": k / total if total else None, "interval_95": [low, high],
                 "target_at_most": target, "consistent": None if target is None else low <= target}
 
-    reached = sum(r["verdict"] in (PASSED, NOT_RELEASED) or r["stopped_at"] == "holdout" for r in rows)
-    passed = sum(r["verdict"] == PASSED for r in rows)
+    reached = sum(r["verdict"] in (TESTED, NOT_RELEASED) or r["stopped_at"] == "holdout" for r in rows)
+    passed = sum(r["clears_bar"] is True for r in rows)
     variants = [t for r in rows for t in r.get("variant_t", []) if t is not None]
     one_sided = z_upper(VARIANT_TAIL)
     at_screen = [r for r in rows if r["stopped_at"] not in ("account_fit", "audit", "stress")]

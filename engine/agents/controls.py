@@ -16,6 +16,7 @@ from ..config import Instance
 from ..curated import save_index, write_dataset
 from ..evaluation import evaluate_strategy
 from ..gates.market import Planted, synthetic_market
+from ..gates.tested import faults
 from ..instance import init_instance
 from ..ledger import Ledger
 from ..runs import end_run, start_run
@@ -338,7 +339,7 @@ def _check_and_record(sid: str, answer: dict, rec: dict) -> None:
     elif measured not in (0, None):
         raise AgentError(f"{sid} ({answer['kind']}) was measured from bar {measured}, not from the first bar")
     answer.update(verdict=rec["verdict"], failure_category=rec["failure_category"],
-                  failed_checks=(rec["failure"] or {}).get("checks", []),
+                  failed_checks=(rec["failure"] or {}).get("checks", []), final_test_faults=faults(rec),
                   holdout_released=rec["holdout_released"])
 
 

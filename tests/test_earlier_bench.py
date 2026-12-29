@@ -28,7 +28,7 @@ from engine.agents.graded_scorecard import compare_scorecards, format_comparison
 from engine.agents.session_review import review_sessions
 from engine.agents.session_survey import bench_jobs
 from engine.cli import main
-from engine.gates.core import INSUFFICIENT, NOT_RELEASED, PASSED, REJECTED, Subject, cut_inputs, evaluate
+from engine.gates.core import INSUFFICIENT, NOT_RELEASED, REJECTED, TESTED, Subject, cut_inputs, evaluate
 from engine.ledger import Ledger
 from engine.sim.declared import undeclared_numbers
 from tests import study_earlier_bench
@@ -141,9 +141,10 @@ def test_the_quick_check_of_the_final_test_agrees_with_the_gates():
         subject = Subject(lambda params, _: earlier_scoring.OwnCode(code, values, params), earlier_scoring.OwnCode(code, values).declared)
         found = evaluate(subject, cut_inputs(full, DEV_BARS), release_holdout=lambda: full, constraints={"max_orders_per_week": 20},
                          starting_cash=100_000, holdout_bars=HOLDOUT_BARS, benchmark_fund=market.tradeable[0])
-        assert found.holdout_released and earlier_scoring.loses_final_test(market) is (found.verdict == REJECTED)
-        verdicts.append(found.verdict)
-    assert verdicts == [PASSED, REJECTED]
+        assert found.verdict == TESTED
+        verdicts.append(found.gates[-1]["numbers"]["clears_bar"])
+        assert earlier_scoring.loses_final_test(market) is not verdicts[-1]
+    assert verdicts == [True, False]
 
 
 def test_the_size_of_the_record_can_be_set():

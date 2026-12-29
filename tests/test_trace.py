@@ -124,13 +124,13 @@ def test_number_and_every_link(chain, capsys):
     ledger.record_holdout_release(dict(release, checksum="f" * 64, strategy_id="str-0011", signals=["sig-0002"],
                                        prior_holdout_runs=0))
     used = ledger.record_holdout_release(dict(release, prior_holdout_runs=1))
-    ledger.write_evaluation(dict(ev, verdict="passed", holdout_released=True, release=used))
+    ledger.write_evaluation(dict(ev, verdict="tested", holdout_released=True, release=used))
     # A later link changes today's count, but cannot change the original decision.
     ledger.write_signal(dict(duplicate_of="sig-0001", duplicate_threshold=0.8,
                              most_similar={"signal_id": "sig-0003", "rank_correlation": 0.9}), "# bridge")
     assert ledger.prior_holdout_runs(release) == 2
     text = trace(inst, capsys, number=NUMBER)
-    for part in ("evaluations/ev-0001.json", "passed", "engine-revision", ledger.first_commit_id("evaluations/ev-0001.json"),
+    for part in ("evaluations/ev-0001.json", "tested", "engine-revision", ledger.first_commit_id("evaluations/ev-0001.json"),
                  NUMBER, "1.23456789", "screen", ev["checksum"], "disguised", "index-hash", "max_horizon",
                  "min_t", "strategies/str-0001/spec.json", "developer.md", "signals/sig-0001/card.json", "finder.md",
                  "150", "654", "unseen_through", "duplicate_of", "sig-0002", "developer-t0002", "explore", "error",

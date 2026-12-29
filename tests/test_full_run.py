@@ -110,7 +110,8 @@ def chain(inst, store):
     result = call(inst, evaluator, "evaluate", strategy_id=strategy)["result"]
     runs.end_run(inst, evaluator["id"])
     ev = ledger.read_evaluation(result["evaluation_id"])
-    assert ev["verdict"] == result["verdict"] == "passed" and ev["holdout_released"]
+    assert ev["verdict"] == result["verdict"] == "tested" and ev["holdout_released"]
+    assert ev["report"]["gates"][-1]["numbers"]["clears_bar"] is True             # the planted edge is as strong as ever
     return (finder, developer, evaluator), ev
 
 

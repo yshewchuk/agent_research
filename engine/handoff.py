@@ -8,7 +8,9 @@ from . import confirmation, intraday, sources
 from .config import ConfigError, Instance
 from .evaluation import EVALUATION_FILE, _config as _evaluation_config
 from .gates.claims import DESCRIBED, FALLING, LOWER_RISK, STEADY, claim_of, figure_lines
+from .gates.core import GATES, TESTED
 from .gates.risk import lines as risk_lines
+from .gates.tested import read_verdict, state as bar_state
 from .ledger import LedgerError, _check_id, _run_of_trial, read_ledger
 from .owner import MISSING, Page, display, quote_lines
 from .ranking.for_sessions import signal_rule, since_submitted
@@ -185,9 +187,8 @@ def _evaluator_summary(page, run, results):
         finding = display(review.get("finding"))
         if review.get("category"):
             finding += f" ({review['category']})"
-        verdict = display(ev.get("verdict"))
-        if ev.get("failure_category"):
-            verdict += f" ({ev['failure_category']})"
+        verdict, category = read_verdict(ev)
+        verdict = display(verdict) + (f" ({category})" if category else "")
         released = ev.get("holdout_released")
         holdout = ("holdout released" if released is True else
                    "holdout not released" if released is False else
@@ -557,8 +558,9 @@ def _evaluator(page, run, results):
             continue
         eid = ev["evaluation_id"]
         page.section(eid, f"evaluations/{eid}.json", 4)
-        page.field("Verdict", ev.get("verdict"))
-        page.field("Failure category", ev.get("failure_category"))
+        verdict, category = read_verdict(ev)
+        page.field("Verdict", verdict)
+        page.field("Failure category", category)
         if ev.get("claim"):
             page.field("Claim", DESCRIBED.get(ev["claim"], ev["claim"]))
         if ev.get("web_source"):
@@ -583,13 +585,14 @@ def _evaluator(page, run, results):
         if not gates:
             page.field("Gates", "none run" if gates == [] else None)
         for gate in gates or []:
-            state = {True: "pass", False: "fail", None: "not run"}[gate["passed"]]
+            final = verdict == TESTED and gate["name"] == GATES[-1]          # evidence, not a pass or a fail
+            state = TESTED if final else {True: "pass", False: "fail", None: "not run"}[gate["passed"]]
             page.section(f"Gate {gate['gate']} · {gate['name']} · {state}", level=5)
             if gate.get("numbers"):
                 page.data(gate["numbers"])
             for check in gate.get("checks", []):
                 passed = {True: "pass", False: "fail", None: "reported"}[check.get("passed")]
-                page.field(check["name"], passed)
+                page.field(check["name"], (final and bar_state(check)) or passed)
                 if check.get("rule"):
                     page.line("  " + check["rule"])
                 if check.get("numbers"):

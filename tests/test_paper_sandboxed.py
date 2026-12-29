@@ -1,4 +1,4 @@
-"""Paper trading against the evaluator itself, on a strategy it really passed: the same numbers over the
+"""Paper trading against the evaluator itself, on a strategy it really tested: the same numbers over the
 same days, and nothing of it in any agent tool's reply. The strategies run in the sandbox here."""
 from __future__ import annotations
 
@@ -72,6 +72,11 @@ def traded(passed, tmp_path, monkeypatch):
     """A copy of that instance in which paper trading began on the holdout's first day and ran to its last."""
     inst, evaluation, *_ = passed
     copy = Instance(shutil.copytree(inst.path, tmp_path / "traded" / "instance"))
+    # the approved accounts hold strategies with the older verdict: this one, as it was recorded then
+    ledger = Ledger(copy.ledger_dir)
+    file = ledger.path / "evaluations" / f"{evaluation['evaluation_id']}.json"
+    with ledger._writing("made up: the older verdict"):
+        file.write_text(file.read_text().replace('"verdict": "tested"', '"verdict": "passed"'))
     start = date.fromisoformat(evaluation["holdout"]["measured_from"]["day"])
     monkeypatch.setattr(paper, "first_session", lambda spec, ev: start)
     end = closes(date.fromisoformat(evaluation["holdout"]["last_day"])).astimezone(timezone.utc) + timedelta(hours=2)

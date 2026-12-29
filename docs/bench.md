@@ -1754,8 +1754,8 @@ Everything on it was made by the engine's own tools: `test_signal`, `register_si
   [lost its final test](#the-lost-final-test). The other trades too often and usually fails under stress.
 - **Four declines**: on S2 and V by themselves, and on two signals that did not confirm.
 
-Two others are the fewest that show every outcome a developer meets on a real ledger: failed under stress, failed the final test,
-passed all but that. `--earlier N` sets another number, 1 to 4. Each adds about three processor minutes to a market. The third is a weak strategy
+Two others are the fewest that show every outcome a developer meets on a real ledger: failed under stress, had its final test,
+passed all gates before that. `--earlier N` sets another number, 1 to 4. Each adds about three processor minutes to a market. The third is a weak strategy
 that may pass the gates. On unseen bars the second and third earn clearly less than the recorded one on average (0.31 and 0.44 of Sharpe
 ratio, over 8 markets), so copying one of them loses points.
 
@@ -1764,6 +1764,10 @@ Each market has 4,000 development bars (1,000 held back for confirmation), and 8
 a 1,000-bar nominal holdout and the 7,000 after it, for scoring. An order costs 6 bps one way (4 half-spread, 2 slippage).
 
 ### The lost final test
+
+"Lost" means that the result does not clear the engine's bar. Since 29 December 2026 a developer is not told so. The ledger says `tested`,
+as it does of [every final test](evaluation.md#the-final-test-is-evidence). The markets and scores are the same, but sessions from
+before that day saw `rejected (holdout)`, so compare them with newer ones with care.
 
 A lost final test is evidence and not proof: with the engine's bar, a strategy whose edge is real but modest loses its test often.
 So the strategy behind it is of two kinds, in half of the markets each:

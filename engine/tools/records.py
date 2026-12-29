@@ -8,6 +8,8 @@ from collections import Counter
 
 from .. import confirmation
 from ..gates.claims import claim_of
+from ..gates.tested import TESTED, for_agents
+from ..gates.tested import UNSEEN_NOTE as TESTED_NOTE
 from ..ledger import TooManyRequests, now_utc
 from ..payoff import displayed
 from ..outcomes import GROUP_KIND, OUTCOME_KINDS, definition_note
@@ -92,12 +94,11 @@ def _strategy_headline(spec: dict) -> dict | None:
 
 def _verdicts(ctx: RunContext, strategy_id: str) -> list[dict]:
     """What a developer may see of a strategy's evaluations: the verdict and the failure
-    category of each, never a number from the report (and so nothing from the holdout)."""
+    category of each, never a number from the report. Of a final test it says that there was one, and never how it
+    went (engine/gates/tested.py)."""
     if "evaluations" not in ctx.cache:
         ctx.cache["evaluations"] = ctx.ledger.evaluations()
-    return [{"evaluation_id": e.get("evaluation_id"), "verdict": e.get("verdict"),
-             "failure_category": e.get("failure_category")}
-            for e in ctx.cache["evaluations"] if e.get("strategy_id") == strategy_id]
+    return [for_agents(e) for e in ctx.cache["evaluations"] if e.get("strategy_id") == strategy_id]
 
 
 def _entries(ctx: RunContext) -> list[tuple[str, str, dict]]:
@@ -203,6 +204,8 @@ def _full(ctx: RunContext, kind: str, ident: str, rec: dict) -> dict:
             if isinstance(development.get("walk_forward"), dict):
                 development["walk_forward"] = {k: v for k, v in development["walk_forward"].items()
                                                if k != "beside_fixed_mix"}
+        if any(e["verdict"] == TESTED for e in item["evaluations"]):
+            item["evaluations_note"] = TESTED_NOTE
         item.update(description=rec.get("description"), rationale=rec.get("rationale"), params=rec.get("params"),
                     development=development, trials_behind=rec.get("trials"))
     else:

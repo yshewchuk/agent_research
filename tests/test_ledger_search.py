@@ -260,7 +260,7 @@ def test_a_short_list_shows_what_todays_entries_show(inst, ask):
     assert signals["sig-0003"]["confirmation"] == f"unconfirmed ({LATER_CAP})"
     assert ledger_rows(listed, "strategies")["str-0001"] == {
         "id": "str-0001", "title": "Made-up strategy 1 with a title of about the usual length", "signals": ["sig-0001"],
-        "sharpe": 0.812, "walk_forward_sharpe": 0.543, "evaluations": ["ev-0001 rejected (stress)", "ev-0002 passed"],
+        "sharpe": 0.812, "walk_forward_sharpe": 0.543, "evaluations": ["ev-0001 rejected (stress)", "ev-0002 tested"],
         "claim": "return", "annualised_return": 0.071, "max_drawdown": -0.153}
     assert listed["declines"] == {"columns": ["id", "signals"], "rows": [["dc-0001", ["sig-0002", "sig-0003"]]]}
     # the finder's columns are the same without the developer's two

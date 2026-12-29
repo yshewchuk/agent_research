@@ -2,7 +2,8 @@
 
 A strategy stops at the first gate it fails. Gates 1 to 5 see only the development
 inputs. The holdout is released, once, only after they have all passed, and only while the
-strategy's signal families have tests left.
+strategy's signal families have tests left. Gate 6, the final test, is evidence and no verdict on the
+strategy: read to its end without a fault it gives `tested`, whatever its figures (engine/gates/tested.py).
 
 Every simulation of gates 1 to 5, the strategy's and each benchmark's, starts from cash on the
 strategy's first measured bar (engine/sim/measured.py): the first bar by which every signal it
@@ -30,7 +31,7 @@ from engine.sim.declared import undeclared_numbers
 from engine.sim.funds import FundRecord
 from engine.sim.measured import funds_from, may_hold
 from engine.sim.stats import stats
-from .claims import CLAIMS, FALLING, LOWER_RISK, RETURN, Comparison, compare
+from .claims import CLAIMS, FALLING, LOWER_RISK, RETURN, Z90, Comparison, compare
 from .claims import figures as claim_figures
 from .costs import break_even_cost, scale_costs
 from .edge import Edge, average_weights, daily_returns, edge_of, fair_benchmark, resampled_outcomes
@@ -51,7 +52,9 @@ def _one_after_another(function: Callable, items: list) -> list:
     return [function(item) for item in items]
 
 
-REJECTED, INSUFFICIENT, PASSED = "rejected", "insufficient_evidence", "passed"
+REJECTED, INSUFFICIENT = "rejected", "insufficient_evidence"
+TESTED = "tested"                          # the final test was read to its end without a fault, whatever its figures
+PASSED = "passed"                          # in records from before 29 December 2026 only; read as TESTED (tested.py)
 NOT_RELEASED = "holdout_not_released"      # gates 1 to 5 passed, but no holdout release was given
 GATES = ("account_fit", "audit", "stress", "screen", "evidence", "holdout")
 # the check of the holdout gate when the family has used its tests: the verdict is insufficient evidence
@@ -93,8 +96,8 @@ class Subject:
 
 @dataclass(frozen=True)
 class Evaluation:
-    verdict: str                     # rejected, insufficient_evidence, passed, or holdout_not_released
-    failure: dict | None             # {"gate": name, "checks": [names]} for anything but a pass
+    verdict: str                     # rejected, insufficient_evidence, tested, or holdout_not_released
+    failure: dict | None             # {"gate": name, "checks": [names]} where a gate stopped it
     gates: list[dict]                # every gate reached, with its checks and numbers
     settings: dict                   # the thresholds in force
     holdout_released: bool
@@ -665,6 +668,34 @@ def _too_few_declines(r: _Run) -> dict:
                  note="too few declines in development to judge this claim, so the stress checks and the screen were not run")
 
 
+def _as_strength(checks: list[dict]) -> list[dict]:
+    """The checks that say how strong the result of the final test was: each keeps its figures and whether it clears its
+    bar, and decides nothing. Too few declines leave nothing to read, so that check still decides."""
+    return [c if c["name"] == TOO_FEW_DECLINES else
+            _check(c["name"], None, c["rule"], clears_bar=c["passed"], **c["numbers"]) for c in checks]
+
+
+def _outcome(r: _Run, checks: list[dict], run: Simulation, k: int) -> dict:
+    """The final test for its reader: what it came to a year beyond the fixed mix with a 90% range, over how many years,
+    the how-manieth test of its family it is, and whether it clears every bar of its job.
+
+    The yearly result is the mean daily edge over a year; for lower risk the difference of the compounded yearly returns, and
+    for falling markets the growth beyond the mix during the declines, spread over all years."""
+    found, years = r.figures["holdout"], len(run.equity) / r.settings["bars_per_year"]
+    d, declines = found["difference"], found["declines"]
+    if r.subject.claim == LOWER_RISK:
+        result, reach = d["yearly_return"], d["yearly_return_range_90"]
+    else:
+        result, t = d["annual_edge"], d["edge_t"]
+        if r.subject.claim == FALLING:
+            result, t = declines["beyond_mix"], declines["beyond_mix_t"]
+            result = None if result is None else result / years
+        either = Z90 * abs(result / t) if result is not None and t else None
+        reach = None if either is None else [result - either, result + either]
+    return {"yearly_result": result, "yearly_result_range_90": reach, "years": years, "holdout_runs_including_this": k,
+            "clears_bar": all(c["numbers"].get("clears_bar", c["passed"]) for c in checks)}
+
+
 def _holdout(r: _Run, full: Inputs) -> dict:
     cap = len(r.development.market)
     bar, k = _holdout_bar(r)
@@ -690,13 +721,13 @@ def _holdout(r: _Run, full: Inputs) -> dict:
     comparison = compare(run, mix, r.block, r.settings)
     r.figures["holdout"] = r.judge.figures(comparison, run, mix, full, r.block)
     _parts_figures(r, run, comparison)
-    return _gate("holdout", [_check("edge_t", t is not None and t >= bar,
-                                    f"holdout edge t-statistic at least z(1 - "
-                                    f"{r.settings['evidence']['alpha_holdout']:g} / {k}){_discounted(r)}",
-                                    bar=bar, fair_benchmark_weights=r.weights, **edge.numbers()),
-                             *_risk_check(r, r.risks["holdout"]["highest"], "in the test")],
+    checks = _as_strength([_check("edge_t", t is not None and t >= bar,
+                                  f"holdout edge t-statistic at least z(1 - "
+                                  f"{r.settings['evidence']['alpha_holdout']:g} / {k}){_discounted(r)}",
+                                  bar=bar, fair_benchmark_weights=r.weights, **edge.numbers())])
+    return _gate("holdout", [*checks, *_risk_check(r, r.risks["holdout"]["highest"], "in the test")],
                  first_bar=start, bars=len(run.equity), orders=summary["orders"],
-                 total_return=summary["total_return"], max_drawdown=summary["max_drawdown"])
+                 total_return=summary["total_return"], max_drawdown=summary["max_drawdown"], **_outcome(r, checks, run, k))
 
 
 def _claim_holdout(r: _Run, full: Inputs, run: Simulation, bar: float, k: int, summary: dict) -> dict:
@@ -708,20 +739,21 @@ def _claim_holdout(r: _Run, full: Inputs, run: Simulation, bar: float, k: int, s
     comparison = compare(run, mix, r.block, r.settings)
     r.figures["holdout"] = r.judge.figures(comparison, run, mix, full, r.block)
     _parts_figures(r, run, comparison)
-    checks = _rule_checks(r.judge.rules(r.measured(run, mix, full), bar, holdout=True))
+    checks = _as_strength(_rule_checks(r.judge.rules(r.measured(run, mix, full), bar, holdout=True)))
     multiple = r.settings["stress"]["cost_pass_multiple"]
     dear = scale_costs(full, multiple)
     try:
         again = r.run(inputs=dear, start=run.start, max_orders_per_week=r.limit)
         found = r.judge.test_costs(r.measured(again, r.mix_of(again, dear), dear), bar)
-        words, passed, numbers = found["rule"], found["passed"], {n: v for n, v in found.items() if n not in ("passed", "rule")}
+        dear_check = _as_strength(_rule_checks({"costs": found}))[0]
     except Exception as exc:
-        words, passed, numbers = "the run completes", False, _error(exc)
-    checks.append(_check("costs", passed, f"{words}, at {multiple:g} times spread and slippage", **numbers))
-    checks.extend(_risk_check(r, r.risks["holdout"]["highest"], "in the test"))
-    return _gate("holdout", checks, first_bar=run.start, bars=len(run.equity), orders=summary["orders"],
+        dear_check = _check("costs", False, "the run completes", **_error(exc))
+    dear_check["rule"] += f", at {multiple:g} times spread and slippage"
+    checks.append(dear_check)
+    return _gate("holdout", [*checks, *_risk_check(r, r.risks["holdout"]["highest"], "in the test")],
+                 first_bar=run.start, bars=len(run.equity), orders=summary["orders"],
                  total_return=summary["total_return"], max_drawdown=summary["max_drawdown"],
-                 holdout_runs_including_this=k, fair_benchmark_weights=average_weights(run))
+                 fair_benchmark_weights=average_weights(run), **_outcome(r, checks, run, k))
 
 
 def evaluate(subject: Subject, development: Inputs, *, release_holdout: Callable[[], Inputs] | None,
@@ -738,6 +770,11 @@ def evaluate(subject: Subject, development: Inputs, *, release_holdout: Callable
     insufficient evidence, with the holdout gate's check NO_TESTS_LEFT). If it raises
     HoldoutRejected, the strategy is rejected at the holdout gate with that check, and the
     holdout counts as released.
+
+    A final test without a fault gives TESTED. Its gate has passed in the sense that it was read to its end; `clears_bar`
+    in its numbers, and in each check of its strength, says whether the result reached what luck alone seldom does, and
+    decides nothing. What rejects there is a fault: broken account rules, a fund outside the allowed ones, a broken
+    maximum risk, or a signal that used later data.
 
     With `subject.allowed_funds`, every simulation, the holdout run included, is guarded: the
     first gate in which any of them gives another fund a weight fails with the added check
@@ -838,8 +875,5 @@ def evaluate(subject: Subject, development: Inputs, *, release_holdout: Callable
     gates.append(gate)
     if not gate["passed"]:
         found = failed(gate)
-        if subject.claim == FALLING and TOO_FEW_DECLINES in found["checks"] and not {
-                FUNDS_CHECK, RISK_CHECK} & set(found["checks"]):
-            return finish(INSUFFICIENT, found, released=True)
-        return finish(REJECTED, found, released=True)
-    return finish(PASSED, released=True)
+        return finish(INSUFFICIENT if found["checks"] == [TOO_FEW_DECLINES] else REJECTED, found, released=True)
+    return finish(TESTED, released=True)

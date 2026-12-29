@@ -4,7 +4,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 from .claims import CLAIMS, FALLING, STEADY
-from .core import Evaluation
+from .core import GATES, TESTED, Evaluation
+from .tested import state
 
 _SKIP = {"report", "neighbours", "runs", "annual_edges", "errors", "average_weights", "fair_benchmark_weights",
          "edge", "rerun", "reported", "missing", "undeclared"}
@@ -59,14 +60,18 @@ def render(evaluation: Evaluation | Mapping) -> str:
     if report["failure"]:
         lines.append(f"Stopped at: {report['failure']['gate']} ({', '.join(report['failure']['checks']) or '-'})")
     lines.append(f"Holdout released: {'yes' if report['holdout_released'] else 'no'}")
+    if report["verdict"] == TESTED:
+        lines.append("The final test is evidence that moves the strategy's place in `research strategies rank`. It is no pass and no "
+                     "fail: whether a figure clears its bar is for you to weigh and decides nothing.")
     for gate in report["gates"]:
-        state = "not run" if gate["passed"] is None else _status(gate["passed"])
+        final = report["verdict"] == TESTED and gate["name"] == GATES[-1]
+        found = TESTED if final else "not run" if gate["passed"] is None else _status(gate["passed"])
         lines.append("")
-        lines.append(f"Gate {gate['gate']}: {gate['name']}: {state}")
+        lines.append(f"Gate {gate['gate']}: {gate['name']}: {found}")
         if gate["numbers"]:
             lines.append("  " + ", ".join(_flat(gate["numbers"])))
         for check in gate["checks"]:
-            lines.append(f"  - {check['name']}: {_status(check['passed'])}. {check['rule']}")
+            lines.append(f"  - {check['name']}: {(final and state(check)) or _status(check['passed'])}. {check['rule']}")
             numbers = check["numbers"]
             flat = _flat(numbers)
             if flat:

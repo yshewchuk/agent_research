@@ -112,7 +112,7 @@ def test_target_is_frozen_before_release_and_old_reports_still_render():
     before = evaluate(subject, cut_inputs(inputs, cap), release_holdout=None, starting_cash=100_000,
                       holdout_bars=len(inputs.market) - cap, constraints={"max_orders_per_week": 20}, settings=FAST)
     after = evaluated(subject, inputs, cap, FAST)
-    assert before.verdict == "holdout_not_released" and after.verdict == "passed"
+    assert before.verdict == "holdout_not_released" and after.verdict == "tested"
     assert before.plain_rule == {"development": after.plain_rule["development"]}
     assert after.plain_rule["holdout"]["target"] == before.plain_rule["development"]["target"]
     json.dumps(after.plain_rule, allow_nan=False)

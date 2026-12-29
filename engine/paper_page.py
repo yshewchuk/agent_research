@@ -22,7 +22,7 @@ from .simconfig import simulator_settings
 from .storage import Storage, open_storage
 from .util import parse_date
 
-NONE_PASSED = "No strategy's latest evaluation passed, so there is nothing to trade on paper."
+NONE_PASSED = "No strategy is approved or followed, so there is nothing to trade on paper."
 MIDDLE_90 = 1.645                 # standard deviations either side that hold nine results in ten
 TELL_APART = 1.645 + 0.842        # a test wrong one time in twenty that finds four real edges in five
 WHEN = "after 20:00 New York, or the next morning before the open"
@@ -382,9 +382,9 @@ def cmd_follow(args) -> int:
 
 
 def add_parsers(sub, add_instance) -> None:
-    p = sub.add_parser("paper", help="paper trading: record what each passed strategy does day by day, and show it")
+    p = sub.add_parser("paper", help="paper trading: record what each approved or followed strategy does day by day, and show it")
     modes = p.add_subparsers(dest="paper_command", required=True)
-    for action, description in (("follow", "start observing an untested strategy without approving it"),
+    for action, description in (("follow", "start observing a strategy that passed gates 1 to 5, without approving it"),
                                 ("unfollow", "stop observing a strategy and keep its history")):
         p = modes.add_parser(action, help=description)
         add_instance(p)
