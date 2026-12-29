@@ -26,6 +26,10 @@ config/universe.yaml that the store holds and that cover the signal-test block. 
 decides this once, from the store's catalogue, and writes it into the record under `series`,
 with the reason for each one left out. Only the offered series are in the working copy.
 
+With `strategy_signals: strength` in config/research.yaml a developer run works out each signal's expected
+strength when it starts (engine/ranking/for_sessions.py) and keeps the strengths in its record, under
+`signal_rule`. The whole session uses those.
+
 The five-minute track is started as the store `intraday` (engine/intraday.py). Its blocks are
 dates, not a count of bars: a finder run's cap is the day before `signal_test_start`, its bars
 begin at `discovery_start`, and `unseen_through` is the day before `strategy_test_start`, whatever
@@ -52,7 +56,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import yaml
 
-from . import __version__, intraday, looked, measure, runtimes, stock_groups
+from . import __version__, confirmation, intraday, looked, measure, runtimes, stock_groups
 from .cache import Cache
 from .config import ConfigError, Instance
 from .curated import schema_for
@@ -64,6 +68,7 @@ from .own_work import OwnWork, sees_record
 from .runner import JobData, Runner, RunnerConfig, runner_for
 from .sandbox.fills import DEFAULT_PLACEMENT_BARS
 from .sandbox.market import MarketData, day_keys
+from .sources import has_web, real_store
 from .storage import Storage, open_storage
 from .util import parse_date
 from . import series as series_rules
@@ -107,6 +112,11 @@ DEFAULT_SETTINGS = {
     "stock_groups": False,
     "stock_group_minimum": 20,
 }
+# which signals a strategy may read, and the least expected strength, in t a year (docs/ranking.md, "Choosing signals by
+# strength"). They are among a run's settings only where strategy_signals is not CONFIRMED, its default
+SIGNAL_RULES = (confirmation.CONFIRMED, confirmation.STRENGTH)
+LEAST_STRENGTH = 0.25
+SIGNAL_RULE_SETTINGS = ("strategy_signals", "least_strength")
 # the settings that are whole numbers, with the range each may take (None: no upper end)
 WHOLE_NUMBER_SETTINGS = {
     "max_horizon": (1, None),
@@ -137,10 +147,11 @@ def check_settings(given, where: str) -> dict:
     if not isinstance(given, dict):
         raise ConfigError(f"{where} must hold settings as `name: value` lines")
     problems = []
-    unknown = sorted(str(k) for k in given if k not in DEFAULT_SETTINGS)
+    known = (*DEFAULT_SETTINGS, *SIGNAL_RULE_SETTINGS)
+    unknown = sorted(str(k) for k in given if k not in known)
     if unknown:
         problems.append(f"unknown setting{'s' if len(unknown) > 1 else ''} {', '.join(unknown)} "
-                        f"(the settings are: {', '.join(DEFAULT_SETTINGS)})")
+                        f"(the settings are: {', '.join(known)})")
     out = dict(DEFAULT_SETTINGS)
     for key, (low, high) in WHOLE_NUMBER_SETTINGS.items():
         if key not in given:
@@ -169,6 +180,13 @@ def check_settings(given, where: str) -> dict:
             problems.append(f"duplicate_threshold must be a number above 0 and at most 1, not {value!r}")
         else:
             out["duplicate_threshold"] = float(value)
+    rule, least = given.get("strategy_signals", confirmation.CONFIRMED), given.get("least_strength", LEAST_STRENGTH)
+    if rule not in SIGNAL_RULES:
+        problems.append(f"strategy_signals must be {' or '.join(SIGNAL_RULES)}, not {rule!r}")
+    if isinstance(least, bool) or not isinstance(least, (int, float)) or not math.isfinite(least) or least < 0:
+        problems.append(f"least_strength must be a number, 0 or more, not {least!r}")
+    elif rule == confirmation.STRENGTH:
+        out.update(strategy_signals=rule, least_strength=float(least))
     if not problems and out["walk_forward_gap"] >= out["walk_forward_train_bars"]:
         problems.append("walk_forward_gap must be smaller than walk_forward_train_bars")
     if problems:
@@ -393,8 +411,27 @@ def _finder_settings(inst: Instance) -> dict:
     return {"costs": trading_costs(inst)}
 
 
+def _signal_rule(inst: Instance, store: str, cap, settings: dict, signal_id: str | None) -> dict:
+    """What a developer's record says about the signals its strategies may read: nothing where that is the confirmed ones
+    only. Raises RunError when the assignment names a signal (`signal_id`) they may not."""
+    if not confirmation.by_strength(settings):
+        return {}
+    from .ranking.for_sessions import signal_rule
+    from .tools.common import no_later
+    ledger = Ledger(inst.ledger_dir)
+    rule = signal_rule(inst, ledger, store, cap, settings)
+    if signal_id is not None:
+        card, five = ledger.read_signal(signal_id), store == intraday.TRACK
+        after = confirmation.measured_after(card, cap, no_later)
+        if not confirmation.usable(card, settings, after_cap=after, always=five, rule=rule):
+            found = confirmation.required(card, settings, after_cap=after, always=five)
+            raise RunError(f"the assignment names a signal no strategy may read: {confirmation.refusal(signal_id, found, rule)}")
+    return {"signal_rule": rule}
+
+
 def _start_intraday(inst: Instance, storage: Storage, role: str, assignment_file, max_turns: int | None = None,
-                    model: str | None = None, effort: str | None = None, fresh_eyes: dict | None = None) -> dict:
+                    model: str | None = None, effort: str | None = None, signal_id: str | None = None,
+                    fresh_eyes: dict | None = None, web: dict | None = None) -> dict:
     """Physically cut both ends of the visible blocks before opening a run."""
     b = intraday.blocks(inst)
     frozen = measured_with(inst)
@@ -404,7 +441,9 @@ def _start_intraday(inst: Instance, storage: Storage, role: str, assignment_file
         frozen["simulator"] = simulator_settings(inst)
         frozen["intraday"] = intraday.developer_settings(inst)
         cap = b["signal_test_end"]
+        rule = _signal_rule(inst, intraday.TRACK, cap.isoformat(), frozen["settings"], signal_id)
     else:
+        rule = {}
         frozen.update(_finder_settings(inst), intraday={k: v for k, v in intraday.developer_settings(inst).items()
                                                         if k == "placement_bars"})
     assignment = _read_assignment(assignment_file)
@@ -427,7 +466,7 @@ def _start_intraday(inst: Instance, storage: Storage, role: str, assignment_file
             "blocks": intraday.blocks_text(b), "tickers": tickers, "day_range": None,
             "status": "open", "started": now_utc(),
             "ended": None, "assignment": assignment, "assignment_closed": None, "working_copy": wc.path.name,
-            "rows": wc.rows, "engine_version": __version__, "measured_with": frozen, "series": chosen,
+            "rows": wc.rows, "engine_version": __version__, "measured_with": frozen, "series": chosen, **rule,
         }
         if max_turns:
             record["max_turns"] = max_turns
@@ -437,6 +476,8 @@ def _start_intraday(inst: Instance, storage: Storage, role: str, assignment_file
             record["effort"] = effort
         if fresh_eyes:
             record["fresh_eyes"] = fresh_eyes
+        if web:
+            record["web"] = web
         runtimes.keep_for(record, inst, sandbox)
         Ledger(inst.ledger_dir).write_run(record, f"run {record['id']}: started ({role}, {intraday.TRACK})")
     except BaseException:
@@ -448,21 +489,27 @@ def _start_intraday(inst: Instance, storage: Storage, role: str, assignment_file
 
 def start_run(inst: Instance, storage: Storage, role: str, store: str, assignment_file: str | Path | None = None,
               *, strategy_id: str | None = None, max_turns: int | None = None,
-              model: str | None = None, effort: str | None = None, fresh_eyes: dict | None = None) -> dict:
+              model: str | None = None, effort: str | None = None, signal_id: str | None = None,
+              fresh_eyes: dict | None = None, web: dict | None = None) -> dict:
     """`max_turns`: how many turns the launcher gives the agent, for list_universe to say.
     `model` and `effort`: what the launcher starts the agent with; a run started by hand has neither.
+    `signal_id`: the signal a developer's assignment names; where signals are chosen by strength, one that no
+    strategy may read is refused here.
     `fresh_eyes`: whether a finder sees earlier work, and how that was decided (engine/agents/fresh_eyes.py). Without
-    it the run sees the record, and its own record says nothing of it."""
+    it the run sees the record, and its own record says nothing of it.
+    `web`: whether the session can search and read the web, and how that was decided (engine/agents/web_access.py)."""
     if role not in ROLES:
         raise RunError(f"role must be one of: {', '.join(ROLES)}")
     if fresh_eyes and role != "finder":
         raise RunError("only a finder may be started without earlier work")
+    if has_web({"web": web}) and (role == "evaluator" or not real_store(inst, store)):
+        raise RunError("web access is for finders and developers on the owner's own store")
     if store == intraday.TRACK:
         if role == "evaluator":
             raise RunError(intraday.EVALUATOR_REFUSAL)
         if strategy_id is not None:
             raise RunError("a strategy assignment is only for the evaluator")
-        return _start_intraday(inst, storage, role, assignment_file, max_turns, model, effort, fresh_eyes)
+        return _start_intraday(inst, storage, role, assignment_file, max_turns, model, effort, signal_id, fresh_eyes, web)
     cap, day_range = store_cap(inst, storage, store)
     frozen = measured_with(inst)             # checks config/research.yaml before anything is built
     held = frozen["settings"]["finder_unseen_bars"] if role == "finder" else 0
@@ -485,6 +532,7 @@ def start_run(inst: Instance, storage: Storage, role: str, store: str, assignmen
     else:
         frozen.update(_finder_settings(inst))
     assignment = _read_assignment(assignment_file)
+    rule = _signal_rule(inst, store, _cap_text(cap), frozen["settings"], signal_id) if role == "developer" else {}
     ledger = Ledger(inst.ledger_dir)
     if strategy_id is not None and role != "evaluator":
         raise RunError("a strategy assignment is only for the evaluator")
@@ -519,7 +567,7 @@ def start_run(inst: Instance, storage: Storage, role: str, store: str, assignmen
             "cap": _cap_text(cap), "unseen_through": None if unseen_through is None else _cap_text(unseen_through),
             "day_range": day_range, "status": "open", "started": now_utc(), "ended": None,
             "assignment": assignment, "assignment_closed": None, "working_copy": wc.path.name,
-            "rows": wc.rows, "engine_version": __version__, "measured_with": frozen, "series": chosen,
+            "rows": wc.rows, "engine_version": __version__, "measured_with": frozen, "series": chosen, **rule,
         }
         if max_turns:
             record["max_turns"] = max_turns
@@ -529,6 +577,8 @@ def start_run(inst: Instance, storage: Storage, role: str, store: str, assignmen
             record["effort"] = effort
         if fresh_eyes:
             record["fresh_eyes"] = fresh_eyes
+        if web:
+            record["web"] = web
         if (role == "finder" and store == "curated" and frozen["settings"]["stock_groups"]
                 and stock_groups.available(load_index(storage), record["cap"])):
             record["stock_groups"] = True

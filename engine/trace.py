@@ -8,8 +8,10 @@ import re
 from .config import Instance
 from .evaluation import combined_trials
 from .gates.claims import claim_of
+from .handoff import _store_cap
 from .ledger import Ledger, LedgerError, _check_id, _run_of_trial, read_ledger
 from .owner import MISSING, Page, display, quote_lines
+from .ranking.for_sessions import since_submitted
 from .tools.strategies import code_checksum
 
 
@@ -284,7 +286,7 @@ class Trace(Page):
             self.check(f"Trial count {total} against the screen's {display(count)}", self.complete and total == count)
 
 
-def _collect(ledger, ident, strategy_id, number):
+def _collect(inst, ledger, ident, strategy_id, number):
     page = Trace(ledger, ident)
     if strategy_id is None:
         ev = ledger.read_evaluation(ident)
@@ -306,6 +308,10 @@ def _collect(ledger, ident, strategy_id, number):
         page.section("The evaluation")
         page.line("No evaluation yet.")
     developer = page.strategy(strategy_id, spec, ev)
+    if spec.get("signal_rule"):
+        page.section("What allowed its signals", f"strategies/{strategy_id}/spec.json")
+        for text in since_submitted(inst, ledger, spec, _store_cap(ledger, spec["store"])):
+            page.line(f"- {text}")
     signals = {s: page.signal(s) for s in spec.get("signals", ev.get("signals", []))}
     reviews = [ev["review"]] if ev.get("review") else ev.get("reviews", [])
     if not ev:
@@ -321,7 +327,7 @@ def _collect(ledger, ident, strategy_id, number):
 def trace(inst: Instance, evaluation_id: str | None, strategy_id: str | None, number: str | None) -> int:
     ident = _check_id(evaluation_id if evaluation_id is not None else strategy_id)
     with read_ledger(inst.ledger_dir) as ledger:
-        page = _collect(ledger, ident, strategy_id, number)
+        page = _collect(inst, ledger, ident, strategy_id, number)
     page.line(f"\n{page.checked} links checked, {page.held} hold.")
     page.publish(inst, "traces", ident)
     return int(page.checked != page.held)

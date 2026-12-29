@@ -4,16 +4,18 @@ from __future__ import annotations
 import json
 import shlex
 
-from . import confirmation, intraday
+from . import confirmation, intraday, sources
 from .config import ConfigError, Instance
 from .evaluation import EVALUATION_FILE, _config as _evaluation_config
 from .gates.claims import DESCRIBED, FALLING, LOWER_RISK, STEADY, claim_of, figure_lines
 from .gates.risk import lines as risk_lines
 from .ledger import LedgerError, _check_id, _run_of_trial, read_ledger
 from .owner import MISSING, Page, display, quote_lines
+from .ranking.for_sessions import signal_rule, since_submitted
 from .runs import research_settings
 from .tools.common import no_later
 
+WEB_PERIODS = {"holdout_seen": "the part of the holdout that its web source can have seen", "holdout_after": "the rest of the holdout"}
 IDEAS_NOTE = ("These come from a developer run, which saw the bars held back from finders. A signal found from one "
               "of them has therefore not been tested on bars nobody saw until the strategy test.")
 
@@ -271,8 +273,41 @@ def _run(page, inst, ledger, run):
     page.field("Effort", summary.get("effort") or "not recorded")
     if about := run.get("fresh_eyes"):
         page.field("Earlier work", f"{'seen' if about['sees_record'] else 'not seen'} ({about['chosen']})")
+    if about := run.get("web"):
+        page.field("Web access", f"{'yes' if about['access'] else 'no'} ({about['chosen']})")
     page.field("Turns", summary.get("turns"))
     page.field("Cost (USD)", summary.get("cost_usd"))
+    if sources.has_web(run):
+        _on_the_web(page, summary.get("web") or {})
+
+
+def _on_the_web(page, web):
+    """Every search and every page of a session with web access, as its transcript shows them."""
+    page.section("Searches and pages", level=4)
+    for search in web.get("searches") or []:
+        page.line(f"- {search['time']}: searched for {_one_line(search['query'], 300)} ({search['results']} results)")
+    for read in web.get("pages") or []:
+        page.line(f"- {read['time']}: {'opened' if read['opened'] else 'could not open'} {_one_line(read['url'], 300)}")
+    if not web.get("searches") and not web.get("pages"):
+        page.line("None.")
+    if web.get("closed_results"):
+        page.field("Closed addresses that a search showed all the same", ", ".join(_one_line(u, 300) for u in web["closed_results"]))
+
+
+def _origin(page, record):
+    """Where the idea of a signal or a strategy came from, by a session with web access: what it said, what the engine
+    found of it, and the pages it had opened, whatever it said."""
+    said = record.get("web") or {}
+    if "origin" not in said:
+        return
+    page.field("Idea from", said["origin"].replace("_", " ") + (f": {_one_line(said['known_work'], 300)}" if said.get("known_work") else ""))
+    for source in said.get("sources") or []:
+        stated = f"{source['source_years']:g} years of data" if source.get("source_years") else "years of data not stated"
+        date = f"dated {source['date']}" if source["dated"] else f"counts as seen up to {source['date']}: {source['undated_because']}"
+        page.line(f"- Source: {_one_line(source['title'], 200)}, {_one_line(source['url'], 300)}; {date}; {stated}")
+    if record.get("idea"):
+        page.field("The idea can have seen data up to", record["idea"]["date"])
+    page.field("Pages opened before it", ", ".join(f"{_one_line(p['url'], 300)} ({p['time']})" for p in said.get("pages") or []) or "none")
 
 
 def _code(page, ledger, folder):
@@ -367,6 +402,7 @@ def _finder(page, ledger, rid, cards, reports):
         found = confirmation.confirmation(card)
         if found is not None:
             page.field("Confirmation", confirmation.history_text(card))
+        _origin(page, card)
         page.field("Test", card.get("trial_id"))
         behind = ledger.trials_behind_signal(sid)
         page.field("Trials behind it", behind["trials"] if card.get("ancestry") is not None else None)
@@ -408,17 +444,18 @@ def _usable(inst, ledger, ids, store):
     """The signals a developer may build on, by the instance's research settings now and the
     store's cap, and the others with their confirmation. As in the developer's own tools, a
     signal whose held-back measurement ends after that cap counts as unconfirmed without its
-    measurement being looked at."""
+    measurement being looked at. Third, the rule a developer's session starting now would work under,
+    or None where strategies read confirmed signals only."""
     try:
         settings = research_settings(inst)
     except ConfigError:
-        return ids, {}
-    cap = _store_cap(ledger, store)
-    cards = {sid: ledger.read_signal(sid) for sid in ids}
-    later = {sid: cap is not None and confirmation.measured_after(card, cap, no_later) for sid, card in cards.items()}
-    kept = [sid for sid in ids if confirmation.usable(cards[sid], settings, after_cap=later[sid])]
-    return kept, {sid: confirmation.required(cards[sid], settings, after_cap=later[sid])
-                  for sid in ids if sid not in kept}
+        return ids, {}, None
+    cap, five = _store_cap(ledger, store), store == intraday.TRACK
+    cards, rule = {sid: ledger.read_signal(sid) for sid in ids}, signal_rule(inst, ledger, store, cap, settings)
+    how = {sid: {"after_cap": cap is not None and confirmation.measured_after(card, cap, no_later), "always": five}
+           for sid, card in cards.items()}
+    kept = [sid for sid in ids if confirmation.usable(cards[sid], settings, rule=rule, **how[sid])]
+    return kept, {sid: confirmation.required(cards[sid], settings, **how[sid]) for sid in ids if sid not in kept}, rule
 
 
 def _measured_from(found) -> str | None:
@@ -450,7 +487,7 @@ def _development(page, results):
     page.line("</details>")
 
 
-def _developer(page, ledger, rid, specs, declines):
+def _developer(page, inst, ledger, rid, specs, declines):
     page.section("Strategies")
     if not specs:
         page.line("No strategies submitted.")
@@ -462,6 +499,10 @@ def _developer(page, ledger, rid, specs, declines):
         page.field("Claim", DESCRIBED.get(claim_of(spec), claim_of(spec)))
         if spec.get("max_risk") is not None:
             page.field("Maximum risk declared", spec["max_risk"])
+        _origin(page, spec)
+        if spec.get("signal_rule"):
+            for text in since_submitted(inst, ledger, spec, _store_cap(ledger, spec["store"])):
+                page.line(f"- {text}")
         page.line("\nParameters")
         page.data(spec.get("params"))
         _code(page, ledger, f"strategies/{sid}")
@@ -519,8 +560,10 @@ def _evaluator(page, run, results):
         page.field("Failure category", ev.get("failure_category"))
         if ev.get("claim"):
             page.field("Claim", DESCRIBED.get(ev["claim"], ev["claim"]))
+        if ev.get("web_source"):
+            page.field("Web source", f"{_one_line(ev['web_source']['from'], 300)}. {ev['web_source']['why']}")
         for period, found in (ev.get("figures") or {}).items():
-            page.line(f"\nBeside the fixed mix, {period}\n")
+            page.line(f"\nBeside the fixed mix, {WEB_PERIODS.get(period, period)}\n")
             risk = (ev.get("maximum_risk") or {}).get(period)
             page.block("\n".join(line.strip() for line in (
                 *figure_lines(found), *(risk_lines(risk, ev.get("max_risk")) if risk else ()))))
@@ -573,10 +616,15 @@ def _release_setting(page, inst):
                   "`holdout_not_released`. The owner can still release the holdout.")
 
 
-def _next(page, inst, run, ids, held=None):
+def _next(page, inst, run, ids, held=None, rule=None):
     page.section("What comes next")
+    refused = ", ".join(f"`{sid}` ({confirmation.status_text(found)}{f', {confirmation.strength_text(rule, sid)}' if rule else ''})"
+                        for sid, found in (held or {}).items())
     if run["store"] == intraday.TRACK:
-        if run["role"] == "finder":
+        if run["role"] == "finder" and rule:
+            page.line(f"With `developer_intraday_open.md` a developer may read {confirmation.may_read(rule)}."
+                      + (f" Of this run's signals not: {refused}." if refused else ""))
+        elif run["role"] == "finder":
             page.line("Developers can use confirmed five-minute signals with `developer_intraday_open.md`.")
         else:
             page.line(intraday.EVALUATOR_REFUSAL)
@@ -585,8 +633,7 @@ def _next(page, inst, run, ids, held=None):
                                        "--strategy", sid]), "sh")
         return
     if held:
-        page.line("Not offered to a developer, because a strategy may read confirmed signals only: "
-                  + ", ".join(f"`{sid}` ({confirmation.status_text(found)})" for sid, found in held.items()) + ".\n")
+        page.line(f"Not offered to a developer, because a strategy may read {confirmation.may_read(rule)}: {refused}.\n")
     instance = ["--instance", str(inst.path)]
     agent = ["uv", "run", "research", "agent", "run", *instance, "--store", run["store"]]
     commands = []
@@ -618,20 +665,18 @@ def handoff(inst: Instance, run_id: str | None, role: str | None) -> int:
             _store_confirmations(page, run["store"], [c for c in ledger.signals() if c.get("store") == run["store"]])
             _run(page, inst, ledger, run)
             ids = _finder(page, ledger, rid, cards, reports)
-            held = {}
-            if run["store"] != intraday.TRACK:
-                ids, held = _usable(inst, ledger, ids, run["store"])
+            ids, held, rule = _usable(inst, ledger, ids, run["store"])
         elif run["role"] == "developer":
             specs = [s for s in ledger.strategies() if s.get("run") == rid]
             declines = [d for d in ledger.declines() if d.get("run") == rid]
             _developer_summary(page, run, specs, declines, len(ledger.ideas(rid)))
             _run(page, inst, ledger, run)
-            ids = _developer(page, ledger, rid, specs, declines)
+            ids = _developer(page, inst, ledger, rid, specs, declines)
         else:
             results = {e["strategy_id"]: e for e in ledger.evaluations() if e.get("run") == rid}
             _evaluator_summary(page, run, results)
             _run(page, inst, ledger, run)
             ids = _evaluator(page, run, results)
-    _next(page, inst, run, ids, held if run["role"] == "finder" else {})
+    _next(page, inst, run, ids, *((held, rule) if run["role"] == "finder" else ()))
     page.publish(inst, "handoffs", rid)
     return 0

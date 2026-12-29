@@ -26,7 +26,8 @@ any code runs counts 0. submit_strategy and
 decline run nothing and count 0.
 
 What a strategy may build on (docs/evaluation.md, "What a strategy may build on"): in a store
-that holds bars back from finders, it may read confirmed signals only (engine/confirmation.py),
+that holds bars back from finders, it may read confirmed signals only, or by the instance's setting
+those with enough expected strength as well (engine/confirmation.py),
 and with `strategy_funds_from_signals` on it may hold only the funds its signals' cards name,
 their inverse funds and cash (engine/sim/funds.py). check_constraints, run_research_backtest and
 submit_strategy refuse anything else, naming the signal or the fund.
@@ -62,12 +63,13 @@ from ..sim.sandboxed import sandbox_factory
 from ..sim.schedule import Schedule, ScheduleError, read_schedule
 from ..sim.stats import stats as _stats_of
 from ..sim.walkforward import Pool, nearby_parameters, walk_forward
+from ..sources import has_web, take_origin
 from ..staticcheck import check_code
 from .beside_mix import beside_mix
 from .common import Inputs, Rejected, Reply, no_later, static_check
 from .overlap import overlap
-from .records import _confirmation
-from .signals import values_of
+from .records import _confirmation, may_read, signal_rule
+from .signals import ORIGIN_FIELDS, declared_origin, values_of
 from .universe import store_names
 
 MAX_GRID_POINTS = 20
@@ -180,7 +182,8 @@ def _cards(ctx: RunContext, ids: list[str]) -> dict[str, dict]:
 
 
 def check_confirmed(ctx: RunContext, ids: list[str]) -> None:
-    """Refuse, naming each, the signals a strategy may not read because they are unconfirmed.
+    """Refuse, naming each, the signals a strategy may not read because they are unconfirmed or, in a run
+    that chooses by strength, neither confirmed nor strong enough (engine/confirmation.py, `usable`).
     In a store that holds nothing back every signal may be read. A signal whose held-back
     measurement ends after this run's cap is refused without looking at that measurement, so
     neither the refusal nor its reason tells the run anything about bars after its cap."""
@@ -189,9 +192,8 @@ def check_confirmed(ctx: RunContext, ids: list[str]) -> None:
     if ctx.interval == "5m":
         problems.extend(f"{sid} is not a signal available on this track at this cap" for sid in ids if sid not in cards)
     for sid, card in cards.items():
-        found = _confirmation(ctx, card)
-        if found is not None and found["status"] != confirmation.CONFIRMED:
-            problems.append(confirmation.refusal(sid, found))
+        if not may_read(ctx, card):
+            problems.append(confirmation.refusal(sid, _confirmation(ctx, card), signal_rule(ctx)))
     if problems:
         raise Rejected("signals", "; ".join(problems))
 
@@ -689,13 +691,17 @@ def submit_strategy(ctx: RunContext, args: dict) -> Reply:
     stand-ins it declares and, in its development record, the first measured day. Output:
     {"strategy_id", "checksum", "claim", "seen_through", "signals", "stand_ins", "trials_behind",
     "ideas_recorded"}. Nothing runs, so it counts no trials.
+
+    A session with web access also says where the idea came from, as for register_signal.
     """
-    inp = Inputs(args, "code", "title", "description", "rationale", "claim", "max_risk", "ideas")
+    web = has_web(ctx.record)
+    inp = Inputs(args, "code", "title", "description", "rationale", "claim", "max_risk", "ideas", *(ORIGIN_FIELDS if web else ()))
     code = inp.code("decide", "(data, state, params)")
     title, description = inp.text("title", 120), inp.text("description", 2000)
     rationale = inp.text("rationale", 4000)
     claim, max_risk = take_claim(ctx, inp), take_max_risk(ctx, inp)
     ideas = take_ideas(inp, args)
+    origin = take_origin(inp, args) if web else None
     inp.check()
     missing, problems = [], []
     if check_code(code, ctx.day_range):
@@ -765,6 +771,12 @@ def submit_strategy(ctx: RunContext, args: dict) -> Reply:
                    "signals": behind},
         "ancestry": [t["id"] for t in log],
     }
+    if rule := signal_rule(ctx):          # what allowed its signals goes with it, and the evaluation judges by that
+        spec["signal_rule"] = confirmation.kept_rule(rule, {sid: _confirmation(ctx, card) for sid, card in _cards(ctx, ids).items()})
+    if origin:
+        # for the owner and the final test (engine/evaluation.py): no reply says anything of it
+        said, idea = declared_origin(ctx, origin)
+        spec.update(web={**ctx.record["web"], **said}, **({"idea": idea} if idea else {}))
     spec["checksum"] = code_checksum(code, declared, ids, spec)
     try:
         spec, created = ctx.ledger.write_strategy(spec, code, _admissible(ctx, ctx.settings["max_strategies_per_signal"],

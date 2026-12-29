@@ -60,6 +60,8 @@ from ..outcomes import (CLAIMS, ENTRIES, GROUP_KIND, INTRADAY_MAX_HORIZON, MAX_G
                         OUTCOME_KINDS, WINDOWS)
 from ..runner import MAX_CELLS, MAX_SERIES, MAX_TEXT
 from ..sandbox.study import MAX_PERIODS, MAX_TRIED, MAX_TRIED_INTRADAY
+from ..sources import MAX_QUOTE, MAX_TITLE, MAX_URL, ORIGINS, has_web
+from ..sources import MAX_SOURCES as MAX_WEB_SOURCES
 from ..tools import MAX_FREE_FORM, call_tool, stock_groups, tools_for
 from ..tools.common import MAX_CODE_BYTES, json_safe, submitted_code
 from ..tools.exploring import MAX_SIGNALS_READ
@@ -68,7 +70,7 @@ from ..tools.redaction import Scrubber
 from ..tools.review import CATEGORIES
 from ..tools.signals import MAX_CORRECTION, MAX_CORRECTIONS, MAX_SOURCE_LENGTH, MAX_SOURCES
 from ..tools.strategies import MAX_IDEA_LENGTH, MAX_IDEAS, MAX_TRIES
-from . import ROLE_TOOLS, SERVER_NAME, AgentError
+from . import ROLE_TOOLS, SERVER_NAME, AgentError, strength_texts
 from .settings import Budget, load_budget
 
 log = logging.getLogger("research.toolserver")
@@ -746,8 +748,40 @@ DEVELOPER_INTRADAY = {
 }
 
 
+# what register_signal and submit_strategy ask as well in a session with web access (engine/sources.py)
+_ORIGIN = (
+    " This session can read the web, so say where the idea came from, as `origin`: `own_idea`; `web_source` when a page you "
+    "opened gave you the idea or a part of it, such as its formula, a setting or the fund to try; or `known_work` for published work "
+    "that you recognise from memory, named in `known_work`. For each page send an entry in `web_sources`: its `url` as you opened it, its `title`, "
+    "`published`, the date the page gives (its latest update when it names one; leave it out when it gives none), and "
+    "`date_quote`, the words that show it. When the page says which years of data its result rests on, send them as `data_from` and `data_to` "
+    "with the words that show them as `data_quote`. Copy the words exactly as WebFetch returned them: they are looked up in its "
+    "replies in this session.")
+_ORIGIN_FIELDS = {
+    "origin": {"type": "string", "enum": list(ORIGINS), "description": "Where the idea came from."},
+    "known_work": _text("For known_work: which published work.", MAX_TITLE),
+    "web_sources": {"type": "array", "maxItems": MAX_WEB_SOURCES, "description": "For web_source: the pages the idea came from.",
+                    "items": _object({
+                        "url": _text("The address you opened.", MAX_URL),
+                        "title": _text("The page's title.", MAX_TITLE),
+                        "published": {"type": "string", "description": "The date the page gives: YYYY-MM-DD, YYYY-MM or YYYY."},
+                        "date_quote": _text("The page's words that show this date.", MAX_QUOTE),
+                        "data_from": {"type": "integer", "description": "First year of the data behind its result."},
+                        "data_to": {"type": "integer", "description": "Last year of that data."},
+                        "data_quote": _text("The page's words that show these years.", MAX_QUOTE),
+                    }, ("url", "title"))},
+}
+
+
+def _by_strength(schema, least: float):
+    """The schema with its descriptions in the wording for signals chosen by strength."""
+    if isinstance(schema, dict):
+        return {k: _by_strength(v, least) for k, v in schema.items()}
+    return strength_texts.by_strength(schema, least) if isinstance(schema, str) else schema
+
+
 def tool_definitions(role: str, store: str | None = None, record: dict | None = None) -> list[types.Tool]:
-    definitions = []
+    definitions, rule = [], (record or {}).get("signal_rule") if role == "developer" else None
     for name in tools_for(role, record):
         if name == "stock_group":
             definitions.append(types.Tool(name=name, description=stock_groups.DESCRIPTION, input_schema=stock_groups.SCHEMA, _meta=WHOLE_REPLIES))
@@ -774,8 +808,10 @@ def tool_definitions(role: str, store: str | None = None, record: dict | None = 
             schema = deepcopy(schema)
             schema["properties"].update(versions_of=_text("A signal's id: what was backtested with it.", 40),
                                         not_used_in={"type": "string", "enum": list(UNUSED)})
-            if store != TRACK:                       # that track lists confirmed signals only
+            if store != TRACK:                       # that track lists only what a strategy may read
                 schema["properties"]["confirmation"] = {"type": "string", "enum": [CONFIRMED, UNCONFIRMED]}
+            if rule:
+                schema["properties"]["order"] = {"type": "string", "enum": ["strength"]}
         if store == TRACK and role == "finder":
             description = INTRADAY_DESCRIPTIONS.get(name, description)
             if name == "test_signal":
@@ -795,6 +831,14 @@ def tool_definitions(role: str, store: str | None = None, record: dict | None = 
             elif name == "register_signal":
                 schema = deepcopy(schema)
                 schema["properties"]["predicts"] = _text("What it predicts and over which window.", 500)
+        if rule:                                         # signals are chosen by strength in this run
+            description = strength_texts.by_strength(description, rule["least_strength"])
+            schema = _by_strength(schema, rule["least_strength"])
+        if has_web(record or {}) and name in ("register_signal", "submit_strategy"):
+            description += _ORIGIN
+            schema = deepcopy(schema)
+            schema["properties"].update(_ORIGIN_FIELDS)
+            schema["required"] = [*schema["required"], "origin"]
         definitions.append(types.Tool(name=name, description=description, input_schema=schema, _meta=WHOLE_REPLIES))
     return definitions
 

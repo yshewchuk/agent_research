@@ -58,7 +58,12 @@ def replay(ctx, sid):
 
 
 def _holdings(ctx, sid):
-    weights = replay(ctx, sid).weights
+    return held(ctx, replay(ctx, sid))
+
+
+def held(ctx, run):
+    """The closing weights of the funds a run held, one row a day."""
+    weights = run.weights
     if ctx.interval == "5m":
         weights = weights.groupby(weights.index.normalize()).mean()
     return weights.loc[:, weights.any()]
@@ -71,8 +76,10 @@ def _values(ctx, sid):
     return pd.DataFrame(groups.table(values), index=ctx.market.days, columns=group_of(card.get("outcome")))
 
 
-def _replay(inst, ledger, entries, store, strategies):
-    """Work from the submitted runs' settings and caps, with only transient working copies."""
+def _replay(inst, ledger, entries, store, strategies, read=None):
+    """Work from the submitted runs' settings and caps, with only transient working copies. `read`: what to keep of
+    each instead of its holdings or values."""
+    read = read or (_holdings if strategies else _values)
     if store == intraday.TRACK:
         cap = intraday.blocks(inst)["signal_test_end" if strategies else "finder_cap"]
     else:
@@ -92,7 +99,7 @@ def _replay(inst, ledger, entries, store, strategies):
             with rebuilt(inst, record, ledger) as ctx:
                 for sid in ids:
                     try:
-                        series[sid] = _holdings(ctx, sid) if strategies else _values(ctx, sid)
+                        series[sid] = read(ctx, sid)
                     except failures as exc:
                         errors[sid] = str(exc)
         except failures as exc:
