@@ -29,3 +29,8 @@ command: claude
 
 startup_seconds: 120   # how long a session may take to report what it was given before it is stopped
 parallel: 3            # how many agents `research agent trial` runs at once
+
+# The share of finder sessions started with `agent run` that do not see earlier work, from 0 to 1. It is drawn for each
+# session as it starts; 0: every session sees the record. `research agent fresh-eyes` compares the two
+# (docs/fresh-eyes.md). An assignment that builds on known signals must say so: see there.
+fresh_eyes_share: 0
