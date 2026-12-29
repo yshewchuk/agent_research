@@ -122,7 +122,8 @@ def test_s3_is_asked_for_its_checksum_and_the_content_read_only_without_one():
         head = client.head_object
         for of_parts in ({"ChecksumSHA256": s._b64(sha) + "-2"}, {"ChecksumSHA256": s._b64("0" * 64), "ChecksumType": "COMPOSITE"}):
             client.head_object = lambda **k: {**head(**k), **of_parts}
-            assert s.holds("a", sha) and read.pop() == "a"
+            read.clear()
+            assert s.holds("a", sha) and read == ["a"]
         client.head_object = head
         plain = S3Storage(client, "test-bucket", "lake", use_sha256_checksum=False)
         assert plain.holds("a", sha)
