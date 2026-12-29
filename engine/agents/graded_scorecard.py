@@ -620,7 +620,7 @@ def _compare_suite(doc_a: dict, path_a: Path, doc_b: dict, path_b: Path, setup_a
         return compare_sources_scorecards(doc_a, path_a, doc_b, path_b,
                                           setup_a=setup_a, setup_b=setup_b, deals=deals, alpha=alpha)
     if suite_a != "graded":
-        raise AgentError(f"scorecard comparison requires --suite graded, sources, marketwide, stocks, developer, earlier-work or developer-deep scorecards, not {suite_a!r}")
+        raise AgentError(f"scorecard comparison requires --suite graded, sources, marketwide, stocks, developer, earlier-work, developer-deep or developer-mixed scorecards, not {suite_a!r}")
 
     for label, doc in (("first", doc_a), ("second", doc_b)):
         why = _is_unfinished(doc)

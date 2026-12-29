@@ -20,7 +20,7 @@ from .failed_calls import KEY as FAILED_CALLS
 from .failed_calls import _mean as _mean_shares
 
 FINDER_SUITES = ("graded", "sources", "marketwide", "stocks")
-DEVELOPER_SUITES = ("developer", "earlier-work", "developer-deep")
+DEVELOPER_SUITES = ("developer", "earlier-work", "developer-deep", "developer-mixed")
 COMPARABLE_SUITES = (*FINDER_SUITES, *DEVELOPER_SUITES)
 
 
@@ -89,7 +89,7 @@ def _check_fit(docs: list[dict], paths: list[Path], setup: str | None, label: st
     if suite not in COMPARABLE_SUITES:
         raise AgentError(
             "scorecard comparison requires --suite graded, sources, marketwide, stocks, developer, "
-            f"earlier-work or developer-deep scorecards, not {suite!r}"
+            f"earlier-work, developer-deep or developer-mixed scorecards, not {suite!r}"
         )
 
     is_dev = suite in DEVELOPER_SUITES

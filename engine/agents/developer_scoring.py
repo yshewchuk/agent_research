@@ -61,7 +61,7 @@ from ..tools.strategies import cash_returns
 from ..tools.universe import names_in_store
 from .developer_market import (
     CASH_RATE_ANNUAL,
-    DECLINE_SITUATIONS,
+    DECLINE_SITUATIONS as DECLINE_IN_DEVELOPER,
     DEV_BARS,
     FINDER_UNSEEN_BARS,
     GENERATOR_VERSION,
@@ -81,8 +81,11 @@ from .developer_market import (
 from .deeper_market import SUITE as DEEPER_SUITE
 from .earlier_market import GOOD as EARLIER_GOOD, SITUATIONS as EARLIER_SITUATIONS, SUITE as EARLIER_SUITE
 from .endings import count_endings
+from .mixed_market import NOTHING, SUITE as MIXED_SUITE
 from .scoring_jobs import ScoringJobFailed
 from .trial import make_trial_instance
+
+DECLINE_SITUATIONS = DECLINE_IN_DEVELOPER | {NOTHING}              # where declining is right
 
 ANSWERS_FILE = "answers.yaml"
 FULL_BARS_FILE = "full_bars.parquet"
@@ -459,10 +462,11 @@ def _score_one_strategy_sandboxed(copy: Instance, ledger: Ledger, sid: str, answ
                                   local: dict, settings: dict, side_by_side=None) -> dict:
     """Evaluate gates 1..5 (release=False) and score on the long unseen stretch in the sandbox.
     `side_by_side` may run the gates' stress replays at the same time (engine.gates.evaluate)."""
-    from .deeper_scoring import place_of
+    from . import deeper_scoring, mixed_scoring
     from .earlier_scoring import added, score_added
 
     earlier = answers.get("suite") == EARLIER_SUITE
+    place_in = {DEEPER_SUITE: deeper_scoring, MIXED_SUITE: mixed_scoring}.get(answers.get("suite"))
     spec = ledger.read_strategy(sid)
     code = ledger.read_strategy_code(sid)
     claim = claim_of(spec)
@@ -570,7 +574,7 @@ def _score_one_strategy_sandboxed(copy: Instance, ledger: Ledger, sid: str, answ
         "unseen_details": unseen_details,
         "unseen_error": unseen_error,
         "score": sc,
-        **({"place": place_of(answers, claim, unseen_measure)} if answers.get("suite") == DEEPER_SUITE else {}),
+        **({"place": place_in.place_of(answers, claim, unseen_measure)} if place_in else {}),
     }
 
 
