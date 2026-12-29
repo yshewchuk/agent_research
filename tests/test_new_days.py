@@ -3,14 +3,18 @@ import json
 import math
 from datetime import date, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
 import pytest
 
-from engine import cli
+from engine import cli, outcomes
+from engine.outcomes import DEFINITION, baseline_values
 from engine.ranking import evidence, new_days
+from engine.ranking.evidence import spec_of
 from engine.ranking.new_days import Refused, measure, report, since
+from engine.sandbox import later
 from engine.sandbox.market import FIELDS, MarketData
 from engine.sessions import sessions_between
 from paperkit import SEEN, World, bars
@@ -21,7 +25,8 @@ REGISTERED = "2026-06-03T15:00:00+00:00"
 # reads its own day only, so that no earlier price may change its value
 OWN_DAY = "def signal(data):\n    return data.series('AAA', 'close') / data.series('AAA', 'open')\n"
 TELLS = ("def signal(data):\n    c = data.series('AAA', 'close')\n    raise ValueError('held back: ' + ' '.join(map(str, c.tail(90))))\n")
-ORDER = {"rank_correlation": 0.05, "rank_correlation_range_90": [0.01, 0.09], "usable_bars": 1600}
+ORDER = {"rank_correlation": 0.05, "rank_correlation_range_90": [0.01, 0.09], "usable_bars": 1600,
+         "baseline": {"partial_rank_correlation": 0.05, "partial_rank_correlation_range_90": [0.01, 0.09]}}
 
 
 def made_bars() -> pd.DataFrame:
@@ -36,6 +41,7 @@ def world(tmp_path, monkeypatch):
     w = World(tmp_path / "inst", monkeypatch)
     w.store(TODAY, made_bars())
     monkeypatch.setattr("engine.runs.runner_for", lambda inst: w.runner)
+    monkeypatch.setattr(evidence, "KeptValues", lambda ctx: SimpleNamespace(known=lambda *a: None))      # this runner has no sandbox
     monkeypatch.setattr("engine.ledger.now_utc", lambda: REGISTERED)
     return w
 
@@ -108,15 +114,41 @@ def spoiled(frame: pd.DataFrame, first: date, last: date) -> pd.DataFrame:
     return out
 
 
-@pytest.mark.parametrize("kind", ["forward_return", "forward_volatility", "forward_volume"])
-def test_wild_prices_on_every_held_back_day_change_nothing(world, kind, capsys):
-    register(world, kind=kind, horizon=5)
+ACTIVITY = ["forward_volatility", "forward_downside_volatility", "forward_volume"]
+
+
+def test_wild_prices_on_every_held_back_day_change_nothing_for_a_return(world):
+    register(world, horizon=5)
     set_start(world, START)
     before = new_days.new_days(world.inst, TODAY)
     assert before.rows and before.rows[0]["first_day"] == START.isoformat() and before.rows[0]["days"] > 60
     world.store(TODAY, spoiled(made_bars(), SEEN + timedelta(days=1), START))
     after = new_days.new_days(world.inst, TODAY)
     assert json.dumps(before.rows) == json.dumps(after.rows) and repr(before.groups) == repr(after.groups)
+
+
+@pytest.mark.parametrize("kind", ["forward_return", *ACTIVITY])
+def test_no_outcome_of_a_held_back_day_is_ever_worked_out(world, kind, monkeypatch):
+    """Whatever works out an outcome, and the card's baseline, which learns from outcomes, is given days up to the cap or
+    days from the start on, and never one in between."""
+    register(world, kind=kind, horizon=5, measured_by={"definition": DEFINITION})
+    set_start(world, START)
+    seen = set()
+
+    def watched(module, name):
+        right = getattr(module, name)
+
+        def spy(market, *more, **named):
+            last = more[0] if module is later else len(market)
+            seen.add((name, "before" if market.label(last - 1) <= SEEN.isoformat() else "after" if market.label(0) >= START.isoformat() else "HELD"))
+            return right(market, *more, **named)
+        monkeypatch.setattr(module, name, spy)
+
+    for module, name in ((evidence, "outcome_values"), (new_days, "outcome_values"), (outcomes, "outcome_values"), (later, "values"), (later, "baseline")):
+        watched(module, name)
+    assert new_days.new_days(world.inst, TODAY).rows
+    learned = set() if kind == "forward_return" else {("values", "before"), ("baseline", "before")}
+    assert seen == {("outcome_values", "before"), ("outcome_values", "after")} | learned
 
 
 def test_the_first_day_that_counts_is_the_start_itself_and_no_day_before(world):
@@ -301,3 +333,99 @@ def test_the_market_is_cut_at_the_start():
     first, new = since(market, saturday)
     assert new.label(0) == "2024-09-09" and len(new) == len(DAYS) - first
     assert all(len(v) == len(new) for v in new.arrays.values())
+
+
+# ---------- volatility and volume, beyond a baseline that reads no outcome ----------
+
+def activity(seed, n=len(DAYS)):
+    """(a market with calm and wild times and busy and quiet ones, what drives them next)."""
+    rng = np.random.default_rng(seed)
+    known, slow = np.zeros(n), np.zeros(n)
+    for t in range(1, n):
+        known[t], slow[t] = 0.9 * known[t - 1] + rng.normal(0, 0.44), 0.98 * slow[t - 1] + rng.normal(0, 0.2)
+    level = np.exp(0.35 * np.concatenate(([0.0], known[:-1])) + 0.35 * slow)
+    close = 100 * np.exp(np.cumsum(0.01 * level * rng.normal(size=n)))
+    market = market_of((np.concatenate(([100.0], close[:-1])), close), DAYS)
+    for name in market.arrays:
+        if "volume" in name:
+            market.arrays[name] = (1e6 * level * np.exp(0.2 * rng.normal(size=n)))[:, None]
+    return market, known, rng
+
+
+@pytest.mark.parametrize("kind", ACTIVITY)
+def test_the_baseline_is_the_average_of_the_yardsticks_averages_and_reads_no_outcome(kind, monkeypatch):
+    market, _, _ = activity(1)
+    monkeypatch.setattr(new_days, "outcome_values", lambda *a: pytest.fail("it read an outcome"))
+    base = new_days.recent_past(market, spec_of(card(5, kind), market))
+    r = np.log(pd.Series(market.column("AAA", "close"))).diff()
+    v = pd.Series(market.column("AAA", "volume"))
+
+    def recent(x, span):
+        return x.ewm(span=span, min_periods=20).mean()
+
+    if kind == "forward_volume":
+        parts = [f for s in (3, 10, 40) for f in (recent(v, s), np.exp(recent(np.log(v), s)))]
+    else:
+        parts = [f for s in (5, 20, 60) for f in (math.sqrt(252 * math.pi / 2) * recent(r.abs(), s), np.sqrt(252 * recent(r * r, s)))]
+    right = np.mean(parts, axis=0)
+    assert np.isfinite(base).sum() > 1200 and np.allclose(base, right, equal_nan=True, rtol=1e-9)
+
+
+@pytest.mark.parametrize("kind", ACTIVITY)
+def test_wild_held_back_years_move_the_cards_baseline_and_not_this_one(kind):
+    """Three years of other prices and volumes, which end long enough before the start for an average to forget them."""
+    calm, wild = activity(4)[0], activity(4)[0]
+    first, start = 100, date(2024, 7, 1)
+    begin = int(np.searchsorted(calm.keys, (start - date(1970, 1, 1)).days))
+    other = activity(5)[0]
+    for name, values in wild.arrays.items():
+        values[first:begin - 500] = other.arrays[name][first:begin - 500]
+    spec, x = spec_of({**card(5, kind), "measured_by": {"definition": DEFINITION}}, calm), np.random.default_rng(6).normal(size=len(DAYS))
+    one, two = (measure(card(5, kind), m, x, start) for m in (calm, wild))
+    assert np.array_equal(one.daily, two.daily) and len(one.daily) > 100
+    learned, again = (baseline_values(m, spec)[begin:] for m in (calm, wild))
+    assert np.abs(learned / again - 1).max() > 1e-3
+
+
+@pytest.mark.parametrize("kind", ACTIVITY)
+def test_no_later_price_reaches_the_baseline(kind):
+    market, _, _ = activity(2)
+    spec, half = spec_of(card(5, kind), market), 700
+    whole = new_days.recent_past(market, spec)
+    for values in market.arrays.values():
+        values[half:] *= np.exp(np.random.default_rng(3).normal(size=(len(DAYS) - half, 1)))
+    assert np.array_equal(whole[:half], new_days.recent_past(market, spec)[:half], equal_nan=True)
+
+
+@pytest.mark.parametrize("kind", ACTIVITY)
+def test_repeating_the_recent_past_is_worth_nothing_and_knowing_more_is(kind):
+    start, calendar = date(2023, 7, 3), np.array([(d - date(1970, 1, 1)).days for d in DAYS])
+    copies, luck, more = [], [], []
+    for seed in range(60):
+        market, known, rng = activity(100 + seed)
+        spec = spec_of(card(5, kind), market)
+        base = new_days.recent_past(market, spec)
+        copies.append(measure(card(5, kind), market, base * np.exp(0.05 * rng.normal(size=len(base))), start))
+        slow = pd.Series(rng.normal(size=len(base))).ewm(span=20).mean().to_numpy()
+        luck.append(measure(card(5, kind), market, np.log(base) + 0.3 * slow / slow.std(), start))
+        more.append(measure(card(5, kind), market, np.log(base) + 0.3 * known, start))
+    for some in (copies, luck):
+        found = [new_days.together([m], calendar) for m in some]
+        means = [mean for mean, _ in found]
+        assert abs(np.mean(means)) < 0.03 and np.mean([abs(mean) > half for mean, half in found]) < 0.2
+    assert np.mean([m.daily.mean() for m in more]) > 0.15
+
+
+def test_a_card_that_does_not_say_which_way_it_goes_beyond_the_baseline_is_not_measured(world, capsys):
+    plain = {k: v for k, v in ORDER.items() if k != "baseline"}
+    lacking, good = register(world, kind="forward_volatility", horizon=5, measurements=plain), register(world)
+    set_start(world, START)
+    found = new_days.new_days(world.inst, TODAY)
+    assert [r["signal_id"] for r in found.rows] == [good] and "which way it goes beyond the baseline" in found.failed[lacking]
+
+
+def test_the_page_says_how_volatility_is_judged(world):
+    register(world, kind="forward_volatility", horizon=5)
+    set_start(world, START)
+    page = "\n".join(report(new_days.new_days(world.inst, TODAY), {c["signal_id"]: c for c in world.ledger.signals()}))
+    assert "judged beyond a baseline of the recent past with weights that never change" in page and "plain result" not in page

@@ -83,7 +83,7 @@ def test_volatility_and_volume_are_read_beyond_the_baseline_on_both_sides():
     finder, after = results(found)
     assert (finder.t, after.t) == pytest.approx((2.4, -0.7))
     found["measurements"]["baseline"] = beyond(-0.05, 2.4)                           # beyond the baseline it leans the other way
-    assert evidence.direction(found) == -1 and evidence.direction(found, beyond=False) == 1
+    assert evidence.direction(found) == -1 and found["measurements"]["rank_correlation"] > 0
     assert results(found)[1].t == pytest.approx(0.7)
     # the others keep what their confirmation reads, whatever the baseline's figure is
     for kind, outcome in ((RETURN, {}), ("forward_group_return", {"symbols": ["AAA", "BBB"]})):
@@ -122,7 +122,7 @@ def copying():
 
 def test_a_copy_of_the_baseline_is_confirmed_and_still_ranks_below_one_that_holds_more(copying):
     cards = copying[-1]
-    plain = [evidence._t(*evidence._statistic(c, c["measurements"], beyond=False)) for c in cards]
+    plain = [evidence._t(c["measurements"]["rank_correlation"], c["measurements"]["rank_correlation_range_90"]) for c in cards]
     assert min(plain) > 10 and all(confirmation(c)["status"] == "confirmed" for c in cards)
     (copy, copy_after), (more, more_after) = map(results, cards)
     assert copy.t < 2.5 and copy_after.t < 1.6449 and more.t > 5 and more_after.t > 3
@@ -216,7 +216,7 @@ def test_leaving_a_session_out_is_a_fit_without_it():
 def test_the_forecast_of_the_unseen_result_matches_draws():
     fit = Fit([Pair(RETURN, "a", 3.0, 1.0, 3.0)])
     said = fit.held_up(0, left_out=False)
-    rng, weights = np.random.default_rng(0), fit.weights(RETURN)
+    rng, weights = np.random.default_rng(0), fit.weights(RETURN)[0]
     from engine.ranking.model import MIDDLE_T, PARTS, SIZES, SLOPES, STARTS
     a, b, s = np.unravel_index(rng.choice(weights.size, 200_000, p=weights.ravel()), weights.shape)
     real = rng.random(200_000) < 1 / (1 + np.exp(-(STARTS[a] + SLOPES[b] * (3.0 - MIDDLE_T))))
@@ -410,3 +410,31 @@ def test_the_command_works_out_what_an_older_card_lacks_and_shows_one_kind(world
     row = next(line for line in out.splitlines() if "beyond the baseline on" in line)
     assert "unseen t" in row and "Its card: confirmed" in row
     assert world.ledger.read_signal("sig-0001") == before
+
+
+@pytest.mark.skipif(not lockdown.support()["ok"], reason="runner isolation needs x86_64 Linux with Landlock and seccomp")
+def test_values_a_session_on_the_same_data_has_kept_are_not_worked_out_again(world, monkeypatch):
+    from engine.runner import Runner
+    from engine.tools.kept_values import FOLDER, KeptValues
+    past = runs.start_run(world.inst, open_storage(world.inst), "finder", "curated")["id"]
+    runs.end_run(world.inst, past)
+    for number in (1, 2):
+        fields = card(number, symbol=FUNDS[number], horizon=1, run=past)
+        world.ledger.write_signal({k: v for k, v in fields.items() if k != "signal_id"},
+                                  f'def signal(data):\n    return data.series("{FUNDS[number]}").pct_change({number + 2})\n')
+    jobs, right = [], Runner.run
+    monkeypatch.setattr(Runner, "run", lambda self, entry, *a, **k: jobs.append(entry) or right(self, entry, *a, **k))
+    cards = world.ledger.signals()
+    first, _, _ = evidence.development_values(world.inst, world.ledger, cards, SEEN)
+    assert len(jobs) == 2 and not (world.inst.cache_dir / FOLDER).exists()           # the owner's report keeps nothing itself
+    session = runs.start_run(world.inst, open_storage(world.inst), "developer", "curated")["id"]
+    ctx = runs.open_run(world.inst, session)
+    for one in cards:
+        assert KeptValues(ctx).values(one, None, world.ledger.read_code(one["code_sha256"]), (len(ctx.market),)) is not None
+    kept = sorted((world.inst.cache_dir / FOLDER).rglob("*"))
+    jobs.clear()
+    again, _, _ = evidence.development_values(world.inst, world.ledger, cards, SEEN)
+    assert not jobs and sorted((world.inst.cache_dir / FOLDER).rglob("*")) == kept
+    for sid, values in first.items():
+        assert np.array_equal(values.x, again[sid].x, equal_nan=True)
+    runs.end_run(world.inst, session)

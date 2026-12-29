@@ -5,15 +5,15 @@ of the signals given a 30% chance to hold up on the unseen years, did 30%? (`on_
 
 On made-up records the truth is known, so the final chance is checked. Each record has the sessions, the kinds, the
 numbers of signals and the unseen years of the store's own, and differs in what is behind them: how many are real,
-how strong those are, whether their effect halves after the finder's years, and whether the finder's t says anything
-at all. (`on_made_up`)
+how strong those are, whether their effect halves after the finder's years, whether the finder's t says anything at
+all, and whether the shuffle says anything beyond it: in half of the records it says nothing. (`on_made_up`)
 
 A chance may be shown as one only when both hold (`why_not`).
 
 It is then right on average over what may lie behind a store, and not in each case. Some hundred signals cannot tell
 weak effects from none, so where few signals are real and all of those are weak the high chances are too high, and
-where many are real and weak the low ones are too low. `on_made_up` gives those two corners apart, and the list
-prints them.
+where many are real and weak the low ones are too low. `on_made_up` gives those two corners apart, and the records in
+which the shuffle says nothing or something, and the list prints them.
 """
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .model import HELD_UP, LUCKY_SPREAD, RETURN, Fit, Pair, family
+from .model import HELD_UP, LUCKY_SPREAD, RETURN, Belief, Fit, Pair, family, steps
 
 BANDS = (0.0, 0.2, 0.4, 0.6, 0.8, 1.0)
 MOST_OFF = 0.10                  # how far a band of made-up signals may be from what was said
@@ -34,6 +34,7 @@ SIGNALS, LEAST_RECORDS, MOST_RECORDS = 15_000, 60, 200        # made-up signals 
 REAL_SHARES = (0.1, 0.3, 0.5, 0.7)
 FEW_REAL = 0.4
 STRENGTHS = {RETURN: (0.3, 0.5, 0.8), "activity": (0.5, 1.0, 2.0)}       # t after one year
+SHUFFLE_TELLS = (0.0, 0.0, 0.5, 1.0)     # how many steps higher the shuffle of a real signal lies than that of a lucky one
 SESSION_SPREAD = 0.7             # sessions differ in how much of what they find is real (log-odds)
 FINDER_YEARS, FINDER_BAR = 9.0, 2.0
 
@@ -98,12 +99,15 @@ class Truth:
     strength: float
     left: float                  # of the effect on the unseen years
     telling: bool                # whether the finder's t is higher for real signals
+    shuffle: float = 0.0         # how many steps higher the shuffle of a real signal lies, at the same finder's t
 
 
 def made_up(rng, layout: Sequence[Pair], truths: dict[str, Truth] | None = None) -> tuple[list[Pair], np.ndarray, dict]:
     """A record laid out like the store's: (its pairs, which of them are real, what lies behind it)."""
-    truths = truths or {f: Truth(rng.choice(REAL_SHARES), rng.choice(s), rng.choice((1.0, 0.5)), rng.random() < 0.6)
-                        for f, s in STRENGTHS.items()}
+    beyond = steps(layout)                                 # what this store's shuffles say, handed out again at random
+    beyond = {f: beyond[[p.shuffle is not None and family(p.kind) == f for p in layout]] for f in STRENGTHS}
+    truths = truths or {f: Truth(rng.choice(REAL_SHARES), rng.choice(s), rng.choice((1.0, 0.5)), rng.random() < 0.6,
+                                 rng.choice(SHUFFLE_TELLS) if beyond[f].any() else 0.0) for f, s in STRENGTHS.items()}
     tilt = {s: rng.normal(0, SESSION_SPREAD) for s in dict.fromkeys(p.session for p in layout)}
     pairs, real = [], []
     for p in layout:
@@ -116,26 +120,32 @@ def made_up(rng, layout: Sequence[Pair], truths: dict[str, Truth] | None = None)
             finder_t = rng.normal(middle)
         later_t = (rng.normal(truth.left * strength * math.sqrt(p.later_years)) if is_real
                    else rng.normal(0, LUCKY_SPREAD[family(p.kind)]))
-        pairs.append(Pair(p.kind, p.session, finder_t, None if p.later_t is None else later_t, p.later_years))
+        moved = None
+        if p.shuffle is not None:
+            moved = finder_t + rng.choice(beyond[family(p.kind)]) + truth.shuffle * is_real
+        pairs.append(Pair(p.kind, p.session, finder_t, None if p.later_t is None else later_t, p.later_years, moved))
         real.append(is_real)
     return pairs, np.array(real, dtype=float), truths
 
 
-def on_made_up(layout: Sequence[Pair], seed: int = 0, records: int | None = None) -> dict:
+def on_made_up(layout: Sequence[Pair], seed: int = 0, records: int | None = None, belief: Belief = Belief()) -> dict:
     """{"bands": the final chance against the truth, "records": how many, "corners": [(what lay behind these records,
-    their bands)]}, the corners being those where a chance is most off"""
+    their bands)]}, the corners being those where a chance is most off, and where the shuffle tells nothing or something"""
     records = records or max(LEAST_RECORDS, min(MOST_RECORDS, SIGNALS // max(1, len(layout))))
-    rng, said, came, record, weak, few = np.random.default_rng(seed), [], [], [], [], []
+    rng, said, came, record, weak, few, tells = np.random.default_rng(seed), [], [], [], [], [], []
     for r in range(records):
         pairs, real, truths = made_up(rng, layout)
-        fit = Fit(pairs)
+        fit = Fit(pairs, belief)
         said += [fit.chance(i, left_out=True) for i in range(len(pairs))]
         came += list(real)
         record += [r] * len(pairs)
         weak += [truths[family(p.kind)].strength == STRENGTHS[family(p.kind)][0] for p in pairs]
         few += [truths[family(p.kind)].share < FEW_REAL for p in pairs]
-    said, came, record, weak, few = map(np.array, (said, came, record, weak, few))
-    corners = (("few signals are real and those weakly", weak & few), ("many signals are real but weakly", weak & ~few))
+        tells += [truths[family(p.kind)].shuffle > 0 for p in pairs]
+    said, came, record, weak, few, tells = map(np.array, (said, came, record, weak, few, tells))
+    corners = [("few signals are real and those weakly", weak & few), ("many signals are real but weakly", weak & ~few)]
+    if tells.any():
+        corners += [("the shuffle says nothing beyond the finder's t", ~tells), ("the shuffle says something beyond it", tells)]
     return {"bands": in_bands(said, came, record), "records": records,
             "corners": [(name, in_bands(said[use], came[use], record[use])) for name, use in corners if use.any()]}
 

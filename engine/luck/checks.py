@@ -19,6 +19,7 @@ from itertools import combinations
 
 import numpy as np
 
+from ..ranking.shuffle import at_every_shift
 from .markets import FINDER, HORIZONS, MEMORY, SEEN, UNSEEN, Case, later_returns, ranks, wander
 from .sweeps import COST, Strategy, profits, t_of
 
@@ -85,7 +86,7 @@ class Signal:
             use = horizons == h
             if use.any():
                 after = places(later_returns(self.returns[:FINDER], h))
-                each[use] = np.abs(_at_every_shift(places(ideas[use, :len(after)]), after)[:, moves]) * np.sqrt(len(after) / h)
+                each[use] = np.abs(at_every_shift(places(ideas[use, :len(after)]), after)[:, moves]) * np.sqrt(len(after) / h)
         best = np.maximum.accumulate(each, axis=0)
         return {n: best[n - 1] for n in (1, *SEARCHES)}
 
@@ -129,12 +130,6 @@ def _search(ideas: int):
 
 for _ideas in SEARCHES:
     _search(_ideas)
-
-
-def _at_every_shift(x: np.ndarray, y: np.ndarray) -> np.ndarray:
-    """The mean product of x and y along the last axis with x moved round by 0, 1, 2 ... days."""
-    n = y.shape[-1]
-    return np.fft.irfft(np.fft.rfft(x, axis=-1).conj() * np.fft.rfft(y), n, axis=-1) / n
 
 
 # ---------- either ----------
@@ -196,8 +191,8 @@ def share_ahead(x: Strategy) -> float:
 def sweep_luck(x: Strategy) -> float:
     held, returns = x.held[:, :-1], x.returns[1:]
     w, n = held - held.mean(1, keepdims=True), len(returns)
-    mean = _at_every_shift(w, returns)
-    spread = _at_every_shift(w ** 2, returns ** 2) - mean ** 2
+    mean = at_every_shift(w, returns)
+    spread = at_every_shift(w ** 2, returns ** 2) - mean ** 2
     cost = COST * np.abs(np.diff(held, axis=1)).mean(1, keepdims=True)
     best = ((mean - cost) / np.sqrt(np.maximum(spread, 1e-12)) * np.sqrt(n)).max(0)
     return float((best[MOVED:n - MOVED] < x.t[x.best]).mean())

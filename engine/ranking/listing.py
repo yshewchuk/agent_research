@@ -9,7 +9,7 @@ import math
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 
-from ..config import Instance
+from ..config import ConfigError, Instance
 from ..confirmation import CONFIRMED, confirmation, status_text
 from ..intraday import TRACK
 from ..ledger import Ledger
@@ -18,13 +18,14 @@ from ..storage import open_storage
 from ..toolrequests import printable
 from .evidence import (Entry, Values, add_to_those_above, beyond_baseline, development_values, entry, near_copies, not_beyond,
                        results, target)
-from .model import HELD_UP, Fit
+from .model import HELD_UP, Belief, Fit
 from .proof import LEAST_IN_BAND, band_line, on_made_up, on_the_store, why_not
 
 NAMES = {"forward_return": "return", "forward_relative_return": "relative return", "forward_volatility": "volatility",
          "forward_downside_volatility": "downside volatility", "forward_volume": "volume",
          "forward_group_return": "group return"}
 FEW = 10                         # pairs of a kind, below which it mostly leans on the other kinds
+SETTING = "ranking"              # in config/data.yaml
 THREE_LOOKS = 2.4                # standard errors to each end of a range, so that three hold together about 95 times in 100
 
 
@@ -40,6 +41,7 @@ class Ranking:
     not_beyond: list[dict]       # of volatility or volume, without a result beyond the baseline
     failed: dict[str, str]       # signals that could not be recomputed, and why
     values: dict[str, Values]
+    belief: Belief = Belief()    # about the shuffle, before this store's signals are read
 
 
 def ranking(inst: Instance, store: str, cards_only: bool = False, parallel: int = 1) -> Ranking:
@@ -50,22 +52,36 @@ def ranking(inst: Instance, store: str, cards_only: bool = False, parallel: int 
         cap, _ = store_cap(inst, open_storage(inst), store)
         values, filled, failed = development_values(inst, ledger, cards, cap, parallel)
         cards = [filled.get(c["signal_id"], c) for c in cards]
-    return ranked(store, cards, values, failed)
+    return ranked(store, cards, values, failed, belief=believed(inst))
 
 
-def ranked(store: str, cards: Sequence[dict], values: dict[str, Values], failed: dict[str, str], seed: int = 0) -> Ranking:
+def believed(inst: Instance) -> Belief:
+    """What the instance believes of the shuffle before its own signals are read."""
+    raw = inst.data_settings.get(SETTING) or {}
+    try:
+        found = Belief(**{name.removeprefix("shuffle_"): float(value) for name, value in raw.items()})
+    except (TypeError, ValueError, AttributeError):
+        found = Belief(math.nan)
+    if not (math.isfinite(found.adds) and 0 <= found.spread < math.inf):
+        raise ConfigError(f"{SETTING} in config/data.yaml takes shuffle_adds, a number, and shuffle_spread, one of 0 or more")
+    return found
+
+
+def ranked(store: str, cards: Sequence[dict], values: dict[str, Values], failed: dict[str, str], seed: int = 0,
+           belief: Belief = Belief()) -> Ranking:
     apart = [c for c in cards if not_beyond(c)]
     rest = [c for c in cards if not not_beyond(c)]
     have = [c for c in rest if results(c) is not None]
-    entries = [entry(group) for group in near_copies(have, values)]
-    fit = Fit([e.pair for e in entries])
+    entries = [entry(group, values) for group in near_copies(have, values)]
+    fit = Fit([e.pair for e in entries], belief)
     for i, e in enumerate(entries):
         e.chance = fit.chance(i)
-    own, made = on_the_store(fit), on_made_up(fit.pairs, seed) if entries else {"bands": [], "records": 0, "corners": []}
+    own = on_the_store(fit)
+    made = on_made_up(fit.pairs, seed, belief=belief) if entries else {"bands": [], "records": 0, "corners": []}
     against = why_not(fit, on_the_store(fit, THREE_LOOKS), made)
     order = sorted(entries, key=lambda e: (-e.chance, e.signal_id))
     add_to_those_above(order, values)
-    return Ranking(store, order, fit, own, made, against, [c for c in rest if results(c) is None], apart, failed, values)
+    return Ranking(store, order, fit, own, made, against, [c for c in rest if results(c) is None], apart, failed, values, belief)
 
 
 # ---------- the page ----------
@@ -93,12 +109,42 @@ def _past(e: Entry) -> str:
 def _why(r: Ranking, e: Entry) -> str:
     """The way from the kind's start to the chance, in one sentence."""
     i = r.fit.pairs.index(e.pair)
-    before = r.fit.chance(i, later=False)
     text = (f"signals of this kind start at {r.fit.start(e.pair.kind):.0%}; the finder's t of {e.finder.t:.1f}{_past(e)} "
-            f"on {e.finder.years:.1f} years makes it {before:.0%}")
+            f"on {e.finder.years:.1f} years makes it {r.fit.chance(i, later=False, shuffle=False):.0%}")
+    if e.pair.shuffle is not None:
+        text += f"; {_shuffle(r, e)}" + (f" makes it {r.fit.chance(i, later=False):.0%}" if r.fit.shuffled else "")
     if e.later is None:
         return text + "; there is no unseen result"
     return text + f"; the unseen t of {e.later.t:+.1f} on {e.later.years:.1f} years makes it {e.chance:.0%}"
+
+
+def _shuffle(r: Ranking, e: Entry) -> str:
+    """The signal's own shuffle, and how it lies beside what the finder's t foretells."""
+    step = r.fit.steps[r.fit.pairs.index(e.pair)]
+    beside = f" ({abs(step):.1f} steps {'above' if step > 0 else 'below'} what that t foretells)" if r.fit.shuffled else ""
+    return f"the shuffle of {e.pair.shuffle:+.1f}{beside}"
+
+
+def _times(log_odds: float) -> str:
+    return f"{math.exp(log_odds):.1f}"
+
+
+def _shuffled(r: Ranking) -> str:
+    """What the shuffle has been found to add, so that "nothing" can be read as an answer."""
+    text = "The shuffle (does the result stand out from those with the signal's values moved in time, on the finder's own days?): "
+    if not r.values:
+        return text + "there are no values to shuffle, so the signals are ranked without it."
+    have = sum(e.pair.shuffle is not None for e in r.entries)
+    if not r.fit.shuffled:
+        return text + ("the setting leaves it out of the chances." if r.belief == Belief(0.0, 0.0) else
+                       f"{have} signals have one, too few to set against their finder's t, so it does not count.")
+    adds, low, high = r.fit.adds()
+    found = "it adds" if low > 0 else "it speaks against a signal" if high < 0 else "nothing that can be told from luck"
+    half = HELD_UP * r.belief.spread
+    return (f"{text}{have} signals have one. It says much the same as the finder's t, so it counts only by how far it lies from "
+            f"what that t foretells. After this store's unseen results, a usual step above it multiplies the odds {_times(adds)} "
+            f"times (90% range {_times(low)} to {_times(high)}): {found}. Before them it was believed to be {_times(r.belief.adds)} "
+            f"times ({_times(r.belief.adds - half)} to {_times(r.belief.adds + half)}).")
 
 
 def _adds(e: Entry) -> str:
@@ -171,6 +217,8 @@ def report(r: Ranking, top: int | None = None, kind: str | None = None) -> Itera
         few = " Few of this kind: it leans on the others and on the starting assumption." if len(pairs) < FEW else ""
         start = "" if r.against else f"start {r.fit.start(k):.0%}; "
         yield f"  {NAMES.get(k, k)}: {len(pairs)} with an unseen result, {held}; {start}{tells}.{few}"
+    if r.entries:
+        yield f"  {_shuffled(r)}"
     yield ""
     yield from _check(r)
     yield ""
@@ -186,6 +234,7 @@ def report(r: Ranking, top: int | None = None, kind: str | None = None) -> Itera
         chance = "" if r.against else f"{e.chance:4.0%}  "
         yield f"{place:4d}.  {chance}{e.signal_id}  {about(card)}  | {_line(card.get('title'))}"
         why = (f"finder's t {e.finder.t:.1f}{_past(e)} on {e.finder.years:.1f} years, "
+               + (f"{_shuffle(r, e)}, " if e.pair.shuffle is not None else "")
                + (f"unseen t {e.later.t:+.1f} on {e.later.years:.1f} years" if e.later else "no unseen result")) if r.against else _why(r, e)
         yield f"         {why[:1].upper()}{why[1:]}." + (f" Its card: {_status(card)}." if _past(e) else "")
         yield f"         Adds: {_adds(e)}."

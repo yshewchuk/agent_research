@@ -83,7 +83,7 @@ it; half of the effect left.
 
 In short:
 
-- **Shuffling adds nothing worth having.** Shuffling one signal is the weak form. Shuffling the whole search is stricter the more ideas
+- **Shuffling adds nothing worth having** in these returns, which are [too tidy for it in one way](#are-these-returns-too-tidy-for-the-shuffle). Shuffling one signal is the weak form. Shuffling the whole search is stricter the more ideas
   it held, and tells no better: it is the finder's t with a higher bar. At 200 ideas and its
   usual bar of 95% it would turn away 91% of the real signals of strength 0.5.
 - **Half against half adds nothing,** for a signal or for a choice of settings.
@@ -99,6 +99,26 @@ In short:
 
 A full run took 11 minutes on three processes of a busy machine; `--cases 300 --real 75` should take a little over half of
 that, with ranges about 1.4 times as wide.
+
+### Are these returns too tidy for the shuffle?
+
+For the shuffle, yes, in one way. The returns here have spells of high volatility, but no days that hang together: each day's
+direction is independent of the last. That was looked at apart, with signals that had passed the finder's bar only, 200 to 700 lucky and
+300 to 500 real ones in each row. The last two columns say what one step of the shuffle (as [the ranked list](ranking.md#the-shuffle) counts it) adds
+to the log-odds of being real: beyond the simple t of this trial, and beyond a t from resampled blocks of days, as on the cards.
+
+| Made-up returns | Lucky ideas that pass, of 8,000 | Beyond the simple t | Beyond the resampled t |
+|---|---|---|---|
+| as in this trial | 212 | -0.02 ±0.10 | +0.15 ±0.09 |
+| with longer and stronger calm and wild times | 222 | -0.14 ±0.09 | +0.23 ±0.09 |
+| with days that hang together (a slow drift of 0.15 of a day's move) | 510 | **+0.26 ±0.07** | **+0.31 ±0.08** |
+| with both | 720 | **+0.30 ±0.06** | **+0.41 ±0.06** |
+
+(± is one standard error. The resampled t rested on 200 resamples where a card has 1,000. That makes it noisier, which flatters the
+shuffle a little in the last column.) Where days hang together the finder's simple t is too high for slow signals, more than twice as many lucky ones pass, and
+the shuffle sees part of that. Even there it is a small help: the share of real signals that score above a lucky one goes from 0.62 to 0.63,
+and with both from 0.66 to 0.68. So the "nothing" in the table holds for returns whose days are independent, and cannot say how much
+real ones hang together. That is why the ranked list learns it from the instance's own record.
 
 ## Adding a check
 

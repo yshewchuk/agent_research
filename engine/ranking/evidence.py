@@ -39,8 +39,10 @@ from ..runner import RunnerError
 from ..runs import RunError, rebuilt
 from ..sandbox import later
 from ..stock_groups import GroupError
+from ..tools.kept_values import KeptValues
 from ..util import parse_date
 from .model import RETURN, Pair, family
+from .shuffle import strength
 
 YEAR = 252
 SAME_LUCK = 0.7
@@ -48,6 +50,7 @@ LEAST_DAYS = 60                  # in common, before two signals are compared
 MOST_ABOVE = 20                  # signals a signal's own part is set against, the highest ranked first
 STANDARD_ERRORS = 1.6449         # from the middle of a 90% range to its end
 SAME_RESULT = 0.01               # how far a recomputed plain correlation may be from the card's
+SAME_T = 0.25                    # and the recomputed result, in its standard errors, for the shuffle to be the card's
 
 
 @dataclass(frozen=True)
@@ -65,6 +68,7 @@ class Values:
     x: np.ndarray
     y: np.ndarray
     base: np.ndarray | None = None       # the baseline, for outcomes that are judged beyond it
+    shuffle: float | None = None         # how the signal's result on the finder's days stands among moved ones (shuffle.py)
 
 
 @dataclass
@@ -99,12 +103,11 @@ def beyond_baseline(card: Mapping) -> bool:
     return family(card["outcome"]["kind"]) != RETURN
 
 
-def _statistic(card: Mapping, measured, beyond: bool = True) -> tuple:
-    """(result, its 90% range) of what the card claims, among these measurements. beyond False: the plain
-    correlation for volatility and volume too."""
+def _statistic(card: Mapping, measured) -> tuple:
+    """(result, its 90% range) of what the card claims, among these measurements."""
     if not isinstance(measured, Mapping):
         return None, None
-    if beyond and beyond_baseline(card):
+    if beyond_baseline(card):
         measured, name = measured.get("baseline") or {}, "partial_rank_correlation"
     elif claim_of(card) == "payoff":
         measured, name = measured.get("high_low") or {}, "mean_difference"
@@ -146,10 +149,15 @@ def results(card: Mapping) -> tuple[Result, Result | None] | None:
     return Result(abs(finder), _years(own)), after
 
 
-def direction(card: Mapping, beyond: bool = True) -> float:
+def claimed(card: Mapping) -> bool:
+    """Whether the card says which way its signal goes, beyond the baseline for volatility and volume."""
+    return _number(_statistic(card, card.get("measurements"))[0]) is not None
+
+
+def direction(card: Mapping) -> float:
     """1 where higher values are claimed to come before higher outcomes, else -1: beyond the baseline for volatility
-    and volume, or with `beyond` False as the plain correlation has it."""
-    return math.copysign(1.0, _statistic(card, card.get("measurements"), beyond)[0])
+    and volume."""
+    return math.copysign(1.0, _statistic(card, card.get("measurements"))[0])
 
 
 # ---------- the signals' values ----------
@@ -184,21 +192,27 @@ def same_data(ledger: Ledger, cards: Sequence[dict]) -> tuple[list[tuple[dict, l
     return list(found.values()), missing
 
 
-def recomputed(inst: Instance, ledger: Ledger, cards: Sequence[dict], cap, parallel: int = 1) -> Iterator[tuple]:
+def recomputed(inst: Instance, ledger: Ledger, cards: Sequence[dict], cap, parallel: int = 1, kept: bool = False) -> Iterator[tuple]:
     """(card, its market, its values, None) for each card, its stored code run once on the store's days through
-    `cap`; or (card, None, None, why not). The working copies are deleted as it goes."""
+    `cap`; or (card, None, None, why not). `kept`: use the values that sessions on the same data have kept
+    (engine/tools/kept_values.py). The working copies are deleted as it goes."""
     together, missing = same_data(ledger, cards)
+    cap = cap if isinstance(cap, int) else cap.isoformat()              # as a session's record has it
     for card in cards:
         if card["signal_id"] in missing:
             yield card, None, None, missing[card["signal_id"]]
     for record, some in together:
         with rebuilt(inst, dict(record, cap=cap, unseen_through=None), ledger) as ctx:
-            market = ctx.market
+            market, known = ctx.market, KeptValues(ctx) if kept else None
 
             def one(card):
                 try:
-                    run = ctx.runner.run("signal", ledger.read_code(card["code_sha256"]), ctx.signal_data(card),
-                                         tag="owner", group=group_of(card.get("outcome")))
+                    code, group = ledger.read_code(card["code_sha256"]), group_of(card.get("outcome"))
+                    if known is not None:
+                        values = known.known(card, group, code, (len(market), len(group)) if group else (len(market),))
+                        if values is not None:
+                            return card, market, values, None
+                    run = ctx.runner.run("signal", code, ctx.signal_data(card), tag="owner", group=group)
                 except (GroupError, LedgerError, RunnerError, RunError) as e:
                     return card, None, None, str(e)
                 if not run.ok:
@@ -219,7 +233,7 @@ def development_values(inst: Instance, ledger: Ledger, cards: Sequence[dict], ca
     """({signal: its values and outcomes on development data}, {signal: its card with the results beyond the baseline
     that it lacked}, {signal: why it could not be recomputed}). The cards on record stay as they are."""
     found, filled, failed = {}, {}, {}
-    for card, market, x, why in recomputed(inst, ledger, cards, cap, parallel):
+    for card, market, x, why in recomputed(inst, ledger, cards, cap, parallel, kept=True):
         try:
             if why is None:
                 spec = spec_of(card, market)
@@ -230,12 +244,25 @@ def development_values(inst: Instance, ledger: Ledger, cards: Sequence[dict], ca
                 found[card["signal_id"]] = Values(labels[:keep], x[:keep], np.where(ends < keep, y.T, np.nan).T[:keep],
                                                   None if base is None else base[:keep])
                 if not_beyond(card):
-                    filled[card["signal_id"]] = _filled(card, market, x, y, base, ends, spec.horizon)
+                    card = filled[card["signal_id"]] = _filled(card, market, x, y, base, ends, spec.horizon)
+                own = _through(labels, _day(card["seen_through"]))
+                found[card["signal_id"]].shuffle = shuffled(card, x[:own], np.where(ends < own, y.T, np.nan).T[:own],
+                                                            None if base is None else base[:own], spec.horizon)
         except ValueError as e:
             why = str(e)
         if why is not None:
             failed[card["signal_id"]] = why
     return found, filled, failed
+
+
+def shuffled(card: Mapping, x: np.ndarray, y: np.ndarray, base: np.ndarray | None, horizon: int) -> float | None:
+    """The strength of the shuffle on the finder's days, above 0 on the side the card claims. None with too few days, or
+    where the card's own result does not come out again."""
+    result, span = _statistic(card, card.get("measurements"))
+    t, found = _t(result, span), strength(x, y, base, horizon, claim_of(card) == "payoff")
+    if not t or found is None or abs(found[0] - result) > SAME_T * abs(result / t):
+        return None
+    return direction(card) * found[1]
 
 
 def _through(labels: list, last) -> int:
@@ -355,7 +382,7 @@ def near_copies(cards: Sequence[dict], values: dict[str, Values]) -> list[list[d
     return list(out.values())
 
 
-def entry(cards: list[dict]) -> Entry | None:
+def entry(cards: list[dict], values: Mapping[str, Values] | None = None) -> Entry | None:
     """Near-copies as one piece of evidence: the average of their results, so that none is picked. None when no card
     has a result with a range."""
     known = [r for r in map(results, cards) if r is not None]
@@ -364,8 +391,9 @@ def entry(cards: list[dict]) -> Entry | None:
     finder = Result(*(float(np.mean(v)) for v in zip(*((r.t, r.years) for r, _ in known))))
     after = [r for _, r in known if r is not None]
     unseen = Result(*(float(np.mean(v)) for v in zip(*((r.t, r.years) for r in after)))) if after else None
+    moved = [v.shuffle for c in cards if (v := (values or {}).get(c["signal_id"])) is not None and v.shuffle is not None]
     pair = Pair(cards[0]["outcome"]["kind"], str(cards[0].get("run")), finder.t, unseen and unseen.t,
-                unseen.years if unseen else 0.0)
+                unseen.years if unseen else 0.0, float(np.mean(moved)) if moved else None)
     return Entry(cards, pair, finder, unseen)
 
 

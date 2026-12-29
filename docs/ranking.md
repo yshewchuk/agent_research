@@ -38,11 +38,39 @@ beyond the simpler one of its time.
 - **The kind of outcome** gives the start: how often signals of this kind have been real in this instance.
 - **The finder's t** was picked for being high, so it is never taken at its word. The model learns from the instance's own
   signals how much a higher one has been worth, and may find that it is worth nothing.
+- **The shuffle**, below, looks at the same years as the finder's t in another way. It counts only for what it says beyond it.
 - **The unseen t** was not picked. It counts by how much likelier it is for a real signal than for a lucky one.
 
 The kinds lean on each other where one has few signals. No single best fit is used: a chance is the average over every
 combination on a coarse grid, weighed by how well it explains the instance's signals (`engine/ranking/model.py`). With few
 signals that is mostly the starting assumption: about one registered signal in three is real, with a modest effect.
+
+## The shuffle
+
+On the finder's own days the signal's values are moved round in time against the outcomes: by 20 days, 21, 22 and so on, never by
+less than the outcome's horizon. That breaks any tie between the two and keeps the memory of both, so the moved results show how
+far luck alone gets with such a signal and such outcomes. The *strength* of the shuffle is the signal's own result less the average
+of the moved ones, in units of how widely those spread. It uses the statistic of the table above, has the scale of a t, and goes on
+rising for a strong signal, where a share of the moves would stop at all of them. Nothing of the unseen years is read.
+
+It mostly says what the finder's t says (their correlation is 0.7 to 0.98 on made-up signals), so the two are not added up. A line through the
+instance's own signals gives the strength that a finder's t foretells. What counts is how far a signal lies from that line, in *steps*:
+one step is one standard deviation of those distances, taken for returns and for volatility and volume apart, with at least ten signals each.
+
+What a step adds to the log-odds of being real is one number for all kinds. It is learned from the instance's unseen results together
+with the rest, starting from the belief set in `config/data.yaml`:
+
+    ranking:
+      shuffle_adds: 0.0       # the middle of the belief: 0 for nothing, 0.7 for twice the odds with each step
+      shuffle_spread: 0.5     # how unsure it is; both 0 leave the shuffle out
+
+The head of the list says what has been found, with its range, and each signal shows its own shuffle among its reasons.
+
+**An instance learns this slowly.** With 120 made-up signals, where a step was worth about one unit of log-odds, the figure moved from 0 to 0.2 on
+average. So the belief decides most of it for a long time, and one that is far too high does harm: with 1.0 set and a shuffle
+that says nothing, signals given 91% came true 84% to 87% of the time. With 0.5 it was 87% to 90%.
+
+`--cards-only` has no values to shuffle. It ranks without it and says so.
 
 ## Near-copies
 
@@ -61,7 +89,8 @@ The command checks this each time and prints the check. In both parts a signal i
 
 1. On the instance's own signals the truth is unknown, so only the forecast from the finder's side is checked: of the signals
    given a 30% chance to hold up on the unseen years, did about 30%?
-2. On made-up records laid out like the instance's the truth is known, so the final chance is checked.
+2. On made-up records laid out like the instance's the truth is known, so the final chance is checked. In half of them the
+   shuffle says nothing beyond the finder's t, in the others something, and the check gives the two apart.
 
 The numbers are shown as chances only if there are at least 30 signals from 10 sessions with an unseen result, the first
 check finds no error beyond chance, and no band in the second is off by more than 10 points. Otherwise only the order is
@@ -75,6 +104,17 @@ There signals given about 67% came true 38% of the time in one sample (90% range
 in another (44% to 59%). The printed check gives the two worst corners
 their own lines.
 
+The shuffle leaves the chances as honest as they were. On the same made-up records, three draws for each size, "said" and "came true"
+without it and with it at the belief of the template:
+
+| Signals | Without the shuffle | With it |
+|---|---|---|
+| 60 | 13→19, 29→37, 49→55, 69→71, 92→91 | 13→19, 29→37, 49→55, 69→71, 92→91 |
+| 120 | 13→19, 29→36, 49→52, 69→69, 92→90 | 13→19, 29→36, 49→53, 69→70, 92→90 |
+| 300 | 12→15, 29→35, 50→52, 69→68, 92→90 | 12→14, 29→35, 49→53, 69→69, 92→90 |
+| 300, the shuffle says nothing | 12→15, 29→36, 49→52, 69→68, 92→89 | 12→15, 29→36, 49→51, 70→67, 92→88 |
+| 300, it says something | 12→14, 29→35, 50→52, 69→68, 92→91 | 12→12, 29→34, 49→54, 69→71, 92→93 |
+
 The starting assumption was itself chosen from about twenty on made-up signals, and then checked on fresh ones. The figures
 here are from the fresh ones.
 
@@ -86,17 +126,22 @@ days from its start on. The start is the later of the day it was registered and 
 - Without that date the command refuses to run. It also refuses a date inside the days held back for final tests: up to the
   cap, up to `holdout_last_day`, and up to the last day of any test on record. It cannot know what else you mean to keep for
   a final test, so set the date to the day you decide to look, never earlier.
-- The prices are cut at the start before any outcome is worked out. Earlier prices reach a signal's own formula and nothing
-  else. When something fails, the output does not repeat the code's message, which could quote a price.
+- The prices are cut at the start before any outcome is worked out. Earlier prices and volumes reach a signal's own formula and
+  the baseline below, nothing else. When something fails, the output does not repeat the code's message, which could quote a price.
 - If `holdout_last_day` is empty, a later final test may read the new days as well. That test stays valid for a strategy that
   was fixed before you looked.
 
 The measurement is the one on the card, with one difference. For a return on one fund the card compares each outcome with
 those of the finder's years. Here no earlier outcome may be used, so it is compared with zero.
 
-**For volatility and volume it is the plain result**, as on the card, so a signal that only repeats the recent past does well there.
-"Held up" does not say that it adds to the baseline, and a group that mixes kinds is lifted by them. The baseline is not taken out,
-because its weights are learned from all earlier outcomes, those of the held-back days among them.
+**Volatility, downside volatility and volume are judged beyond a baseline**, as in the ranking. The card's own baseline cannot be used:
+it learns the weights of its averages from all earlier outcomes, those of the held-back days among them. This one gives the
+same averages of the recent past equal weights that never change. It reads earlier prices or volumes, and no outcome of an earlier
+day. A card that does not say which way its signal goes beyond the baseline is listed as not measured.
+
+It is easier to beat than the card's. A copy of it holds up by luck only (2% to 6% of the time on made-up markets, where 5% is expected). But a
+signal that is only a better average of the same past still gets something. The card's own baseline, tried as if it were a signal, held
+up over a year and a half in 24% of cases for volatility and 97% for volume. So "held up" for these kinds can still mean a better average of the past.
 
 **Read the groups.** They say whether the signals ranked high did better than those ranked low, and which kinds of outcome
 held up, with near-copies counted once. Signals move together, so a group's range comes from the days and not from the number

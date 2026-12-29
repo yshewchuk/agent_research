@@ -22,6 +22,12 @@ cap_date: "2024-12-31"        # development data ends here; later data is the ho
 # `research signals new-days` measures registered signals on days from here on. Set it to the day you decide to look,
 # never earlier: the days between cap_date and that day are held back for final tests. Empty: the command refuses to run.
 new_days_from:
+# `research signals rank`: what the shuffle (docs/ranking.md) is believed to add before the store's own signals are read.
+# One step is one standard deviation of what it says beyond the finder's t; shuffle_adds is what a step adds to the
+# log-odds of being real (0.7 doubles the odds), shuffle_spread how unsure that is. Both 0 leave the shuffle out.
+ranking:
+  shuffle_adds: 0.0
+  shuffle_spread: 0.5
 cache_limit_mb: 2048          # size limit for <instance>/cache
 massive:
   base_url: "https://api.massive.com"

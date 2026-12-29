@@ -18,6 +18,7 @@
   "tests/test_boundaries.py": 85.92,
   "tests/test_groups.py": 85.85,
   "tests/test_ranking.py": 85.0,
+  "tests/test_ranking_shuffle.py": 45.0,
   "tests/test_evaluator_verdicts.py": 82.55,
   "tests/test_full_run.py": 81.94,
   "tests/test_evaluator_calibration.py": 80.15,

@@ -6,7 +6,7 @@ config/data.yaml. The years between a run's cap and that date are held back for 
 
     without the setting, or with one inside a period that is held back, nothing runs;
     the market is cut at a signal's start BEFORE any outcome is worked out (`since`), so there is no earlier outcome
-    to use by mistake. Earlier prices reach the signal's own formula and nothing else;
+    to use by mistake. Earlier prices and volumes reach the signal's own formula and the baseline below, nothing else;
     where something fails, the output says that it failed and never what the code or the engine said about it.
 
 The measurement is the card's (engine/heldback.py) but for one thing. For a return on one fund, the card sets each
@@ -21,9 +21,11 @@ better than those ranked low, and which kinds of outcome held up. Near-copies co
 One summary row a signal is kept for each time the command is run (`new_days/` in the ledger), and no daily values.
 No tool reads them, and no confirmation, card or rank changes.
 
-For volatility and volume this is the plain result, as on the card, and not what is left beyond the baseline, which the
-ranking reads. The baseline learns its weights from all earlier outcomes (engine/sandbox/yardstick.py), the held-back
-ones among them, so it may not be used here. The output says so.
+Volatility, downside volatility and volume are judged beyond a baseline, as in the ranking: a signal gets nothing for
+repeating the recent past. The card's baseline learns the weights of its averages from all earlier outcomes
+(engine/sandbox/yardstick.py), the held-back ones among them, so it may not be used here. `recent_past` gives the same
+averages equal weights that never change. It reads earlier prices or volumes and has no outcome to read. It is easier
+to beat than the card's: a copy of it gets nothing, but a better average of the same past still gets something.
 """
 from __future__ import annotations
 
@@ -45,9 +47,11 @@ from ..paper_follow import local_day
 from ..payoff import MIN_BLOCK
 from ..runs import store_cap
 from ..sandbox.market import MarketData
+from ..sandbox.yardstick import _log_returns
 from ..storage import open_storage
 from ..util import parse_date
-from .evidence import YEAR, Entry, direction, recomputed, spec_of
+from ..yardstick import daily_volatility, daily_volume
+from .evidence import YEAR, Entry, claimed, direction, recomputed, spec_of
 from .listing import NAMES, about, ranking
 from .model import RETURN, SIZE_MIDDLE, family
 
@@ -101,6 +105,22 @@ class Measured:
     window: int
 
 
+def recent_past(market: MarketData, spec) -> np.ndarray:
+    """The baseline for new days: for each bar the yardstick's averages of the bars up to it, all counting the same. The
+    yardstick starts from equal weights and moves them by the outcomes it is given; here it is given none."""
+    none, ends = np.full(len(market), np.nan), np.arange(len(market))
+    if spec.kind == "forward_volume":
+        return daily_volume(market.column(spec.symbol, "volume"), none, ends)
+    # downside volatility has the same one, but for a constant factor
+    return daily_volatility(_log_returns(market.column(spec.symbol, "close")), none, ends)
+
+
+def _beyond(x: np.ndarray, base: np.ndarray) -> np.ndarray:
+    """What is left of the places of x once those of the baseline, on the same new days, are taken out."""
+    x, base = _places(x, x), _places(base, base)
+    return x - base * (x @ base) / (base @ base) if (base @ base) > 0 else x
+
+
 def _signed(outcomes: np.ndarray) -> np.ndarray:
     """Each outcome's sign times the place of its size, 0 to 1."""
     return np.sign(outcomes) * (_places(np.abs(outcomes), np.abs(outcomes)) + 0.5)
@@ -118,21 +138,25 @@ def measure(card: Mapping, market: MarketData, values: np.ndarray, start: date) 
         daily = groups.daily_correlations(now, outcomes)
     else:
         outcomes = outcome_values(new, spec)
-        use = np.flatnonzero(np.isfinite(now) & np.isfinite(outcomes))
-        x, y = now[use], outcomes[use]
         returns = spec.kind in RETURN_KINDS
+        base = None if returns else recent_past(market, spec)[first:]
+        use = np.flatnonzero(np.isfinite(now) & np.isfinite(outcomes) & (True if base is None else np.isfinite(base)))
+        x, y = now[use], outcomes[use]
         seen = values[market.keys <= (parse_date(card["seen_through"]) - date(1970, 1, 1)).days] if returns else x
         seen = seen[np.isfinite(seen)]
         if len(use) < LEAST_DAYS or not len(seen):
             return None
-        places = _weights(seen, x) if claim_of(card) == "payoff" else _places(seen, x)
-        if places is None:
-            return None
-        daily = places * (_signed(y) if returns else _places(y, y))
+        if returns:
+            places = _weights(seen, x) if claim_of(card) == "payoff" else _places(seen, x)
+            if places is None:
+                return None
+            daily = places * _signed(y)
+        else:
+            daily = _beyond(x, base[use]) * _beyond(y, base[use])
     if len(use) < LEAST_DAYS or not (daily * daily).mean() > 0:
         return None
     day = [date.fromordinal(int(k) + date(1970, 1, 1).toordinal()) for k in (new.keys[0], new.keys[-1])]
-    return Measured(day[0], day[1], new.keys[use], direction(card, beyond=False) * daily / math.sqrt((daily * daily).mean()), spec.horizon)
+    return Measured(day[0], day[1], new.keys[use], direction(card) * daily / math.sqrt((daily * daily).mean()), spec.horizon)
 
 
 def _error(days: np.ndarray, daily: np.ndarray, window: int, calendar: np.ndarray) -> float | None:
@@ -187,11 +211,19 @@ def new_days(inst: Instance, today: date, parallel: int = 1) -> NewDays:
     found: dict[str, Measured] = {}
     failed: dict[str, str] = {}
     calendar = np.empty(0, dtype=np.int64)
+    order: Sequence[Entry] = []
     if cards and start <= today:
+        ranked = ranking(inst, STORE, parallel=parallel)               # on development days only, like the claims it fills in
+        order, whole = ranked.entries, [*ranked.unranked, *ranked.not_beyond, *(c for e in ranked.entries for c in e.cards)]
+        whole = {c["signal_id"]: c for c in whole}
+        cards = [whole.get(c["signal_id"], c) for c in cards]
         for card, market, values, why in recomputed(inst, ledger, cards, today, parallel):
             sid = card["signal_id"]
             if why is not None:
                 failed[sid] = "it could not be computed on today's data"       # and never why: the reason may quote a value
+                continue
+            if not claimed(card):
+                failed[sid] = "neither its card nor its own days say which way it goes beyond the baseline"
                 continue
             calendar = np.union1d(calendar, market.keys)
             try:
@@ -201,7 +233,6 @@ def new_days(inst: Instance, today: date, parallel: int = 1) -> NewDays:
                 continue
             if one is not None:
                 found[sid] = one
-    order = ranking(inst, STORE, parallel=parallel).entries if found else []
     out = NewDays(start, *_summed(cards, found, order, calendar), failed, len(cards) - len(found) - len(failed))
     if out.rows:
         out.kept = ledger.add_new_days(out.rows)
@@ -249,8 +280,9 @@ def report(r: NewDays, cards: Mapping[str, dict]) -> Iterator[str]:
                     if half is not None else f"average day {mean:+.3f}, too few days for a range")
             yield f"  {name:<20} {count:4d} signals, {ahead} on the side they claimed (luck: half); {said}"
         if any(family(row["outcome"]) != RETURN for row in r.rows):
-            yield ("For volatility and volume this is the plain result, which a signal also gets for repeating the recent past. \"Held "
-                   "up\" does not say that it adds to the baseline, and a group that mixes kinds is lifted by them.")
+            yield ("Volatility, downside volatility and volume are judged beyond a baseline of the recent past with weights that never "
+                   "change. The ranking's own baseline learns its weights from earlier outcomes, so it may not be used here. This one "
+                   "is easier to beat: a signal that is only another average of the recent past, a shorter one say, can hold up too.")
         yield "A group's range allows for its signals moving together. Many signals over few weeks are still few weeks."
         yield ""
         yield "One by one, for the record only"

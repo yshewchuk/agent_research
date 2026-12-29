@@ -70,6 +70,11 @@ class KeptValues:
                 self._write(name, values)
         return values
 
+    def known(self, card: dict, group: tuple[str, ...] | None, code: str, shape: tuple[int, ...]) -> np.ndarray | None:
+        """What is kept of this card's values, or None. Nothing is worked out and nothing is kept: the owner's reports
+        read several sets of data in a row, and keeping each would push out those the sessions use."""
+        return self._read(self._own(card, group, code), shape)
+
     def _unchanged(self) -> bool:
         """Whether the sandbox is still the one the folder is named by: without a prepared runtime it is the engine's
         own checkout and packages, which may be updated while a session is open."""
