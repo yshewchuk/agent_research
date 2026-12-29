@@ -7,7 +7,8 @@ import re
 import pytest
 
 from engine.agents import AgentError, ROLE_TOOLS
-from engine.agents.fresh_eyes import ASSIGNMENT, DRAWN, ENOUGH, NOTHING_EARLIER, SET, choose, report
+from engine.agents.drawn import DRAWN, ENOUGH, SET
+from engine.agents.fresh_eyes import ASSIGNMENT, NOTHING_EARLIER, choose, report
 from engine.agents.launcher import FRESH_EYES, SUMMARY_FILE, fill_signal, run_agent
 from engine.agents.settings import load_agents_config
 from engine.agents.toolserver import ToolSession

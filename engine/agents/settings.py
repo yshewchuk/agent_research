@@ -24,6 +24,11 @@ AUTH_MODES = ("login", "api_key")
 EFFORTS = ("low", "medium", "high", "xhigh", "max")     # what `claude --effort` takes
 DEFAULT_EFFORT = "medium"
 DEFAULT_WORK_DIR = "/var/tmp/agent-work"
+# Sites where this repository or a copy of it could be found, and those that show the code of others
+CODE_SITES = ("github.com", "githubusercontent.com", "github.io", "github.dev", "githack.com", "jsdelivr.net", "deepwiki.com",
+              "sourcegraph.com", "gitlab.com", "gitlab.io", "bitbucket.org", "bitbucket.io", "codeberg.org", "codeberg.page",
+              "sourceforge.net", "sr.ht", "gitee.com", "softwareheritage.org")
+SITE = re.compile(r"(?!-)[a-z0-9-]+(\.[a-z0-9-]+)+")
 
 
 def _mapping(inst: Instance, name: str) -> dict:
@@ -126,6 +131,9 @@ class AgentsConfig:
     parallel: int = 3                            # agents a trial runs at once
     provider: str = "claude"
     fresh_eyes_share: float = 0.0                # share of finder sessions that do not see earlier work (fresh_eyes.py)
+    web_access_share: float = 0.0                # share of finder sessions that can read the web (web_access.py)
+    web_access_developers: bool = False          # whether every developer session can
+    blocked_domains: tuple[str, ...] = CODE_SITES       # sites that no session can read or find, with all below them
 
 
 def check_provider(value: str) -> str:
@@ -210,12 +218,21 @@ def load_agents_config(inst: Instance) -> AgentsConfig:
     if auth not in AUTH_MODES:
         raise ConfigError(f"{where}: auth must be one of: {', '.join(AUTH_MODES)}")
     command = str(m.get("command") or d.command).strip()
-    share = _number(m, "fresh_eyes_share", d.fresh_eyes_share, float, 0, where)
-    if not share <= 1:                           # NaN too
-        raise ConfigError(f"{where}: fresh_eyes_share must be a number from 0 to 1")
+    shares = {key: _number(m, key, 0.0, float, 0, where) for key in ("fresh_eyes_share", "web_access_share")}
+    for key, share in shares.items():
+        if not share <= 1:                       # NaN too
+            raise ConfigError(f"{where}: {key} must be a number from 0 to 1")
+    developers = m.get("web_access_developers")
+    if developers not in (None, True, False) or isinstance(developers, (int, float)) and not isinstance(developers, bool):
+        raise ConfigError(f"{where}: web_access_developers must be true or false")
+    blocked = d.blocked_domains if m.get("blocked_domains") is None else m["blocked_domains"]
+    if not isinstance(blocked, (list, tuple)) or not all(isinstance(s, str) and SITE.fullmatch(s) for s in blocked):
+        raise ConfigError(f"{where}: blocked_domains must be a list of site names in small letters, such as [github.com, gitlab.com]; "
+                          "every address below them is closed too")
     return AgentsConfig(provider=check_provider(m.get("provider", d.provider)), work_dir=work, auth=auth, command=command,
                         startup_seconds=_number(m, "startup_seconds", d.startup_seconds, float, 1, where),
-                        parallel=_number(m, "parallel", d.parallel, int, 1, where), fresh_eyes_share=share)
+                        parallel=_number(m, "parallel", d.parallel, int, 1, where), web_access_developers=bool(developers),
+                        blocked_domains=tuple(dict.fromkeys(blocked)), **shares)
 
 
 def inside(path: Path, parent: Path) -> bool:

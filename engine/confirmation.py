@@ -19,6 +19,10 @@ the same rule on the statistic it claimed and no other: the mean outcome where i
 mean where it is low (`high_low`, engine/payoff.py). The claim is part of the outcome, fixed at the
 test.
 
+A signal whose idea came from a web page has a `discount` in its `unseen` block when the page can have seen
+some of those bars (engine/sources.py). Whichever range decides is then moved towards zero by that many
+standard errors first, for every claim and kind of signal and for a re-check too.
+
 `confirmation` derives the status from the card alone. `register_signal` records its result on
 the card; a card registered before the status existed gets it from the same function, so no
 card is rewritten.
@@ -37,13 +41,15 @@ from __future__ import annotations
 import math
 from collections.abc import Iterable, Mapping
 
+from .heldback import STANDARD_ERRORS
 from .outcomes import group_of
 
 CONFIRMED, UNCONFIRMED = "confirmed", "unconfirmed"
 RANGE_INCLUDES_ZERO = "range includes zero"
 OPPOSITE_SIGN = "opposite sign"
 UNAVAILABLE = "measurement unavailable"
-REASONS = (RANGE_INCLUDES_ZERO, OPPOSITE_SIGN, UNAVAILABLE)
+DISCOUNTED = "range includes zero once discounted for the years its web source had seen"
+REASONS = (RANGE_INCLUDES_ZERO, OPPOSITE_SIGN, UNAVAILABLE, DISCOUNTED)
 # not a measurement's result: the held-back measurement ends after the cap of the run (or the
 # strategy) asking, so it is not looked at there
 LATER_CAP = "its held-back measurement lies after this run's cap"
@@ -77,6 +83,22 @@ def judged_by(card: Mapping) -> Mapping | None:
     return block if isinstance(block, Mapping) else None
 
 
+def discount_of(card: Mapping) -> Mapping | None:
+    """What is taken off the card's held-back result because of the web source of its idea, or None."""
+    unseen = card.get("unseen")
+    found = unseen.get("discount") if isinstance(unseen, Mapping) else None
+    return found if isinstance(found, Mapping) else None
+
+
+def _discounted(low: float, high: float, centre: float | None, d: float) -> tuple[float, float]:
+    """The range moved towards zero by `d` of its standard errors, and never past it. `centre` is the result that the
+    range was made around, where it is known: a range cut off at a correlation of 1 no longer shows it."""
+    centre = (low + high) / 2 if centre is None else centre
+    error = max(high - centre, centre - low) / STANDARD_ERRORS
+    step = math.copysign(min(d * error, abs(centre)), centre)
+    return low - step, high - step
+
+
 def confirmation(card: Mapping) -> dict | None:
     """{"status": "confirmed" or "unconfirmed", "reason": None or one of REASONS} from the
     card's own measurements, or None for a card with no `unseen` block (registered in a run that
@@ -102,6 +124,10 @@ def confirmation(card: Mapping) -> dict | None:
         return {"status": UNCONFIRMED, "reason": UNAVAILABLE}
     low, high = sorted(float(v) for v in span)
     if (found > 0 and low > 0) or (found < 0 and high < 0):
+        if taken := discount_of(card):
+            low, high = _discounted(low, high, _number((judged or {}).get("result_less_lean")), float(taken["d"]))
+            if low <= 0 <= high:
+                return {"status": UNCONFIRMED, "reason": DISCOUNTED}
         return {"status": CONFIRMED, "reason": None}
     if (found > 0 and high < 0) or (found < 0 and low > 0):
         return {"status": UNCONFIRMED, "reason": OPPOSITE_SIGN}

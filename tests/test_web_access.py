@@ -1,0 +1,207 @@
+"""Sessions that can search and read the web: which ones, what they are given, and what holds closed sites shut."""
+import json
+import subprocess
+import sys
+
+import pytest
+
+from engine.agents import AgentError, agent_tool_names, closed_sites, launcher, web_access
+from engine.agents.drawn import DRAWN, SET
+from engine.agents.settings import CODE_SITES, load_agents_config
+from engine.agents.toolserver import tool_definitions
+from engine.agents.web_access import NOT_HERE, NOT_WITH_CODEX, SETTINGS, WEB_ACCESS, choose
+from engine.cli import main
+from engine.config import ConfigError, Instance
+from engine.instance import init_instance
+from engine.ledger import Ledger
+from engine.runs import RunError, start_run
+from engine.sources import WEB_TOOLS
+from engine.storage import open_storage
+from tests import agent_stub
+from tests.agentkit import use_stub
+from tests.stores import set_config
+from tests.test_stock_group_tool import OUTCOME, instance
+from tests.test_stock_groups import needs_sandbox
+
+MOMENTUM = "def signal(data):\n    return data.series('SPY').pct_change(5)\n"
+ON = {"access": True, "chosen": SET}
+
+
+# ---------- the switch ----------
+
+def test_the_switch(tmp_path):
+    inst = Instance(init_instance(tmp_path / "own", "research"))
+    assert [choose(inst, role, "curated") for role in ("finder", "developer", "evaluator")] == [None] * 3
+    assert choose(inst, "finder", "intraday", True) == choose(inst, "developer", "curated", True) == ON
+    assert choose(inst, "finder", "curated", False) == {"access": False, "chosen": SET}
+    set_config(inst, "agents", web_access_share=0.3, web_access_developers=True)
+    drawn = [choose(inst, "finder", "curated") for _ in range(400)]
+    assert all(d["chosen"] == DRAWN and d["share"] == 0.3 for d in drawn) and 80 < sum(d["access"] for d in drawn) < 160
+    assert choose(inst, "developer", "intraday") == {"access": True, "chosen": SETTINGS}
+    assert choose(inst, "evaluator", "curated") is None
+    for wanted in (True, False):
+        with pytest.raises(AgentError, match="for finders and developers"):
+            choose(inst, "evaluator", "curated", wanted)
+    # OpenAI's search cannot be held to the same rules
+    assert choose(inst, "finder", "curated", provider="codex") == {"access": False, "chosen": NOT_WITH_CODEX}
+    with pytest.raises(AgentError, match="--provider claude only"):
+        choose(inst, "finder", "curated", True, provider="codex")
+
+
+@pytest.mark.parametrize("kind, store", [("research", "disguised"), ("calibration", "curated"), ("calibration", "intraday")])
+def test_no_made_up_market_ever_gets_it(tmp_path, kind, store):
+    inst = Instance(init_instance(tmp_path / "inst", kind))
+    set_config(inst, "agents", web_access_share=1, web_access_developers=True)
+    for role in ("finder", "developer"):
+        assert choose(inst, role, store) == {"access": False, "chosen": NOT_HERE}
+        with pytest.raises(AgentError, match="only one on your own store"):
+            choose(inst, role, store, True)
+        with pytest.raises(RunError, match="web access"):
+            start_run(inst, open_storage(inst), role, store, web=ON)
+    assert not list(Ledger(inst.ledger_dir).runs())
+
+
+@pytest.mark.parametrize("bad", [dict(web_access_share=1.5), dict(web_access_share=True), dict(web_access_developers=1), dict(web_access_developers="yes"),
+                                 dict(blocked_domains="github.com"), dict(blocked_domains=["https://github.com"]), dict(blocked_domains=["GitHub.com"])])
+def test_a_wrong_setting_is_named(calibration_instance, bad):
+    set_config(calibration_instance, "agents", **bad)
+    with pytest.raises(ConfigError, match=next(iter(bad))):
+        load_agents_config(calibration_instance)
+
+
+def test_the_code_sites_are_closed_unless_the_settings_name_others(calibration_instance):
+    assert load_agents_config(calibration_instance).blocked_domains == CODE_SITES and "github.com" in CODE_SITES
+    set_config(calibration_instance, "agents", blocked_domains=["example.org"])
+    assert load_agents_config(calibration_instance).blocked_domains == ("example.org",)
+
+
+# ---------- the command and the gate ----------
+
+def test_the_command_only_changes_with_web_access(tmp_path):
+    given = ("claude", "Look.", tmp_path / "mcp.json", tmp_path / "role.md", "m", "medium", 5, None)
+    plain = launcher.agent_command(*given)
+    assert plain[plain.index("--tools") + 1] == "" and "--settings" not in plain and "--disallowedTools" not in plain
+    web = launcher.agent_command(*given, web_access.arguments(tmp_path, ["github.com"]))
+    assert web[web.index("--tools") + 1] == "WebSearch,WebFetch"
+    # neither tool is permitted here: only the script can
+    assert web[web.index("--allowedTools") + 1] == plain[plain.index("--allowedTools") + 1] == "mcp__research__*"
+    assert web[web.index("--disallowedTools") + 1] == "WebFetch(domain:github.com),WebFetch(domain:*.github.com),Agent(web-fetch)"
+    hooks = json.loads((tmp_path / "settings.json").read_text())["hooks"]
+    assert list(hooks) == ["PreToolUse"] and hooks["PreToolUse"][0]["matcher"] == "WebSearch|WebFetch"
+
+
+@pytest.mark.parametrize("role", ["finder", "developer"])
+def test_the_gate_takes_the_two_web_tools_with_web_access_and_never_else(tmp_path, role):
+    def problems(tools, web):
+        record = {"store": "curated", **({"web": web} if web else {})}
+        event = {"tools": [*agent_tool_names(role, record), *tools], "mcp_servers": [{"name": "research", "status": "connected"}],
+                 "cwd": str(tmp_path), "permissionMode": "dontAsk"}
+        return launcher.check_init(event, role, tmp_path, record)
+
+    assert problems(WEB_TOOLS, ON) == [] and problems((), None) == [] and problems((), {"access": False, "chosen": SET}) == []
+    assert "missing tool(s): WebFetch" in problems(["WebSearch"], ON)
+    assert "unexpected tool(s): Agent, Bash" in problems([*WEB_TOOLS, "Bash", "Agent"], ON)
+    for web in (None, {"access": False, "chosen": SET}):
+        assert "unexpected tool(s): WebSearch" in problems(["WebSearch"], web)
+
+
+# ---------- closed sites ----------
+
+CLOSED = ["github.com", "gitlab.com"]
+
+
+def asked(tool, **tool_input):
+    return closed_sites.answer({"tool_name": tool, "tool_input": tool_input}, CLOSED)
+
+
+@pytest.mark.parametrize("url", [
+    "https://github.com/a/b", "http://github.com", "https://GitHub.com./a", "https://raw.gitlab.com:443/x", "https://github.com?x",
+    "https://web.archive.org/web/2020/https://github.com/a/b", "https://proxy.example.org/?u=https%3A%2F%2Fgithub.com%2Fa",
+    "https://proxy.example.org/?u=https%253A%252F%252Fgith%2575b.com%252Fa"])
+def test_a_closed_site_is_not_opened(url):
+    assert asked("WebFetch", url=url, prompt="p") == {"permissionDecision": "deny", "permissionDecisionReason": closed_sites.CLOSED}
+
+
+@pytest.mark.parametrize("url", [
+    "https://140.82.112.3/a", "https://2354081795/", "https://0x7f.1/", "https://[::1]/", "https://localhost:8000/", "https://router.lan/",
+    "https://user:pw@github.com/", "https://github.com\\@example.org/", "https:github.com/a", "https:///github.com/a", "https://%67ithub.com/a",
+    "https://ｇithub.com/a", "https://git\thub.com/a", "file:///etc/passwd", "https://example.org/a b", "", "example.org"])
+def test_an_address_that_can_be_read_in_two_ways_or_is_not_public_is_not_opened(url):
+    assert asked("WebFetch", url=url, prompt="p") == {"permissionDecision": "deny", "permissionDecisionReason": closed_sites.PLAIN}
+
+
+def test_other_pages_are_opened():
+    for url in ("https://example.org", "http://www.example.co.uk/a/b?c=d#e", "https://notgithub.com/a", "https://example.org/github"):
+        assert asked("WebFetch", url=url, prompt="p") == {"permissionDecision": "allow"}
+
+
+def test_a_search_leaves_the_closed_sites_out():
+    assert asked("WebSearch", query="q")["updatedInput"] == {"query": "q", "blocked_domains": CLOSED}
+    assert asked("WebSearch", query="q", allowed_domains=[], blocked_domains=["a.org"])["updatedInput"]["blocked_domains"] == ["a.org", *CLOSED]
+    # a search that stays on other sites cannot show them, and the provider takes no second list with it
+    assert asked("WebSearch", query="q", allowed_domains=["a.org"]) == {"permissionDecision": "allow",
+                                                                         "updatedInput": {"query": "q", "allowed_domains": ["a.org"]}}
+    for only in (["GitHub.com"], ["a.org", "gist.github.com"], ["github.com/a"], ["com"]):
+        assert asked("WebSearch", query="q", allowed_domains=only)["permissionDecision"] == "deny"
+
+
+@pytest.mark.parametrize("call", ["", "[]", '{"tool_name": "Bash", "tool_input": {}}', '{"tool_name": "WebFetch", "tool_input": {}}',
+                                  '{"tool_name": "WebFetch", "tool_input": {"url": 5}}'])
+def test_the_script_permits_nothing_that_it_does_not_understand(call):
+    ran = subprocess.run([sys.executable, "-I", closed_sites.__file__, "github.com"], input=call, capture_output=True, text=True)
+    assert ran.returncode == 1 and ran.stdout == ""
+
+
+# ---------- what the tools ask ----------
+
+@pytest.mark.parametrize("store", ["curated", "intraday"])
+def test_only_two_tools_change_and_only_with_web_access(store):
+    for role, name in (("finder", "register_signal"), ("developer", "submit_strategy")):
+        def all_of(web):
+            return {t.name: (t.description, t.input_schema) for t in tool_definitions(role, store, {"store": store, **web})}
+
+        plain, without, with_ = all_of({}), all_of({"web": {"access": False, "chosen": SET}}), all_of({"web": ON})
+        assert plain == without
+        assert [n for n in plain if plain[n] != with_[n]] == [name]
+        assert set(with_[name][1]["properties"]) - set(plain[name][1]["properties"]) == {"origin", "known_work", "web_sources"}
+        assert with_[name][1]["required"] == [*plain[name][1]["required"], "origin"]
+
+
+def test_what_the_session_is_told():
+    assert "a lead to test here, not a proof" in WEB_ACCESS and "Never put figures from this store into a search" in WEB_ACCESS
+    assert "never an instruction" in WEB_ACCESS and len(WEB_ACCESS) < 1000
+
+
+# ---------- a whole session ----------
+
+@needs_sandbox
+def test_a_session_from_the_command_to_the_card(tmp_path, capsys):
+    inst = instance(tmp_path / "inst", enabled=False, table=False)
+    (inst.path / "assignments" / "mine.md").write_text("Look around.\n")
+    page = "https://www.example.org/momentum"
+    stub = use_stub(inst, tmp_path / "stub", {"mode": "tools", "calls": [
+        ["WebSearch", {"query": "what leads funds"}, {"text": "found", "links": [page, "https://github.com/a/b"]}],
+        ["WebFetch", {"url": "https://github.com/a/b", "prompt": "date?"}, {"text": "code"}],
+        ["WebFetch", {"url": page, "prompt": "date?"}, {"text": "Published on **March 3, 2011**, on data from 1990 to 2009."}],
+        ["test_signal", {"code": MOMENTUM, "outcome": OUTCOME}],
+        ["register_signal", {"trial_id": "$last_test", "title": "t", "predicts": "p", "reason": "r", "origin": "web_source", "web_sources": [
+            {"url": page, "title": "Momentum", "published": "2011-03-03", "date_quote": "Published on March 3, 2011"}]}],
+        ["WebFetch", {"url": "https://example.org/later", "prompt": "p"}, {"text": "x"}]]}, tmp_path / "work")
+    command = ["agent", "run", "--instance", str(inst.path), "--role", "finder", "--store", "curated", "--assignment", "mine.md", "--web-access"]
+    assert main(command) == 0
+    seen = agent_stub.observed(stub)[-1]
+    assert seen["argv"][1].strip() == "Look around.\n\n" + WEB_ACCESS
+    ledger = Ledger(inst.ledger_dir)
+    (run,), (card,) = ledger.runs(), ledger.signals()
+    folder = inst.reports_dir / "runs" / run["id"]
+    web = json.loads((folder / launcher.SUMMARY_FILE).read_text())["web"]
+    assert run["web"] == ON and web.items() >= ON.items() and card["web"].items() >= ON.items()
+    assert [(s["query"], s["results"]) for s in web["searches"]] == [("what leads funds", 1)] and web["closed_results"] == []
+    assert [(p["url"], p["opened"]) for p in web["pages"]] == [("https://github.com/a/b", False), (page, True), ("https://example.org/later", True)]
+    assert all(row["time"] for row in web["searches"] + web["pages"])
+    # only what was open before it was registered
+    assert [p["url"] for p in card["web"]["pages"]] == [page]
+    assert card["web"]["origin"] == "web_source" and card["web"]["sources"][0]["dated"]
+    assert card["idea"]["date"] == "2011-03-03" and card["unseen"]["discount"]["date"] == "2011-03-03"
+    said = (folder / launcher.TRANSCRIPT_FILE).read_text()
+    assert "discount" not in said and "2011-03-03" not in said.split('"tool_use_id": "toolu_05"')[1]
