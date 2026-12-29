@@ -264,6 +264,8 @@ def _run(page, inst, ledger, run):
         summary = {}
     page.field("Model", summary.get("model"))
     page.field("Effort", summary.get("effort") or "not recorded")
+    if about := run.get("fresh_eyes"):
+        page.field("Earlier work", f"{'seen' if about['sees_record'] else 'not seen'} ({about['chosen']})")
     page.field("Turns", summary.get("turns"))
     page.field("Cost (USD)", summary.get("cost_usd"))
 
