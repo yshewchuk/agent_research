@@ -4,7 +4,6 @@ that nothing after the session's last day enters a strength.
 The ledgers are made up, as in tests/test_ledger_search.py, so nothing here needs a sandbox. The whole path through the
 strategy tools and the evaluation is in tests/test_strength_select_sandboxed.py.
 """
-import copy
 import json
 import random
 import shutil
@@ -21,7 +20,7 @@ from engine.evaluation import unconfirmed_signals
 from engine.instance import TEMPLATES
 from engine.intraday_market import Fund, make_market, write_market
 from engine.ledger import Ledger
-from engine.ranking import for_sessions
+from engine.ranking.evidence import new_results
 from engine.runs import RunError, check_settings, end_run, open_run, research_settings, start_run
 from engine.storage import open_storage
 from tests.agentkit import ledger_rows
@@ -122,16 +121,18 @@ def test_no_later_record_moves_a_strength_by_its_last_digit(inst):
     known = many(made)
     before, shown = seen_by_a_developer(inst)
     assert set(before["signals"]) == set(known) == set(shown)
-    path = made.ledger.path
+    path, kinds = made.ledger.path, {c["signal_id"]: c["outcome"]["kind"] for c in made.ledger.signals()}
 
     def later(change: int):
         """Everything the owner's side can learn after the cap, with other figures each time."""
+        made.ledger.add_new_days([{
+            "signal_id": sid, "outcome": kinds[sid], "first_day": "2027-01-04", "last_day": "2027-10-29", "days": 200,
+            "average_day": 0.5 * change, "range_90": sorted((0.4 * change, 0.6 * change)), "ranked": None} for sid in known])
+        # the owner's list would count them, and heavily
+        assert {sid: r.t * change > 5 for sid, r in new_results(made.ledger.new_days()).items()} == dict.fromkeys(known, True)
         with made.ledger._writing("made up"):
-            for folder in ("new_days", "evaluations", "holdouts", "paper"):
+            for folder in ("evaluations", "holdouts", "paper"):
                 (path / folder).mkdir(exist_ok=True)
-            (path / "new_days/run.jsonl").write_text("".join(json.dumps(
-                {"signal_id": sid, "result": 0.1 * change, "range_90": [0.09 * change, 0.11 * change], "days": 200,
-                 "years": 0.8, "t": 9.0 * change, "first_day": CAP + 1, "last_day": CAP + 200}) + "\n" for sid in known))
             for n in range(1, 6):
                 (path / f"evaluations/ev-000{n}.json").write_text(json.dumps(
                     {"evaluation_id": f"ev-000{n}", "strategy_id": f"str-000{n}", "verdict": "passed" if change > 0 else "rejected",
