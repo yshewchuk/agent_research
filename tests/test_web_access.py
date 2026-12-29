@@ -1,5 +1,6 @@
 """Sessions that can search and read the web: which ones, what they are given, and what holds closed sites shut."""
 import json
+import re
 import subprocess
 import sys
 
@@ -181,7 +182,7 @@ def test_the_two_sides_are_compared_only_when_there_are_enough_sessions(calibrat
     inst, command = calibration_instance, ["agent", "web-access", "--instance", str(calibration_instance.path)]
     assert main(command) == 0 and "Set web_access_share" in capsys.readouterr().out
 
-    def sessions(numbers, access, held):
+    def sessions(numbers, access, held, unknown=()):
         out = {}
         for i in numbers:
             run, sid, web = f"run-{access}-{i}", f"sig-{(2000 if access else 1000) + i}", {"access": access, "chosen": DRAWN, "share": 0.5}
@@ -190,7 +191,7 @@ def test_the_two_sides_are_compared_only_when_there_are_enough_sessions(calibrat
             out[f"signals/{sid}/card.json"] = {
                 "signal_id": sid, "run": run, "duplicate_threshold": 0.9, "measurements": {"rank_correlation": 0.1},
                 "unseen": {"judged": {"range_90": [0.01, 0.1], "result_less_lean": 0.055}, "discount": {"d": 0.0 if held else 2.0}},
-                "web": {**web, "copy_of_own": None, "copy_of_earlier": None, "most_similar_earlier": None}}
+                "web": {**web, "copy_of_own": None, "copy_of_earlier": None, "most_similar_earlier": None, "not_compared_with_earlier": list(unknown)}}
         return out
 
     write(inst, sessions(range(ENOUGH - 1), True, False) | sessions(range(ENOUGH), False, True))
@@ -199,8 +200,16 @@ def test_the_two_sides_are_compared_only_when_there_are_enough_sessions(calibrat
     assert f"m: {ENOUGH} sessions without web access, {ENOUGH - 1} with it" in before and "difference" not in before
     write(inst, sessions([ENOUGH], True, False))
     assert main(command) == 0
-    held_up = next(line for line in capsys.readouterr().out.splitlines() if "held up" in line)
-    assert held_up.split()[-6:-3] == ["1.00", "0.00", "+1.00"]                    # after the discount
+
+    def rows() -> list:
+        return [line.split()[-6:-3] for line in capsys.readouterr().out.splitlines() if re.search(r"\d to [+-]", line)]
+
+    # registered, held up after the discount, new, unlike any
+    assert rows() == [["1.00", "1.00", "+0.00"]] + [["1.00", "0.00", "+1.00"]] * 3
+    # not compared with every earlier signal: held up, and not counted as new
+    write(inst, sessions(range(ENOUGH), False, True, unknown=["sig-0002"]))
+    assert main(command) == 0
+    assert rows() == [["1.00", "1.00", "+0.00"], ["1.00", "0.00", "+1.00"], *[["0.00", "0.00", "+0.00"]] * 2, ["1.00", "0.00", "+1.00"]]
 
 
 # ---------- a whole session ----------

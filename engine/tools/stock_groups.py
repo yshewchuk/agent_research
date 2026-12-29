@@ -14,6 +14,7 @@ from ..series import SAME_DAY
 from ..stock_table import PARTS, REASONS
 from ..storage import open_storage
 from .common import Inputs, Rejected, Reply, static_check
+from .kept_values import KeptGroups
 
 DESCRIPTION = (
     "Define one number per day from stocks. Give two functions, each with one return expression. "
@@ -102,6 +103,7 @@ def stock_group(ctx, args):
     minimum = ctx.settings["stock_group_minimum"]
     definition = {"code": code, "combine": combine, "minimum": minimum}
     record = {"combine": combine, "minimum": minimum}
+    kept = KeptGroups(ctx, ctx.market.keys)
     try:
         daily, flagged, _, screen = stock_groups.compute(
             open_storage(ctx.inst), ctx.record["measured_with"]["store_index_sha256"], ctx.submitted,
@@ -109,6 +111,7 @@ def stock_group(ctx, args):
     except stock_groups.GroupError as e:
         return Reply(status="error", error={"type": "StockGroupError", "message": str(e), "line": None},
                      record=record, code=code)
+    kept.write(definition, daily)             # for the calls that read it
     name = stock_groups.name_of(definition)
     have = daily[np.isfinite(daily)]
     with np.errstate(all="ignore"):

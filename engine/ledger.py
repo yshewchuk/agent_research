@@ -25,6 +25,8 @@ record of what was tried has a history that cannot be quietly rewritten.
     evaluations/<id>.json          one per evaluation of a strategy (engine/evaluation.py)
     paper/<strategy id>/           what a passed strategy did on paper, day by day, for the owner only:
                                    no agent tool reads it (engine/paper.py)
+    new_days/<number>.jsonl        registered signals measured on days after them, one line per signal,
+                                   for the owner only: no agent tool reads it (engine/ranking/new_days.py)
     index.jsonl                    generated: one line per signal, then one per strategy
 
 Counting trials: a successful `test_signal` call counts 1 plus one per free-form value, and
@@ -777,6 +779,22 @@ class Ledger:
             report = dict(report, report_id=f"nf-{number:04d}", time=now_utc())
             (base / f"{report['report_id']}.json").write_text(_dump(report))
         return report
+
+    def add_new_days(self, rows: list[dict]) -> str:
+        """Keep one measurement of the registered signals on new days. Returns the file's name."""
+        with self._writing(f"new days: {len(rows)} signals"):
+            base = self.path / "new_days"
+            base.mkdir(exist_ok=True)
+            name, written = f"{1 + max([int(p.stem) for p in base.glob('*.jsonl')] or [0]):04d}.jsonl", now_utc()
+            (base / name).write_text("".join(json.dumps(dict(row, written=written), sort_keys=True, allow_nan=False) + "\n"
+                                             for row in rows))
+        return f"new_days/{name}"
+
+    def new_days(self) -> list[dict]:
+        """Every row kept by `add_new_days`, the oldest first."""
+        with self._reading():
+            return [json.loads(line) for f in sorted((self.path / "new_days").glob("*.jsonl"), key=lambda f: int(f.stem))
+                    for line in f.read_text().splitlines()]
 
     def nothing_found(self) -> list[dict]:
         with self._reading():

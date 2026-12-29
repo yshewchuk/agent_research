@@ -52,7 +52,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import yaml
 
-from . import __version__, intraday, measure, runtimes, stock_groups
+from . import __version__, intraday, looked, measure, runtimes, stock_groups
 from .cache import Cache
 from .config import ConfigError, Instance
 from .curated import schema_for
@@ -613,6 +613,7 @@ class SubmittedRunner:
         # the runner returns only once the child has locked itself down and begun the code;
         # if the sandbox did not start it raises RunnerError, and nothing is noted
         self._ctx.code_ran = True
+        looked.add(self._ctx.cache, result.looked)
         return result
 
     def stock_group(self, *args):
@@ -724,16 +725,20 @@ class RunContext:
     def closed(self) -> bool:
         return bool(self.record.get("assignment_closed"))
 
-    def signal_data(self, card: dict, data: JobData | None = None) -> JobData:
-        """Recompute the stock series frozen on a trial or card at this history's own cap. Nothing else on a
-        card changes the data: if something ever does, it must be in the names of tools/kept_values.py too."""
+    def signal_data(self, card: dict, data: JobData | None = None, fresh: bool = False) -> JobData:
+        """The data with the stock series frozen on a trial or card, at this history's own cap: worked out again, or as
+        kept from exactly the same table, days and code unless `fresh`. Nothing else on a card changes the data:
+        if something ever does, it must be in the names of tools/kept_values.py too."""
         data = self.data if data is None else data
         definitions = card.get("stock_groups")
         if not definitions:
             return data
+        from .tools.kept_values import KeptGroups          # here: the tools import this module
+
         index = self.record["measured_with"]["store_index_sha256"]
         return stock_groups.with_groups(data, definitions, open_storage(self.inst), index, self.runner,
-                                        self.run_id, self.settings["lookahead_bands"])[0]
+                                        self.run_id, self.settings["lookahead_bands"],
+                                        None if fresh else KeptGroups(self, data.market().keys))[0]
 
     def unseen_data(self) -> JobData:
         """For the engine, never for a tool's reply: the store's tables through `unseen_through`,
