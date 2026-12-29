@@ -20,7 +20,7 @@ from ..similar import HOLDING_OVERLAP, _groups, _replay, held, replay
 from .listing import _line, ranking
 from .model import RETURN as RETURNS
 from .model import family
-from .strategy_evidence import (Strategy, add_paper, add_test, as_one, development_side, final_test, new_days_are_safe,
+from .strategy_evidence import (RISK_APART, Strategy, add_paper, add_test, as_one, development_side, final_test, new_days_are_safe,
                                 passed_development, read)
 from .strategy_model import PARTS, RANGE, Expected, Settings, expected, together
 
@@ -277,15 +277,20 @@ def _head(r: Listing) -> Iterator[str]:
                "strategies that share a signal counted as one.")
     yield ""
     yield ("Each figure is a yearly return beyond the comparison of the job, after costs, in percentage points. The range says where the "
-           "true one lies 9 times in 10, if the settings are right.")
+           "true one lies 9 times in 10, if the settings are right. The parts on the line below a figure add up to it:")
     s = r.settings
-    yield (f"A year on development counts {s.development_year:g} of an unseen one. \"Picked\" is taken off because the best of many tries "
-           "looks good by luck. \"Its signals\" is the start they give it before its own years count.")
+    yield (f"  development   its result there; a year of it counts {s.development_year:g} of an unseen one")
+    yield "  picked        taken off, because the best of many tries looks good by luck"
+    yield "  its signals   the start they give it before its own years count"
+    yield "  final test, paper   what came later, once it may be read"
+    if any(claim in RISK_APART for claim in r.jobs):
+        yield (f"For return and lower risk the figure holds what the strategy's swings are worth: smaller ones than the mix's are worth "
+               f"some return, larger ones cost some. Return counts {s.return_weight:g} times as much as risk.")
     yield ""
 
 
 def _why(s: Strategy, e: Expected) -> str:
-    names = {"development": "development", "picked": "picked", "support": "its signals", "test": "the final test", "paper": "paper"}
+    names = {"development": "development", "picked": "picked", "support": "its signals", "test": "final test", "paper": "paper"}
     shown = [f"{names[p]} {_points(e.parts[p])}" for p in PARTS if p not in ("test", "paper") or e.parts[p]]
     return "From " + ", ".join(shown) + "."
 
@@ -315,7 +320,7 @@ def _strategy(place: int, row: Row, settings: Settings) -> Iterator[str]:
     day = "not known" if s.day is None else f"{s.day:.1%}"
     fall = "not known" if s.fall is None else f"{-s.fall:.1%}"
     trades = "how much it trades is not known" if s.orders is None or s.turnover is None else (
-        f"{s.orders:.0f} orders a year, which trade {s.turnover:.1f} times the account")
+        f"{s.orders:.0f} orders a year, {s.turnover:.1f} times the account traded")
     yield f"         Worst fall {fall}, worst day {day}; {trades}."
     yield f"         What would change it most: {_change(s, settings)}."
     if s.copies:
@@ -346,7 +351,7 @@ def report(r: Listing) -> Iterator[str]:
         yield f"{r.others} more {'has' if r.others == 1 else 'have'} not passed the checks on development data, and {'is' if r.others == 1 else 'are'} not listed."
     closed = sum(m.test == "not opened" for rows in r.jobs.values() for row in rows for m in [row.strategy, *row.strategy.copies])
     if closed:
-        yield f"The final tests of {closed} of these are not opened. Nothing of those years was read."
+        yield f"The final tests of {closed} of the listed strategies are not opened. Nothing of those years was read."
     if not r.new_days:
         yield ("The signals' new days (research signals new-days) are left out: without a holdout_last_day in config/evaluation.yaml that "
                "lies before them, they may fall inside a final test still to come.")

@@ -122,14 +122,14 @@ def test_a_final_test_counts_only_once_its_release_is_recorded(world):
     for sid in (one, two):
         world.ledger.write_evaluation(evaluation(world.ledger.read_strategy(sid), sealed=SEALED))
     assert text(world, cards_only=True) == before
-    assert "The final tests of 2 of these are not opened. Nothing of those years was read." in before
+    assert "The final tests of 2 of the listed strategies are not opened. Nothing of those years was read." in before
     release(world, one)
     after = text(world, cards_only=True)
     assert after != before and after.index("str-0001") < after.index("str-0002")
     first, second = after.split("   1.  ")[1].split("   2.  ")
-    assert "the final test +" in first and "final test 2.0 years" in first and "Worst fall -77.0%" in first
-    assert "the final test" not in second.split("Share")[0] and "final test not opened" in second
-    assert "The final tests of 1 of these are not opened." in after
+    assert ", final test +" in first and "final test 2.0 years" in first and "Worst fall -77.0%" in first
+    assert ", final test +" not in second and "final test not opened" in second
+    assert "The final tests of 1 of the listed strategies are not opened." in after
 
 
 def test_no_field_of_an_unopened_test_is_even_touched(world, monkeypatch):
@@ -234,7 +234,7 @@ def test_the_average_of_the_settings_counts_and_not_the_best(world):
     assert out.index("| alone") < out.index("| spike")
     assert "Development: +1.0 a year as the average of 4 settings, +4.0 as submitted, +1.0 at twice the costs" in out
     assert "Development: +4.0 a year; only one setting is on record, not known at twice the costs" in out
-    assert "40 orders a year, which trade 5.0 times the account" in out
+    assert "40 orders a year, 5.0 times the account traded" in out
 
 
 def test_strong_signals_raise_the_start_and_near_copies_among_them_count_once(world):

@@ -1,7 +1,7 @@
 """Where the defaults of `research strategies rank` come from, and whether its order beats two simple ones.
 
     uv run python -m tests.study_rank_strategies defaults [--records N] [--seed S]
-    uv run python -m tests.study_rank_strategies bench OUT [--markets N] [--seed S]
+    uv run python -m tests.study_rank_strategies bench OUT [--markets N] [--sessions N] [--seed S]
 
 `defaults` makes records of strategies whose truth is known and tries each setting on them. The records differ in how
 many signals are real, how strong they are and how much is left of an effect after development, and no setting is fitted to
@@ -12,10 +12,26 @@ from __future__ import annotations
 
 import argparse
 import itertools
+import json
+import shutil
+import time
+from concurrent.futures import ProcessPoolExecutor
+from pathlib import Path
 
 import numpy as np
 
+from engine.agents.developer_market import (DEV_BARS, FINDER_BARS, HOLDOUT_BARS, MAX_ORDERS_PER_WEEK, STARTING_CASH, market_plan)
+from engine.gates import FALLING, LOWER_RISK, NOT_RELEASED, RETURN, STEADY
+from engine.gates.claims import compare
+from engine.gates.jobs import Judge
+from engine.gates.outlook import development_edge, evidence, holdout_bar
+from engine.ledger import Ledger
+from engine.measure import measure_signal
+from engine.outcomes import OutcomeSpec, baseline_values, outcome_values
 from engine.ranking.strategy_model import RANGE, Settings, lucky_best
+from engine.sim.accounting import RuleBreach, simulate
+from engine.sim.stats import stats
+from tests.study_developer_bench import _BandSource, _eval_source_unseen, _norm_dev, _SmoothRiskSource, build_env
 
 BEST = np.vectorize(lucky_best)
 # share of signals that are real, the yearly t of a real one, what is left of it after development
@@ -108,15 +124,128 @@ def defaults(count: int, seed: int) -> None:
             line(f"{w[0]:.0%} {w[1]} {w[2]:.0%}", base, some)
 
 
+# ---------- a small finished benchmark ----------
+
+def _card(number: int, spec, env, run: str) -> dict:
+    """A signal's card with the two results a ranking reads, measured as the engine measures them."""
+    outcome = OutcomeSpec(spec.kind, spec.symbol, spec.horizon)
+    dev = env.dev_inputs.market
+    x, y, base = env.sig_arrays[f"sig-{number:04d}"][:DEV_BARS], outcome_values(dev, outcome), baseline_values(dev, outcome)
+
+    def measured(days):
+        return measure_signal(x[days], y[days], base[days], dev.labels()[days], False, spec.horizon)
+
+    last = FINDER_BARS - spec.horizon - 1                        # an outcome of the finder's days ends inside them
+    return {"title": f"signal {number}", "store": "disguised", "seen_through": FINDER_BARS, "run": run,
+            "outcome": {"kind": spec.kind, "symbol": spec.symbol, "horizon": spec.horizon},
+            "measurements": measured(slice(0, last)), "unseen": {"last_day": DEV_BARS, "measurements": measured(slice(FINDER_BARS, DEV_BARS))}}
+
+
+def _backtest(env, make, claim: str, shows: bool = False) -> dict | None:
+    """What a developer's backtest keeps of one version: its figures and, if asked, what the evidence check would say."""
+    judge = Judge(claim, env.settings, env.benchmark_fund, STARTING_CASH)
+    try:
+        run = simulate(env.dev_inputs, make(), starting_cash=STARTING_CASH, max_orders_per_week=MAX_ORDERS_PER_WEEK)
+        dev = development_edge(run, env.dev_inputs, starting_cash=STARTING_CASH, settings=env.settings)
+        figures = judge.figures(compare(run, dev.mix, dev.block, env.settings), run, dev.mix, env.dev_inputs, dev.block)
+        d, share = figures["difference"], None
+        t = {RETURN: d["edge_t"], LOWER_RISK: d["downside_t"], FALLING: figures["declines"]["beyond_mix_t"],
+             STEADY: min(figures["steady"]["over_mix_t"], figures["steady"]["over_plain_t"])}[claim]
+        if shows and claim == RETURN:
+            share = evidence(dev.edge, run, HOLDOUT_BARS, 0, env.settings, quick_search=True)["edge_shows"]["share"]
+        elif shows:
+            share = judge.evidence(judge.measure(run, dev.mix, env.dev_inputs, dev.block), HOLDOUT_BARS, holdout_bar(0, env.settings)[0])["share"]
+    except (RuleBreach, TypeError, ValueError):
+        return None
+    return None if t is None else {"t": t, "development": {"bars": DEV_BARS, "full_period": stats(run), "outlook": {
+        "figures": figures, "evidence": {"share": share}}}}
+
+
+def _developer(env, rng) -> dict | None:
+    """One session: versions of a strategy with settings drawn at random, the one with the best t handed in for its job."""
+    returns = [k for k, v in env.signal_map.items() if v.kind == "forward_return"]
+    swings = [k for k, v in env.signal_map.items() if v.kind != "forward_return"]
+    claim = str(rng.choice([RETURN, LOWER_RISK, STEADY, FALLING], p=[0.45, 0.25, 0.2, 0.1]))
+    used = swings[:1] if claim == LOWER_RISK else [str(k) for k in rng.permutation(returns)[:rng.integers(1, len(returns) + 1)]]
+    z = sum(np.copysign(1.0, env.signal_map[k].early_corr) * _norm_dev(env.sig_arrays[k]) for k in used)
+
+    def maker(p):
+        if claim == LOWER_RISK:
+            return lambda: _SmoothRiskSource(z, env.target, 1.0, base=p[1], scale=p[0], band=0.18)
+        return lambda: _BandSource(z, env.target, 1.0, enter=p[0], exit_=-p[0], weight=p[1])
+
+    best, tries = None, int(rng.integers(2, 9))
+    for _ in range(tries):
+        p = (rng.uniform(0.3, 0.7), rng.uniform(0.5, 0.75)) if claim == LOWER_RISK else (rng.uniform(0.05, 0.8), rng.uniform(0.5, 0.95))
+        found = _backtest(env, maker(p), claim)
+        if found is not None and found["t"] > 1 and (best is None or found["t"] > best["t"]):
+            best = {**found, "p": p}
+    if best is None:
+        return None
+    best.update(_backtest(env, maker(best["p"]), claim, shows=True))
+    best["development"]["nearby_parameters"] = [
+        {"parameter": "ab"[k], "value": q[k], "stats": near["development"]["full_period"]}
+        for k in (0, 1) for f in (0.8, 0.9, 1.1, 1.2) if (q := tuple(v * (f if i == k else 1) for i, v in enumerate(best["p"])))[1] <= 0.95
+        and (near := _backtest(env, maker(q), claim)) is not None]
+    later = _eval_source_unseen(env, maker(best["p"]), claim, run_gates=True)
+    return {"claim": claim, "signals": sorted(used), "development": best["development"], "tries": tries, "later": later}
+
+
+def _market(job: tuple[Path, str, str, int, int]) -> str:
+    out, name, situation, seed, sessions = job
+    trial = out / "trials" / "made-up" / name
+    if (trial / "rows.json").is_file():
+        return name
+    shutil.rmtree(trial, ignore_errors=True)
+    env, rows = build_env(seed, situation), []
+    for i in range(1, sessions + 1):
+        run, found = f"run-{name}-{i}", _developer(env, np.random.default_rng([seed, i, len(situation)]))
+        folder = trial / "runs" / f"{i:02d}" / "ledger-copy"
+        folder.mkdir(parents=True)
+        ledger = Ledger(folder)
+        for number, spec in enumerate(env.signal_map.values(), 1):
+            ledger.write_signal(_card(number, spec, env, f"finder-{number}"), f"def signal(data): return {number}")
+        rows.append({"label": f"{i:02d}", "run": run, "instance": "-", "scored": True, "action": "submitted" if found else "declined", "strategies": []})
+        if found:
+            sid = ledger.write_strategy({
+                "status": "submitted", "title": f"{found['claim']} on {', '.join(found['signals'])}", "claim": found["claim"], "store": "disguised",
+                "seen_through": DEV_BARS, "signals": found["signals"], "params": {}, "run": run, "checksum": f"{seed:032d}{i:032d}",
+                "development": json.loads(json.dumps(found["development"], default=float)),
+                "trials": {"run": {"trials": found["tries"]}, "signals": {k: {"trials": 5} for k in found["signals"]}}}, "PARAMS = {}")[0]["strategy_id"]
+            rows[-1]["strategies"].append({"strategy_id": sid, "claim": found["claim"], "gates_verdict": found["later"]["gates_verdict"],
+                                           "gates_passed": found["later"]["gates_verdict"] == NOT_RELEASED, "unseen_measure": float(found["later"]["measure"])})
+        shutil.rmtree(folder / ".git")
+    (trial / "rows.json").write_text(json.dumps({"situation": situation, "runs": rows}))
+    return name
+
+
+def bench(out: Path, markets: int, sessions: int, seed: int, workers: int) -> None:
+    """Takes up where an earlier call for the same folder stopped."""
+    plan, clock = market_plan(seed, markets), time.monotonic()
+    with ProcessPoolExecutor(max_workers=workers) as pool:
+        for i, name in enumerate(pool.map(_market, [(out, name, sit, key, sessions) for name, sit, key in plan]), 1):
+            print(f"{name}: {i} of {len(plan)} markets, {time.monotonic() - clock:.0f} s", flush=True)
+    cells = {name: json.loads((out / "trials" / "made-up" / name / "rows.json").read_text()) for name, _, _ in plan}
+    (out / "scorecard.json").write_text(json.dumps({"bench": {"suite": "developer", "reserved": False, "finished": "made up"}, "cells": {"made-up": cells}}))
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="part", required=True)
     d = sub.add_parser("defaults")
     d.add_argument("--records", type=int, default=60, help="for each kind of world")
     d.add_argument("--seed", type=int, default=0)
+    b = sub.add_parser("bench")
+    b.add_argument("out", type=Path)
+    b.add_argument("--markets", type=int, default=2, help="for each of the five situations")
+    b.add_argument("--sessions", type=int, default=2, help="for each market")
+    b.add_argument("--seed", type=int, default=0)
+    b.add_argument("--workers", type=int, default=2)
     args = p.parse_args()
     if args.part == "defaults":
         defaults(args.records, args.seed)
+    else:
+        bench(args.out, args.markets, args.sessions, args.seed, args.workers)
 
 
 if __name__ == "__main__":
