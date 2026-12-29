@@ -40,7 +40,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from .model import HELD_UP, LUCKY_SPREAD, Pair, family
+from .model import HELD_UP, LUCKY_SPREAD, Pair, family, held_out
 
 # what the finder's own days say, each in t's. Where a signal lacks one, its finder's t stands in
 PIECES: dict[str, Callable[[Pair], float | None]] = {"finder_t": lambda p: p.finder_t, "shuffle": lambda p: p.shuffle}
@@ -148,7 +148,7 @@ class _Kind:
         self.later = np.array([p.later_t is not None and p.later_years > 0 for p in pairs])
         self.years = np.array([p.later_years if there else 0.0 for p, there in zip(pairs, self.later)])
         self.sum = np.array([p.later_t * math.sqrt(p.later_years) if there else 0.0 for p, there in zip(pairs, self.later)])
-        self.session = np.array([p.session for p in pairs], dtype=object)
+        self.sessions = [p.sessions for p in pairs]
         self.shape = len(searched_year), len(caution)
         years, caution = (v.ravel() for v in np.meshgrid(searched_year, caution, indexing="ij"))
         # rows: what each coefficient (the weights, then `picked`) is multiplied by in the upper half of the formula
@@ -177,7 +177,8 @@ class _Kind:
 
 
 class Forecast:
-    """The formula with its settings weighed by a store's pairs. Any whole session can be left out of the weighing."""
+    """The formula with its settings weighed by a store's pairs. Any whole sessions can be left out of the weighing, and
+    with them every pair whose averages hold a result of theirs."""
 
     def __init__(self, pairs: Sequence[Pair], settings: Settings = Settings()):
         self.pairs, self.settings = list(pairs), settings
@@ -210,21 +211,21 @@ class Forecast:
         self._known: dict = {}
         self._others: dict = {}           # what the other kinds say of each searched year and caution of a kind
 
-    def _solved(self, kind: str, without: str | None = None, own: int | None = None) -> tuple:
+    def _solved(self, kind: str, without: frozenset[str] = frozenset(), own: int | None = None) -> tuple:
         """(how well each searched year and level explains the pairs of a kind, and the kind's own solution)."""
         fit = self._fits[kind]
-        out = fit.session == without if without is not None else np.zeros(len(fit.session), dtype=bool)
+        out = held_out(fit.sessions, without)
         if own is not None:
             out[self._place[kind].index(own)] = False
-        key = kind, without if out.any() or own is not None else None, own
+        key = kind, without if out.any() or own is not None else frozenset(), own
         if key not in self._known:
             solved = fit.solved(out)
             self._known[key] = _log_sum(solved[0][:, None, :] + self._belief[kind], 2), solved
         return self._known[key]
 
-    def _weights(self, kind: str, without: str | None = None, own: int | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    def _weights(self, kind: str, without: frozenset[str] = frozenset(), own: int | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """(how much each searched year x caution counts for this kind, its coefficients, their covariance). without: fitted
-        without this session, but for pair `own`."""
+        without these sessions, but for pair `own`."""
         fits, found, spread = self._solved(kind, without, own)[1]
         if (kind, without) not in self._others:
             others = self._shared + sum((self._solved(k, without)[0] for k in self.kinds if k != kind), np.zeros_like(self._shared))
@@ -240,12 +241,12 @@ class Forecast:
         yield from ((self._caution[k], by[k].sum(0)) for k in self.kinds)
 
     def strength(self, i: int, left_out: bool = False, later: bool = True) -> Strength:
-        """What is expected of pair `i`. left_out: with the settings found without its whole session. later False: from
+        """What is expected of pair `i`. left_out: with the settings found without its whole sessions. later False: from
         the finder's side alone."""
         pair = self.pairs[i]
         fit, at = self._fits[pair.kind], self._place[pair.kind].index(i)
         later = later and bool(fit.later[at])
-        weights, found, spread = self._weights(pair.kind, pair.session if left_out else None, i if left_out and later else None)
+        weights, found, spread = self._weights(pair.kind, pair.sessions if left_out else frozenset(), i if left_out and later else None)
         weights, above, below = weights.ravel(), fit.above[:, at], fit.below[:, at] + later * fit.years[at]
         middle = ((above * found).sum(1) + later * fit.sum[at]) / below
         unsure = fit.noise[at] / below + np.einsum("gi,gij,gj->g", above, spread, above) / below ** 2
