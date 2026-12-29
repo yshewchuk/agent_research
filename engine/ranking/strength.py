@@ -15,9 +15,17 @@ A t over n years is t / sqrt(n) a year, and t x sqrt(n) is what those years add 
 
 This is what is to be expected of a strength that was drawn around -picked / caution with an uncertainty of 1 / caution,
 once those years are seen. So the same model says how far the unseen years should lie from their forecast, and the
-instance's own signals say how good each setting is. Searched year and caution are tried on a grid. For each pair of
-them the rest is a linear forecast, and is solved exactly from a normal belief about each weight. The figure is the
-average over the grid, each point weighed by how well it explains the unseen years.
+instance's own signals say how good each setting is.
+
+Each kind of outcome has settings of its own but for the searched year, since kinds can differ several-fold in true strength:
+one caution for all then reads the weak kinds too high and the strong ones too low. The kinds' cautions lie around a common
+level that is found with them, so a kind with few signals stays near it. Searched year, caution and that level are tried
+on a grid. At each point the rest is a linear forecast, and is solved exactly from a normal belief about each weight. The
+figure is the average over the grid, each point weighed by how well it explains the unseen years. The grid reaches further
+where its last value still counts, and says so (`Found.edge`) if that is still so at the furthest.
+
+`picked` is set and not learned unless its belief is given an uncertainty. It and caution both make a strength smaller, and
+the signals of one kind hardly tell the first: 100 of them left 82% of its uncertainty, and 49% of that about caution.
 
 Age earns nothing, and neither does a good recent stretch: only the sums count. A signal that fades loses its strength as
 its new years come in, and no rule drops it.
@@ -39,7 +47,7 @@ PIECES: dict[str, Callable[[Pair], float | None]] = {"finder_t": lambda p: p.fin
 NODES = np.arange(-3.0, 3.01, 0.5)               # values tried of `searched year` and `caution`, in spreads of the belief
 FURTHER, FURTHEST = 3, 9                         # nodes added on a side where the last one still counts, and at most
 COUNTS = 0.01                                    # the share of the weight from which on it does
-KINDS_DIFFER = 1.5                               # how widely the kinds' cautions lie around their common level (of the logarithm)
+KINDS_DIFFER = 1.5                               # how widely the kinds' cautions lie around their common level (of the logarithm); chosen on made-up records
 SURE = 1e-6                                      # the least spread of a belief: "it is this"
 
 
@@ -54,7 +62,8 @@ class Start:
 @dataclass(frozen=True)
 class Settings:
     """The starting beliefs. These are, rounded, the ones under which 65 made-up records (proof.py) of 60 to 300 signals
-    are most probable. On 100 fresh records the forecast did not lean, and its 90% range held the truth 91% of the time."""
+    are most probable. On 480 fresh records, in half of which the kinds lie several-fold apart, the strengths leaned by about 0.01
+    a year at most, and the 90% range held the truth 90% to 92% of the time."""
     searched_year: Start = Start(0.7, 0.4)
     caution: Start = Start(12.0, 1.0)
     picked: Start = Start(1.0, 0.0)

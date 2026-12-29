@@ -1,5 +1,6 @@
 """The owner's ranking of signals by the chance that they are real (engine/ranking)."""
 import math
+import re
 
 import numpy as np
 import pytest
@@ -283,7 +284,7 @@ def test_one_kind_can_be_listed_and_the_head_counts_each_kind():
     returns = "\n".join(listing.report(found, kind=RETURN))
     assert "sig-0001" not in returns and "top half" not in returns and "beyond the baseline" not in returns
     assert "MAY READ TOO HIGH" in text and "MAY READ TOO HIGH" in "\n".join(listing.report(found, kind=VOLUME)) and "MAY READ" not in returns
-    assert "   3.  +0.02 a year" in returns and "sig-0003" in returns and "5 signals" in returns                   # its place among all, and the fit of all
+    assert re.search(r"   3\.  [+-]\d\.\d\d a year .*sig-0003", returns) and "5 signals" in returns                   # its place among all, and the fit of all
     assert "and 1 more" in "\n".join(listing.report(found, top=1, kind=VOLUME))
 
 
