@@ -5,11 +5,15 @@ divided by its standard error, and on the shuffle of the finder's years where th
 Dividing by the standard error weighs a result by the data behind it. All three read the same thing (`_statistic`):
 
     returns, groups        what decides the card's confirmation (engine/confirmation.py)
-    volatility, volume     what is left beyond the baseline. The plain correlation, which confirms such a card, is
-                           mostly that things go on as they were: a copy of the baseline has a very high one
+    volatility, volume     what is left beyond the baseline. The plain correlation is mostly that things go on as they
+                           were: a copy of the baseline has a very high one
 
-A card of the second sort without that figure is never read by its plain one. It is worked out from the stored code
-on the card's own days (`development_values`), or the signal is set apart (`not_beyond`).
+A card of the second sort is read from the judgment in force (`judgment`: rule 3 of engine/heldback.py, at registration or
+at the latest re-check): the finder's result beyond today's baseline, and on the unseen years what is left with the whole
+recent past taken out. A card without one is read by its measurements beyond the baseline, on both sides. That is a kinder
+figure (`kinder`): a signal that only restates the past can still add a little to it. A card without even that is never
+read by its plain correlation. The figure is worked out from the stored code on the card's own days (`development_values`),
+or the signal is set apart (`not_beyond`).
 
 Two signals are near-copies when their results share most of their luck. A result is a sum, over the days, of the
 signal's place times the outcome's place, so two results move together by about
@@ -31,7 +35,7 @@ import numpy as np
 
 from .. import groups
 from ..config import Instance
-from ..confirmation import claim_of, judged_by
+from ..confirmation import claim_of, judged_beyond, judged_by
 from ..ledger import Ledger, LedgerError
 from ..measure import measure_signal, partial_spearman, rank
 from ..outcomes import GroupSpec, baseline_values, group_of, outcome_values, stored_outcome
@@ -119,6 +123,26 @@ def _statistic(card: Mapping, measured) -> tuple:
     return measured.get(name), measured.get(f"{name}_range_90")
 
 
+def judgment(card: Mapping) -> Mapping | None:
+    """For volatility and volume: what the card's status in force rests on (rule 3), or None where there is no such
+    judgment or it is unavailable."""
+    block = judged_by(card) if beyond_baseline(card) and judged_beyond(card) else None
+    return block if block and _number(block.get("finder_result")) and _t(block.get("result_less_lean"), block.get("range_90")) is not None else None
+
+
+def kinder(card: Mapping) -> bool:
+    """Whether a signal of volatility or volume is read by the figure that may be too high, for want of a judgment."""
+    return beyond_baseline(card) and judgment(card) is None
+
+
+def _finders(card: Mapping) -> tuple:
+    """(the finder's result, a 90% range that gives its error). A judgment holds the result without a range, so the
+    error is that of the card's own measurement."""
+    result, span = _statistic(card, card.get("measurements"))
+    block = judgment(card)
+    return (block["finder_result"] if block else result), span
+
+
 def _years(measured: Mapping) -> float:
     return (measured.get("usable_sessions") or measured.get("usable_bars") or 0) / YEAR
 
@@ -133,30 +157,33 @@ def _unseen(card: Mapping) -> Mapping | None:
 def not_beyond(card: Mapping) -> bool:
     """Whether a card of volatility or volume lacks its result beyond the baseline, on either stretch it was
     measured on."""
-    stretches = [m for m in (card.get("measurements"), _unseen(card)) if m is not None]
-    return beyond_baseline(card) and any(_t(*_statistic(card, m)) is None for m in stretches)
+    if not beyond_baseline(card):
+        return False
+    later = _unseen(card) if judgment(card) is None else None
+    return _t(*_finders(card)) is None or later is not None and _t(*_statistic(card, later)) is None
 
 
 def results(card: Mapping) -> tuple[Result, Result | None] | None:
     """(the finder's result, the unseen one or None), or None for a card whose own result has no range."""
-    own = card.get("measurements")
-    finder = _t(*_statistic(card, own))
+    finder = _t(*_finders(card))
     if not finder:
         return None
     measured, after = _unseen(card), None
     if measured is not None:
-        judged = None if beyond_baseline(card) else judged_by(card)
+        judged = judgment(card) if beyond_baseline(card) else judged_by(card)
         t = _t(judged.get("result_less_lean"), judged.get("range_90")) if judged is not None else _t(*_statistic(card, measured))
         if t is not None and _years(measured) > 0:
             after = Result(math.copysign(1.0, finder) * t, _years(measured))
-    return Result(abs(finder), _years(own)), after
+    return Result(abs(finder), _years(card["measurements"])), after
 
 
 def new_results(rows: Sequence[Mapping]) -> dict[str, Result]:
     """What `new-days` has kept for each signal, from the last time it was run: each run measures all days from the
-    signal's start on, so the earlier ones are in it. A row with too few days for a range says nothing yet."""
+    signal's start on, so the earlier ones are in it. A row without a range, or of a signal that could not be measured,
+    says nothing, and takes away what an earlier run said: that may rest on days which do not count any more."""
     out = {}
     for row in rows:
+        out.pop(row["signal_id"], None)
         t, years = _t(row.get("average_day"), row.get("range_90")), row.get("days", 0) / YEAR
         if t is not None and years > 0:
             out[row["signal_id"]] = Result(t, years)
@@ -174,13 +201,13 @@ def running_total(*parts: Result | None) -> Result | None:
 
 def claimed(card: Mapping) -> bool:
     """Whether the card says which way its signal goes, beyond the baseline for volatility and volume."""
-    return _number(_statistic(card, card.get("measurements"))[0]) is not None
+    return _number(_finders(card)[0]) is not None
 
 
 def direction(card: Mapping) -> float:
     """1 where higher values are claimed to come before higher outcomes, else -1: beyond the baseline for volatility
     and volume."""
-    return math.copysign(1.0, _statistic(card, card.get("measurements"))[0])
+    return math.copysign(1.0, _finders(card)[0])
 
 
 # ---------- the signals' values ----------
@@ -195,8 +222,8 @@ def _last_day(card: Mapping):
 
 
 def same_data(ledger: Ledger, cards: Sequence[dict]) -> tuple[list[tuple[dict, list[dict]]], dict[str, str]]:
-    """The cards in groups whose runs had the same funds and series, each with one such run's record; and the cards
-    whose run has no record."""
+    """The cards in groups whose runs had the same funds, series and look-ahead bands (the days on which a stock group's
+    series is cut), each with one such run's record; and the cards whose run has no record."""
     found, missing, records = {}, {}, {}
     for card in cards:
         run = card.get("run")
@@ -210,7 +237,8 @@ def same_data(ledger: Ledger, cards: Sequence[dict]) -> tuple[list[tuple[dict, l
             missing[card["signal_id"]] = "the record of the run that registered it is missing"
             continue
         offered = tuple(e["name"] for e in (record.get("series") or {}).get("offered") or [])
-        key = tuple(record.get("tickers") or ()), offered, record["store"]
+        bands = ((record.get("measured_with") or {}).get("settings") or {}).get("lookahead_bands")
+        key = tuple(record.get("tickers") or ()), offered, record["store"], bands
         found.setdefault(key, (record, []))[1].append(card)
     return list(found.values()), missing
 
@@ -335,11 +363,13 @@ def _places(rows: list[tuple[list, np.ndarray]]) -> np.ndarray:
 def _together(places: np.ndarray) -> np.ndarray:
     """The correlation of each two rows over the days both have; 0 with too few of them."""
     have = np.isfinite(places).astype(float)
-    z = np.where(have > 0, places, 0.0)
-    squares = (z * z) @ have.T
+    z, days = np.where(have > 0, places, 0.0), have @ have.T
+    sums = z @ have.T                                      # of the first row, over the days it shares with the second
     with np.errstate(invalid="ignore", divide="ignore"):
-        r = (z @ z.T) / np.sqrt(squares * squares.T)
-    return np.where((have @ have.T >= LEAST_DAYS) & np.isfinite(r), r, 0.0)
+        squares = (z * z) @ have.T - sums ** 2 / days
+        squares = np.where(squares > 1e-9 * days, squares, np.nan)           # a row that stands still on those days
+        r = (z @ z.T - sums * sums.T / days) / np.sqrt(squares * squares.T)
+    return np.where((days >= LEAST_DAYS) & np.isfinite(r), r, 0.0)
 
 
 def _beyond(v: Values) -> tuple[np.ndarray, np.ndarray]:
@@ -416,8 +446,9 @@ def entry(cards: list[dict], values: Mapping[str, Values] | None = None, new: Ma
     after = [total for _, held, since in known if (total := running_total(held, since)) is not None]
     unseen = Result(*(float(np.mean(v)) for v in zip(*((r.t, r.years) for r in after)))) if after else None
     moved = [v.shuffle for c in cards if (v := (values or {}).get(c["signal_id"])) is not None and v.shuffle is not None]
-    pair = Pair(cards[0]["outcome"]["kind"], str(cards[0].get("run")), finder.t, unseen and unseen.t,
-                unseen.years if unseen else 0.0, float(np.mean(moved)) if moved else None, finder.years)
+    session, *others = dict.fromkeys(str(c.get("run")) for c in cards)
+    pair = Pair(cards[0]["outcome"]["kind"], session, finder.t, unseen and unseen.t,
+                unseen.years if unseen else 0.0, float(np.mean(moved)) if moved else None, finder.years, tuple(others))
     return Entry(cards, pair, finder, unseen, float(np.mean([since.years if since else 0.0 for *_, since in known])))
 
 

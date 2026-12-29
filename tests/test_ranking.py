@@ -1,5 +1,6 @@
 """The owner's ranking of signals by the chance that they are real (engine/ranking)."""
 import math
+import re
 
 import numpy as np
 import pytest
@@ -12,6 +13,7 @@ from engine.measure import measure_signal
 from engine.outcomes import OutcomeSpec, baseline_values, outcome_values
 from engine.ranking.evidence import Values, near_copies, not_beyond, results
 from engine.ranking.model import Fit, Pair
+from engine.ranking.strength import Forecast
 from engine.sandbox import lockdown
 from engine.storage import open_storage
 from tests.paperkit import FUNDS, SEEN, World
@@ -120,14 +122,83 @@ def copying():
     return market, spec, copy, more, [engine_card(1, market, copy, spec, finder, held), engine_card(2, market, more, spec, finder, held)]
 
 
-def test_a_copy_of_the_baseline_is_confirmed_and_still_ranks_below_one_that_holds_more(copying):
-    cards = copying[-1]
-    plain = [evidence._t(c["measurements"]["rank_correlation"], c["measurements"]["rank_correlation_range_90"]) for c in cards]
-    assert min(plain) > 10 and all(confirmation(c)["status"] == "confirmed" for c in cards)
-    (copy, copy_after), (more, more_after) = map(results, cards)
-    assert copy.t < 2.5 and copy_after.t < 1.6449 and more.t > 5 and more_after.t > 3
-    found = listing.ranked("noise", cards, {}, {})
-    assert [e.signal_id for e in found.entries] == ["sig-0002", "sig-0001"]
+def before_rule_3(found):
+    """The card as one from before the judgment beyond the baseline, whose plain result decides."""
+    return {**found, "unseen": {k: v for k, v in found["unseen"].items() if k != "judged"}}
+
+
+def judged_card(number, finder_t=3.0, left_t=2.0, finder_result=0.05, recheck=False, **more):
+    """A card of volume judged by rule 3: its finder's result, and what was left on the unseen years. The kinder figures
+    beside them are far higher."""
+    found = activity_card(number, finder_t, 9.0, **more)
+    left = math.copysign(0.03, left_t)
+    block = {"rule": 3, "statistic": "baseline.partial_rank_correlation", "finder_result": finder_result, "result": 0.2,
+             "lean": 0.2 - left, "result_less_lean": left, "range_90": span(left, left_t)}
+    if recheck:
+        found["rechecks"] = [{"date": "2026-01-01", "rule": 2, "judged": {"rule": 2, "result_less_lean": 0.5, "range_90": [0.4, 0.6]}},
+                             {"date": "2026-02-01", "rule": 3, "judged": block}]
+    else:
+        found["unseen"]["judged"] = block
+    return found
+
+
+def test_a_copy_of_the_baseline_ranks_below_a_signal_that_holds_more_whichever_rule_judged_it(copying):
+    for cards, status in ((copying[-1], "unconfirmed"), ([before_rule_3(c) for c in copying[-1]], "confirmed")):
+        plain = [evidence._t(c["measurements"]["rank_correlation"], c["measurements"]["rank_correlation_range_90"]) for c in cards]
+        assert min(plain) > 10 and [confirmation(c)["status"] for c in cards] == [status, "confirmed"]
+        (copy, copy_after), (more, more_after) = map(results, cards)
+        assert copy.t < 2.5 and copy_after.t < 1.6449 and more.t > 5 and more_after.t > 1.6449
+        found = listing.ranked("noise", cards, {}, {})
+        assert [e.signal_id for e in found.entries] == ["sig-0002", "sig-0001"]
+
+
+def test_the_judgment_in_force_is_read_on_both_sides():
+    for recheck in (False, True):
+        found = judged_card(1, 3.0, 1.2, recheck=recheck)
+        (finder, after), status = results(found), confirmation(found)["status"]
+        assert (finder.t, after.t, after.years) == (pytest.approx(3.0), pytest.approx(1.2), 3.0) and status == "unconfirmed"     # not the 9 beside it
+        assert not evidence.kinder(found) and not not_beyond(found)
+    # its finder's result decides the size and the side, not the older measurement, which gives the error
+    other = judged_card(1, 3.0, -2.0, finder_result=-0.025)
+    assert evidence.direction(other) == -1 and [r.t for r in results(other)] == pytest.approx([1.5, 2.0]) and confirmation(other)["status"] == "confirmed"
+    # the unseen measurement beyond the baseline is not needed then, the finder's still is
+    found["unseen"]["measurements"]["baseline"] = None
+    assert not not_beyond(found)
+    found["measurements"]["baseline"] = None
+    assert not_beyond(found)
+
+
+def test_without_a_judgment_that_can_be_read_the_measurements_are_read_as_before():
+    plain = activity_card(1, 2.4, 0.7)
+    for block in ({"rule": 2, "result_less_lean": 0.5, "range_90": [0.4, 0.6]}, {"rule": 3, "statistic": "baseline.partial_rank_correlation", "unavailable": "no"}):
+        found = {**plain, "unseen": {**plain["unseen"], "judged": block}}
+        assert evidence.kinder(found) and results(found) == results(plain) and [r.t for r in results(found)] == pytest.approx([2.4, 0.7])
+
+
+def test_only_signals_read_by_the_kinder_figure_are_marked():
+    def page(cards, new=None):
+        found = listing.ranked("curated", cards, {}, {}, new=new)
+        text = "\n".join(listing.report(found))
+        return text, {line.split("sig-")[1][:4] for line in text.splitlines() if "(may read too high)" in line}
+
+    judged, unjudged = [judged_card(1), judged_card(2, 2.5, 1.0, recheck=True)], activity_card(3, 3.0, 2.0)
+    text, marked = page([*judged, card(4)])
+    assert not marked and "TOO HIGH" not in text
+    text, marked = page([*judged, unjudged, card(4)])
+    assert marked == {"0003"} and "MAY READ TOO HIGH: 1, marked below. 1 have no judgment by the rule in force" in text
+    text, marked = page([*judged, card(4)], {"sig-0002": evidence.Result(1.0, 0.5), "sig-0004": evidence.Result(1.0, 0.5)})
+    assert marked == {"0002"} and "1 count new days, which are measured against an easier baseline" in text and "no judgment" not in text
+
+
+def test_returns_payoffs_and_groups_are_read_as_their_judgment_or_measurement_says():
+    block = {"rule": 2, "statistic": "rank_correlation", "result_less_lean": 0.03, "range_90": span(0.03, 1.1), "finder_result": 0.5}
+    order, payoff, group = card(1, 3.0, 1.1), card(2, 3.0, 1.1), card(3, 3.0, 1.1, kind="forward_group_return")
+    order["unseen"]["judged"] = payoff["unseen"]["judged"] = block
+    payoff["outcome"]["claim"], payoff["measurements"]["high_low"] = "payoff", {"mean_difference": -0.02, "mean_difference_range_90": span(-0.02, 2.2)}
+    del group["unseen"]["judged"]
+    assert [r.t for r in results(order)] == pytest.approx([3.0, 1.1]) and [r.t for r in results(payoff)] == pytest.approx([2.2, -1.1])
+    assert results(group)[1].t == pytest.approx(evidence._t(0.5, [0.4, 0.6]))
+    assert not any(map(evidence.kinder, (order, payoff, group))) and evidence.direction(payoff) == -1
 
 
 def test_a_card_without_the_figure_is_set_apart_and_never_read_by_its_plain_one():
@@ -147,7 +218,7 @@ def test_a_card_without_the_figure_is_set_apart_and_never_read_by_its_plain_one(
 def test_the_missing_figure_is_worked_out_on_the_cards_own_days(copying):
     market, spec, copy, more, cards = copying
     y, base = outcome_values(market, spec), baseline_values(market, spec)
-    for values, right in zip((copy, more), cards):
+    for values, right in zip((copy, more), map(before_rule_3, cards)):
         lacking = {**right, "measurements": {**right["measurements"], "baseline": {"rank_correlation": 0.5}},
                    "unseen": {**right["unseen"], "measurements": {**right["unseen"]["measurements"], "baseline": None}}}
         assert not_beyond(lacking)
@@ -159,6 +230,10 @@ def test_the_missing_figure_is_worked_out_on_the_cards_own_days(copying):
         # where the plain result does not come out as on the card, these are not the card's days
         lacking["unseen"]["measurements"]["rank_correlation"] += 0.05
         assert not_beyond(evidence._filled(lacking, *args))
+    # a judged card lacks only what gives the error of its finder's result
+    lacking = {**cards[1], "measurements": {**cards[1]["measurements"], "baseline": None}}
+    filled = evidence._filled(lacking, *args)
+    assert not_beyond(lacking) and [r.t for r in results(filled)] == pytest.approx([r.t for r in results(cards[1])])
 
 
 def test_nothing_about_costs_profit_or_strategies_is_read():
@@ -207,10 +282,44 @@ def test_leaving_a_session_out_is_a_fit_without_it():
     for session in ("forward_return-2", "forward_volatility-0"):
         rest = Fit([p for p in pairs if p.session != session])
         for kind in (RETURN, VOLATILITY):
-            assert np.allclose(whole.weights(kind, session), rest.weights(kind))
+            assert np.allclose(whole.weights(kind, frozenset({session})), rest.weights(kind))
         i = next(i for i, p in enumerate(pairs) if p.session == session)
         alone = Fit([p for p in pairs if p.session != session] + [pairs[i]])
         assert whole.chance(i, left_out=True) == pytest.approx(alone.chance(len(alone.pairs) - 1))
+
+
+def test_a_session_left_out_leaves_nothing_behind_in_the_averages_of_near_copies():
+    """Signals 1 and 4 are near-copies from two sessions. What signal 4 showed may not reach the judging of the others of
+    its session, nor of the pair the two make."""
+    cards = [card(n, 2.5 + n / 10, (-1) ** n * n / 5) for n in range(1, 25)]
+    copies = [dict(c, duplicate_of="sig-0001") if c["signal_id"] == "sig-0004" else c for c in cards]
+    other = [dict(c, unseen=card(4, later_t=9.0)["unseen"]) if c["signal_id"] == "sig-0004" else c for c in copies]
+    one, two = ([evidence.entry(group).pair for group in near_copies(some, {})] for some in (copies, other))
+    i, both = next(i for i, p in enumerate(one) if p.session == "run-1"), next(i for i, p in enumerate(one) if p.later_t != two[i].later_t)
+    assert len(one) == 23 and one[both].session == "run-0" and one[both].others == ("run-1",)
+    for of in (Fit(one).chance, Fit(one).held_up):
+        assert of(i, left_out=True) == pytest.approx(getattr(Fit(two), of.__name__)(i, left_out=True), rel=1e-9)
+    strengths = [Forecast(pairs).strength(n, left_out=True, later=n == i) for pairs in (one, two) for n in (i, both)]
+    assert strengths[0].expected == pytest.approx(strengths[2].expected, rel=1e-5)
+    assert strengths[1].expected == pytest.approx(strengths[3].expected, rel=1e-5)
+    rest = [p for p in one if not {"run-0", "run-1"} & {p.session, *p.others}]                # the pair of two sessions: without either
+    assert Fit(one).chance(both, left_out=True) == pytest.approx(Fit([*rest, one[both]]).chance(len(rest)))
+    assert proof.made_up(np.random.default_rng(0), one)[0][both].others == ("run-1",)
+
+
+@pytest.mark.parametrize("finder_t", [30.0, 80.0, 300.0])
+def test_a_very_strong_result_on_the_finders_years_still_has_a_chance(finder_t):
+    pairs = made(np.random.default_rng(4), RETURN, 30, 6, True) + [Pair(RETURN, "a", finder_t, -4.0, 3.0), Pair(RETURN, "a", finder_t, 4.0, 3.0)]
+    for some in (pairs, pairs[-2:-1]):
+        fit = Fit(some)
+        for i in range(max(0, len(some) - 2), len(some)):
+            assert 0 <= fit.chance(i) <= 1 and 0 <= fit.chance(i, left_out=True) <= 1
+    assert Fit(pairs).chance(30) < Fit(pairs).chance(31)
+
+
+def test_a_band_in_which_all_of_one_session_come_true_has_a_range():
+    band = proof._band(np.full(5, 0.5), np.ones(5), np.array([0, 0, 0, 0, 1]))
+    assert band.came == 1.0 and 0 < band.low < band.high == 1.0
 
 
 def test_the_forecast_of_the_unseen_result_matches_draws():
@@ -278,12 +387,12 @@ def test_one_kind_can_be_listed_and_the_head_counts_each_kind():
     found = listing.ranked("curated", cards, {}, {})
     text = "\n".join(listing.report(found))
     assert "volume: 2 signals, 2 in the top half" in text and "  return: 3 signals, 1 in the top half" in text
-    assert "means beyond the baseline" in text and "2 held up beyond the baseline (2 confirmed on their cards)" in text
+    assert "\"held up\" means beyond what" in text and "2 held up beyond the baseline (2 confirmed on their cards)" in text
     assert text.count("Its card: confirmed") == 2 and text.count("Its card: ") == 5
     returns = "\n".join(listing.report(found, kind=RETURN))
-    assert "sig-0001" not in returns and "top half" not in returns and "beyond the baseline" not in returns
+    assert "sig-0001" not in returns and "top half" not in returns and "beyond" not in returns.split("What the strengths")[0]
     assert "MAY READ TOO HIGH" in text and "MAY READ TOO HIGH" in "\n".join(listing.report(found, kind=VOLUME)) and "MAY READ" not in returns
-    assert "   3.  +0.02 a year" in returns and "sig-0003" in returns and "5 signals" in returns                   # its place among all, and the fit of all
+    assert re.search(r"   3\.  [+-]\d\.\d\d a year .*sig-0003", returns) and "5 signals" in returns                   # its place among all, and the fit of all
     assert "and 1 more" in "\n".join(listing.report(found, top=1, kind=VOLUME))
 
 
@@ -315,6 +424,29 @@ def test_near_copies_share_their_luck_and_count_once():
                                                                     ["sig-0005", "sig-0006"]]
     together = evidence.entry(found[0])
     assert together.finder.t == pytest.approx(4.0) and together.later.t == pytest.approx(1.0, abs=1e-3)
+
+
+def test_signals_are_compared_by_the_days_they_share_and_not_by_where_these_lie_in_each():
+    """Two signals of 600 days with 60 in common, on which each stands at its highest: nothing else is alike."""
+    rng, high = np.random.default_rng(3), np.arange(540.0, 600.0)
+    first, second = np.full((2, 1140), np.nan)
+    first[:600], second[540:] = np.r_[rng.permutation(540), high], np.r_[np.roll(high, 13), rng.permutation(540)]
+    days, moves = list(range(1140)), rng.normal(size=1140)
+    values = {"sig-0001": Values(days, first, moves), "sig-0002": Values(days, second, moves), "sig-0003": Values(days, -second, moves),
+              "sig-0004": Values(days, np.where(np.isfinite(second), np.nan_to_num(second, nan=0.0) // 540, np.nan), moves)}
+    apart = evidence._together(evidence._places([(days, first), (days, second)]))[0, 1]
+    assert apart == pytest.approx(np.corrcoef(high, np.roll(high, 13))[0, 1], abs=1e-6) and abs(apart) < 0.05
+    assert [[c["signal_id"] for c in group] for group in near_copies([card(1), card(2), card(3)], values)] == [["sig-0001"], ["sig-0002", "sig-0003"]]
+    assert len(near_copies([card(1), card(4)], values)) == 2                     # one that stands still on the shared days is no copy
+
+
+def test_runs_with_other_look_ahead_bands_are_recomputed_apart(world):
+    for number, bands in enumerate((4, 8, 4)):
+        world.ledger.write_run({"id": f"run-{number}", "role": "finder", "store": "curated", "store_kind": "real", "cap": SEEN.isoformat(),
+                                "status": "ended", "measured_with": {"settings": {"lookahead_bands": bands}}})
+    groups, missing = evidence.same_data(world.ledger, [card(n + 1, run=f"run-{n}") for n in range(3)])
+    assert not missing and [(r["measured_with"]["settings"]["lookahead_bands"], [c["signal_id"] for c in some]) for r, some in groups] == [
+        (4, ["sig-0001", "sig-0003"]), (8, ["sig-0002"])]
 
 
 def test_a_signal_adds_what_those_above_it_do_not_hold():

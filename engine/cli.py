@@ -867,11 +867,13 @@ def cmd_recheck_signals(args) -> int:
 
 def cmd_luck_trial(args) -> int:
     from .luck.checks import CHECKS
-    from .luck.markets import Bars
+    from .luck.markets import FINDER, Bars
     from .luck.trial import report, run, run_sets
 
     if min(args.cases, args.real, args.sets, args.processes) < 1 or args.finder_bar < 0 or args.seed < 0:
         raise ValueError("--cases, --real, --sets and --processes must be at least 1, --finder-bar and --seed at least 0")
+    if args.finder_bar >= FINDER ** 0.5:
+        raise ValueError(f"--finder-bar must be below {FINDER ** 0.5:.1f}: no signal can reach more on {FINDER} days")
     started, bars = time.monotonic(), Bars(args.finder_bar, not args.no_unseen)
 
     def done(n, of):

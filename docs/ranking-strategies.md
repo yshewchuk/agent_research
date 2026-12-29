@@ -43,7 +43,7 @@ A strategy gets nothing for being old or for a good recent stretch, and no rule 
 The price is the evaluator's own: swings at *S* of the mix's are worth a share 1 - S^(1/2) of its yearly return, so return counts twice as
 much as risk (`return_weight`). Swings come back year after year and profits much less so, so this part needs less caution
 (`risk_caution`). The other two jobs already hold their risk in what they measure. Signals about returns support the return, and
-signals about volatility or volume support the risk. The strengths of the latter [may read too high](ranking.md). They reach the risk part only,
+signals about volatility or volume support the risk. Where such a card has no judgment by today's rule, its strength [may read too high](ranking.md#what-is-read). They reach the risk part only,
 where the start is worth one year.
 
 Beside the figure stand the result at twice the costs, the worst fall, the worst day, and how much the strategy trades. These do not

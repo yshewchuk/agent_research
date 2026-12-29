@@ -123,10 +123,11 @@ def test_near_copies_give_the_average_of_their_shuffles():
 
 def test_kept_values_are_used_and_none_is_added(tmp_path, monkeypatch):
     """`known` reads what a session kept and writes nothing."""
+    from engine.tools import kept_values
     from engine.tools.kept_values import KeptValues
     kept = KeptValues.__new__(KeptValues)
-    kept._ctx, kept._folder = SimpleNamespace(runner=None), tmp_path
-    monkeypatch.setattr(KeptValues, "_unchanged", lambda self: True)
+    kept._ctx, kept._folder, kept._sandbox = SimpleNamespace(runner=None), tmp_path, []
+    monkeypatch.setattr(kept_values, "_same_sandbox", lambda ctx, sandbox: True)
     monkeypatch.setattr(KeptValues, "_work_out", lambda *a: pytest.fail("it was worked out"))
     code = "def signal(data):\n    return data.series('AAA')\n"
     assert kept.known(card(1), None, code, (3,)) is None and not list(tmp_path.iterdir())

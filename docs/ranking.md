@@ -21,22 +21,37 @@ strategy, and nothing here counts it for or against the signals in it.
 Two numbers are read from each card: the result on the finder's years and the result on the unseen years, each divided by
 its standard error (its *t*). Both measure the same thing:
 
-| Outcome | What is read on both sides |
+| Outcome | What is read |
 |---|---|
 | returns, relative returns, groups | what decides the card's confirmation: the rank correlation, or for a payoff claim the difference of the means |
-| volatility, downside volatility, volume | what is left **beyond the baseline**: `baseline.partial_rank_correlation` and its range |
+| volatility, downside volatility, volume | what is left **beyond the outcome's own recent past**, from the judgment in force ([rule 3](measurements.md#confirmation)), of the latest re-check or of registration |
 
 Calm follows calm. A signal that only repeats an outcome's recent past has a very high plain correlation with it, on the finder's
-years and on the unseen ones, and its card is confirmed. The baseline is that recent past, so what counts here is what the signal
-says beyond it. For these kinds "held up" can therefore differ from the card's `confirmed`. The card's status stands beside each signal.
+years and on the unseen ones. So what counts here is what the signal says beyond that past. From the judgment are read:
 
-**These three kinds may read too high.** The baseline is one mixture of a few averages. An average of the past over a length it does not
-hold still adds a little to it, on the finder's years and on the unseen ones alike. On made-up markets, 360 signals that only restated the past
-held up beyond the baseline 15% of the time (22% on volume), against 3% for 120 lucky ones. Among the 48 with a finder's t above 1.645 the mean
-chance was 48%, and the range of the strength lay above zero for 38%, although their true strength is zero. The head of the list says so. The honesty
-check cannot see it, because both sides share the fault. The remedy is a figure that takes averages over many lengths out of both the signal and the outcome.
+- on the unseen years `result_less_lean` and its range, which decide the status. The `result` beside it is a kinder figure and is not read;
+- on the finder's years `finder_result`, the result beyond the baseline. The judgment has no range for it, so its error is that of the card's own measurement.
 
-Some older cards lack that figure on one of the two stretches. They are never read by the plain one. The command works the figure
+**A card without such a judgment, or with an unavailable one, may read too high.** It is read by `baseline.partial_rank_correlation` on both
+sides. The baseline is one mixture of a few averages, and an average of the past over a length it does not hold still adds a little to it, on the
+finder's years and on the unseen ones alike. The list marks these signals and says how many there are. The honesty check cannot see the fault, because both
+sides share it. `research recheck-signals --record` gives such a card its judgment. On 720 made-up signals:
+
+| | Without a judgment | With it |
+|---|---|---|
+| only restate the past (360): held up on the unseen years | 15% (volume 22%) | 4% (volume 5%) |
+| lucky (120): held up | 3% | 2% |
+| restate the past, finder's t above 1.645 (48): range of the strength above zero, though the true strength is zero | 33% | 4% |
+| the same 48: mean chance | 48% | 49% |
+| know more than the past, finder's t above 1.645 (127): range above zero | 74% | 47% |
+
+The judgment mends the strengths and costs power. It does not lower the mean chance of signals picked for a high finder's t in this small set, most of which are real.
+
+Returns are read as before. In a store with several kinds their figures still move a little when others are judged, since the kinds lean on each other: beside
+90 judged volatility and volume signals the mean chance of 90 returns was 30% instead of 37%, and their mean strength 0.155 instead of 0.175 (true 0.143). On returns
+alone it was 32% and 0.152.
+
+Some older cards lack even the kinder figure on a stretch that needs it. They are never read by the plain one. The command works the figure
 out from the stored code, on the card's own days, and uses it if the plain result comes out as on the card. With `--cards-only`, or if
 that fails, the signal is listed apart as not measured beyond the baseline. A card from before the present baseline is measured
 beyond the simpler one of its time.
@@ -57,12 +72,24 @@ A t over *n* years is t / √n a year, and t × √n is what those years add up 
 | searched year | how much a year the finder searched counts beside one it never saw: at most as much |
 | picked | what is taken off because the signal was chosen out of many, for each kind of outcome |
 | unseen sum, unseen years | everything the finder never saw, each year at full weight: the years held back at registration, and the last run of `new-days`. The years kept for strategy tests are not in it |
-| caution | years without any strength that every signal starts with, so a young one counts as weak until it has shown more |
+| caution | years without any strength that every signal starts with, so a young one counts as weak until it has shown more. Each kind has its own |
 
 This is the usual forecast of a strength that is drawn at random and seen through noise, so it comes with a range. The settings start
 from beliefs in `config/data.yaml` under `ranking`, each with how unsure it is, and the instance's own unseen years move them. The head
 of the list shows where each started and where it stands. The defaults are, rounded, the beliefs under which 65 made-up records are most
-probable. One caution serves all kinds; one for each would explain those records only slightly better.
+probable (found with one caution for all kinds, and kept).
+
+**Each kind finds its own caution**, since kinds can differ several-fold in true strength. Where they do, one caution for all reads the weak kinds
+too high and the strong ones too low. The kinds lean on a common level that is found with them, so a kind with few signals stays near it. To
+start a kind elsewhere, and keep it from leaning on the others, name it under `caution_by_kind`. The weights are found for each kind as well. The searched year
+is shared.
+
+**`picked` is set and not learned.** Within one kind, picked and caution both make a strength smaller, and signals tell little about the first: after 100
+signals of a kind 82% of its starting uncertainty was left, against 49% for caution. Learning it changed the error on made-up records by 1% or less in either
+direction. An instance can still have it learned, by giving it an uncertainty above 0.
+
+Searched year and caution are tried on a grid. Where the last value tried still counts, the grid reaches further. If it still counts at the furthest value,
+the list says that the setting is not known, and prints no range.
 
 Age earns nothing, and neither does a good recent stretch: only the sums count, in whatever order the years came. No rule drops a signal.
 One that fades loses its strength as its new years come in.
@@ -122,28 +149,55 @@ funds are taken out, and for volatility and volume the baseline too. This is sho
 
 ## Are the figures honest?
 
-The command checks this each time and prints the check. In every part a signal is judged with its whole session left out.
+The command checks this each time and prints the check. In every part a signal is judged with its whole session left out,
+and near-copies from several sessions with all of these left out.
 
 **The expected strength**, in thirds from the least to the most expected:
 
 1. On the instance's own signals, the unseen yearly result is forecast from the finder's side alone and set against what came.
 2. On made-up records laid out like the instance's, the final figure is set against the true strength.
 
-If a third misses by more than chance explains, or by more than 0.1 a year on the made-up records, the head says not to read the strengths
-as sizes. On 13,800 made-up signals, in records of 60 to 300, the thirds came out like this (expected → true, in t a year):
+Both are asked of the whole store and of each kind, since one kind that reads too high and one that reads too low make a store that looks
+right. In every other made-up record the kinds lie several-fold apart, with a mean true strength of 0.1, 0.3 or 1.5 a year.
 
-| | Lowest third | Middle | Highest | Range held the truth |
-|---|---|---|---|---|
-| the shuffle says nothing beyond the finder's t | +0.04 → +0.07 | +0.18 → +0.14 | +0.54 → +0.53 | 91% |
-| it says something | +0.04 → +0.07 | +0.17 → +0.14 | +0.43 → +0.40 | 92% |
+The head says not to read the strengths as sizes, of the store or of the kind it names, where
 
-Where few signals are real and all of those weakly, the highest third is told too much: +0.22 → +0.12 in records of 60 signals, +0.15 →
-+0.09 in records of 300.
+- a third misses by more than chance explains on the instance's own signals (halves for a kind with 12 to 23, nothing below 12), or
+- a third of the made-up signals misses by more than 0.1 a year and more than 15%: of all, of this kind, or of made-up kinds about as strong as this one.
 
-**The strength does not put signals in a better order than the chance does.** Within a kind its rank correlation with the truth was 0.39,
-against 0.41 for the chance (0.017 ±0.006 lower), on those same records. On another set, where all signals had the same number of finder's
-years, the two were level (0.41 to 0.43 against 0.39 to 0.43). What it adds is a size with a range, which the chance does not give. The shuffle did help the order where it says something (0.387 against 0.352 without it), and cost next to nothing where it does
-not (0.395 against 0.397).
+**An instance's own signals say little about one kind.** Its settings were found from those same signals, so what is still wrong is what they do not
+show. On made-up records no rule told kinds that were off from kinds that were not: one that fired for 28% of the first fired for 25% of the second. Only a
+gross error shows there. The made-up kinds carry most of this check.
+
+On 31,680 fresh made-up signals whose kinds lie several-fold apart, in records of 60 to 300 (expected → true, in t a year):
+
+| Mean true strength of the kind | | Lowest third | Middle | Highest | Range held the truth |
+|---|---|---|---|---|---|
+| 0.1 a year | one caution for all | -0.02 → +0.06 | +0.19 → +0.10 | +0.39 → +0.15 | 96% |
+| | each kind its own | +0.05 → +0.06 | +0.13 → +0.10 | +0.28 → +0.14 | 94% |
+| 0.3 a year | one caution for all | +0.11 → +0.15 | +0.33 → +0.28 | +0.56 → +0.46 | 91% |
+| | each kind its own | +0.12 → +0.17 | +0.27 → +0.28 | +0.49 → +0.45 | 88% |
+| 1.5 a year | one caution for all | +0.77 → +0.85 | +1.30 → +1.50 | +1.87 → +2.06 | 84% |
+| | each kind its own | +0.74 → +0.83 | +1.36 → +1.51 | +2.03 → +2.07 | 90% |
+
+What is left of the error is mostly in small records. With 60 signals in all, a weak kind reads 0.09 a year too high on average and a strong one 0.18 too low; with
+300 it is 0.03 and 0.05. Where few signals are real and all of those weakly, the highest third is told too much: +0.20 → +0.09 with 60 signals, +0.14 →
++0.10 with 300. Where the kinds are alike, a caution for each did no harm: the squared error was 0.076 against 0.079.
+
+**Does it order the signals better than the chance does?** That depends on how far apart they lie. Rank correlation with the truth, on those records and as
+many whose kinds are alike:
+
+| | Strength | Chance | Difference |
+|---|---|---|---|
+| within a kind, records with kinds alike | 0.377 | 0.386 | -0.009 ±0.004 |
+| within a kind of 0.1 a year | 0.269 | 0.271 | -0.002 ±0.006 |
+| within a kind of 0.3 a year | 0.449 | 0.454 | -0.004 ±0.005 |
+| within a kind of 1.5 a year | 0.811 | 0.770 | +0.040 ±0.006 |
+| the whole list, kinds alike | 0.405 | 0.440 | -0.035 ±0.006 |
+| the whole list, kinds several-fold apart | 0.676 | 0.653 | +0.023 ±0.003 |
+
+So the strength orders better where strengths differ a lot, and the chance where they are all small. What the strength adds in every case is a size with a
+range. The shuffle helped its order where it says something (0.387 against 0.352 without it), and cost next to nothing where it does not (0.395 against 0.397).
 
 **The chances:**
 
@@ -200,15 +254,16 @@ it learns the weights of its averages from all earlier outcomes, those of the he
 same averages of the recent past equal weights that never change. It reads earlier prices or volumes, and no outcome of an earlier
 day. A card that does not say which way its signal goes beyond the baseline is listed as not measured.
 
-It is easier to beat than the card's. A copy of it holds up by luck only (2% to 6% of the time on made-up markets, where 5% is expected). But a
+It is easier to beat than the card's, so the ranked list marks such signals once they count new days. A copy of it holds up by luck only (2% to 6% of the time on made-up markets, where 5% is expected). But a
 signal that is only a better average of the same past still gets something. The card's own baseline, tried as if it were a signal, held
 up over a year and a half in 24% of cases for volatility and 97% for volume. So "held up" for these kinds can still mean a better average of the past.
 
 **Read the groups.** They say whether the signals ranked high did better than those ranked low, and which kinds of outcome
-held up, with near-copies counted once. Signals move together, so a group's range comes from the days and not from the number
+held up, with near-copies counted once. A signal that has no rank, for want of a range on its card, is in the groups by kind. Signals move together, so a group's range comes from the days and not from the number
 of signals: 600 signals over six weeks are still six weeks. A single signal's row is for the record. After six weeks a real
 signal on returns, of the usual strength, is on the side it claimed in about 55% of cases, a lucky one in 50%.
 
 Each time the command runs it keeps one summary row a signal in the ledger (`new_days/`), and no daily values. The ranked list counts
-the last of these rows as unseen years. The groups on this page are ranked without any new day, since a place earned on those days would say
+the last of these rows as unseen years. A signal that the last run could not measure, or not for long enough, has none: what an earlier run
+said of it does not count any more, since the start may have moved. The groups on this page are ranked without any new day, since a place earned on those days would say
 nothing about them. Five-minute signals are not measured.

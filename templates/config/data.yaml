@@ -27,8 +27,9 @@ new_days_from:
 ranking:
   # The expected strength of a signal, in t a year.
   searched_year: [0.7, 0.4]   # how much a year the finder searched counts beside an unseen one: above 0, at most 1. Unsure by a factor: 0.7 is about two
-  caution: [12, 1.0]          # years without any strength that every signal starts with. Unsure by a factor too
-  picked: [1.0, 2.0]          # taken off the sum (t x root of the years) for having been chosen out of many
+  caution: [12, 1.0]          # years without any strength that every signal starts with. Unsure by a factor too. Each kind finds its own, from here
+  caution_by_kind: {}         # where a kind has a belief of its own and is not to lean on the others, e.g. {volatility: [2, 0.7]}
+  picked: [1.0, 0]            # taken off the sum (t x root of the years) for having been chosen out of many. Unsure 0: set, not learned
   picked_by_kind: {}          # the same where a kind has its own, e.g. {volatility: [0.5, 1.0], group return: [2.0, 1.0]}
   weights:                    # of the two readings of the finder's days
     finder_t: [0.5, 0.15]

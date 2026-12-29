@@ -187,15 +187,18 @@ def share_ahead(x: Strategy) -> float:
     return float((x.t > 0).mean())
 
 
+def best_after_moves(x: Strategy) -> np.ndarray:
+    """The t of the sweep's best setting, after costs as in `profits`, for each number of days the returns are moved."""
+    held, returns = x.held[:, :-1], x.returns[1:]
+    w, cost = held - held.mean(1, keepdims=True), COST * np.abs(np.diff(held, axis=1, prepend=0))
+    mean = at_every_shift(w, returns) - cost.mean(1, keepdims=True)
+    square = at_every_shift(w ** 2, returns ** 2) - 2 * at_every_shift(w * cost, returns) + (cost ** 2).mean(1, keepdims=True)
+    return (mean / np.sqrt(np.maximum(square - mean ** 2, 1e-24)) * np.sqrt(len(returns))).max(0)
+
+
 @check(STRATEGY, says="share of moves in time after which the whole sweep's best does less", bar=0.95)
 def sweep_luck(x: Strategy) -> float:
-    held, returns = x.held[:, :-1], x.returns[1:]
-    w, n = held - held.mean(1, keepdims=True), len(returns)
-    mean = at_every_shift(w, returns)
-    spread = at_every_shift(w ** 2, returns ** 2) - mean ** 2
-    cost = COST * np.abs(np.diff(held, axis=1)).mean(1, keepdims=True)
-    best = ((mean - cost) / np.sqrt(np.maximum(spread, 1e-12)) * np.sqrt(n)).max(0)
-    return float((best[MOVED:n - MOVED] < x.t[x.best]).mean())
+    return float((best_after_moves(x)[MOVED:-MOVED] < x.t[x.best]).mean())
 
 
 @check(STRATEGY, says="how often the best setting of one half of the days beats the middle one in the other", bar=0.5)

@@ -67,22 +67,73 @@ def test_leaving_a_session_out_is_a_fit_without_it_and_the_forecast_never_reads_
     rest = [p for p in pairs if p.session != pairs[i].session]
     for later in (True, False):
         one, other = whole.strength(i, left_out=True, later=later), Forecast(rest + [pairs[i]] if later else [*rest, replace(pairs[i], later_t=None)]).strength(len(rest), later=later)
-        assert (one.expected, one.low, one.high) == pytest.approx((other.expected, other.low, other.high))
+        assert (one.expected, one.low, one.high) == pytest.approx((other.expected, other.low, other.high), abs=2e-3)      # their grids may differ
     changed = [replace(p, later_t=9.0) if p.session == pairs[i].session else p for p in pairs]
     one, other = (f.strength(i, left_out=True, later=False) for f in (whole, Forecast(changed)))
-    assert (one.expected, one.low, one.high) == pytest.approx((other.expected, other.low, other.high), rel=1e-9)
+    assert (one.expected, one.low, one.high) == pytest.approx((other.expected, other.low, other.high), rel=1e-5)      # how far the grid reaches is seen from all
 
 
-def test_the_stores_own_signals_move_the_settings():
-    kept, lost = [], []
+def test_each_kind_finds_its_own_caution_and_one_with_few_signals_stays_near_the_start():
+    keeps, lost = [], []
     for seed in range(5):
         rng = np.random.default_rng(seed)
-        found = Forecast(drawn(rng, 150, 40) + drawn(rng, 150, 40, VOLATILITY, kept=0.0)).settings_found()
-        kept.append(found[f"picked, {RETURN}"].expected)
-        lost.append(found[f"picked, {VOLATILITY}"].expected)
-    assert max(kept) + 1.5 < min(lost)                                     # one kind keeps its strength, the other had none
+        found = Forecast(drawn(rng, 80, 20) + drawn(rng, 80, 20, VOLATILITY, kept=0.0)).settings_found()
+        keeps.append(found[f"caution, {RETURN}"].expected)
+        lost.append(found[f"caution, {VOLATILITY}"].expected)
+    assert max(keeps) < 8 and min(lost) > 20                               # one kind keeps its strength, the other had none
     few = Forecast(drawn(np.random.default_rng(9), 2, 1)).settings_found()
-    assert few["caution"].expected > 8 and abs(few["finder_t"].expected - 0.5) < 0.05
+    assert 7 < few[f"caution, {RETURN}"].expected < 20 and abs(few[f"finder_t, {RETURN}"].expected - 0.5) < 0.05
+
+
+def test_a_kind_with_few_signals_leans_on_the_others_unless_it_has_a_belief_of_its_own():
+    rng = np.random.default_rng(3)
+    others = [p for k in (RETURN, "forward_group_return") for p in drawn(rng, 80, 20, k)]
+    few = drawn(rng, 1, 1, VOLATILITY)
+    alone, beside = (Forecast(pairs).settings_found()[f"caution, {VOLATILITY}"].expected for pairs in (few, others + few))
+    own = Forecast(others + few, replace(Settings(), caution_by_kind={VOLATILITY: Start(30.0, 0.1)})).settings_found()
+    assert beside < alone - 2 and own[f"caution, {VOLATILITY}"].expected == pytest.approx(30, rel=0.05)
+
+
+def strong_and_weak(rng):
+    """Two kinds as far apart as an instance's may be: one of 1.5 a year, and one of 0.1, chosen out of many."""
+    def of(kind, mean, spread, noise):
+        out = []
+        for n in range(80):
+            t = 0.0
+            while t < 2:
+                true = mean + spread * rng.normal()
+                t = rng.normal(true * 3, noise)
+            out.append((Pair(kind, f"{kind}-{n % 20}", t, rng.normal(true * math.sqrt(3), noise), 3.0, None, 9.0), true))
+        return out
+
+    return of(VOLATILITY, 1.5, 0.5, 1.3) + of(RETURN, 0.1, 0.1, 1.0)
+
+
+def test_kinds_several_fold_apart_are_each_told_right():
+    """One caution for all of them read the weak kind twice too high and the strong one too low."""
+    off = {VOLATILITY: [], RETURN: []}
+    for seed in range(6):
+        pairs, true = zip(*strong_and_weak(np.random.default_rng(seed)))
+        f = Forecast(pairs)
+        for i, p in enumerate(pairs):
+            off[p.kind].append(f.strength(i).expected - true[i])
+    assert abs(np.mean(off[VOLATILITY])) < 0.12 and abs(np.mean(off[RETURN])) < 0.08
+
+
+def test_a_grid_reaches_further_where_its_edge_counts_and_says_where_it_ends():
+    pairs, _ = zip(*strong_and_weak(np.random.default_rng(1)))
+    tight = replace(Settings(), caution=Start(400.0, 0.2), caution_by_kind={VOLATILITY: Start(400.0, 0.2)})
+    f = Forecast(pairs, tight)
+    found = f.settings_found()[f"caution, {VOLATILITY}"]
+    assert len(f._caution[VOLATILITY].nodes) > len(strength.NODES) and found.edge == -1 and found.high > found.low
+    assert "NOT KNOWN: the lowest value tried still counts" in listing._found(found, tight.caution)
+    usual = Forecast(pairs).settings_found()
+    assert all(v.edge == 0 and v.high > v.low for name, v in usual.items() if not name.startswith("picked"))
+    assert "NOT KNOWN" not in listing._found(usual[f"caution, {VOLATILITY}"], Settings().caution)
+    assert listing._found(usual[f"picked, {RETURN}"], Settings().picked) == "1 (set, not learned)"
+    grid = strength._Grid(0.7, 0.4, 1.0)                                    # 1 is the end and no edge
+    assert grid.values[-1] == 1.0 and grid.values[-2] < 1.0 and grid.edge(np.eye(len(grid.values))[-1]) == 0
+    assert np.exp(grid.belief).sum() == pytest.approx(np.exp(-0.5 * strength.NODES ** 2).sum())
 
 
 def test_the_weight_goes_to_the_reading_that_tells():
@@ -94,7 +145,7 @@ def test_the_weight_goes_to_the_reading_that_tells():
             t, z = 2 + 2 * rng.random(), 2 + 2 * rng.random()
             pairs.append(Pair(RETURN, str(n % 80), t, rng.normal(math.sqrt(3) * {"finder_t": t, "shuffle": z}[name] / 3), 3.0, z, 9.0))
         found = Forecast(pairs).settings_found()
-        answers[name] = found["shuffle"].expected - found["finder_t"].expected
+        answers[name] = found[f"shuffle, {RETURN}"].expected - found[f"finder_t, {RETURN}"].expected
     assert answers["finder_t"] < -0.2 and answers["shuffle"] > 0.2
 
 
@@ -106,14 +157,14 @@ def test_another_piece_of_evidence_is_a_line_and_a_belief(monkeypatch):
     settings = replace(Settings(), weights={**Settings().weights, "related": Start(0.0, 0.3)})
     with_it, found = Forecast(pairs, settings), Forecast(pairs, settings).settings_found()
     monkeypatch.delitem(PIECES, "related")
-    assert found["related"].low > 0.05 and with_it.strength(0, left_out=True, later=False).expected != Forecast(pairs).strength(0, left_out=True, later=False).expected
+    assert found[f"related, {RETURN}"].low > 0.05 and with_it.strength(0, left_out=True, later=False).expected != Forecast(pairs).strength(0, left_out=True, later=False).expected
 
 
 # ---------- is it honest? ----------
 
 def test_on_made_up_records_the_strength_comes_true_and_the_range_holds_it():
     made = proof.on_made_up(with_shuffles(layout(24, 5), np.random.default_rng(3)), seed=11, records=60)
-    assert len(made["strengths"]) == 3 and not proof.why_off([], made) and 0.85 < made["inside"] < 0.96
+    assert len(made["strengths"]) == 3 and not proof.why_off([], made["strengths"]) and 0.85 < made["inside"] < 0.96
     for b in made["strengths"]:
         assert abs(b.said - b.came) < 0.08, b
     for name, parts in made["strength_corners"]:
@@ -134,6 +185,28 @@ def test_strengths_that_do_not_come_true_are_caught_and_said(monkeypatch):
     assert len(found.off) == 2 and "DO NOT READ THE STRENGTHS AS SIZES" in "\n".join(listing.report(found))
 
 
+def test_a_kind_is_judged_by_itself_and_by_made_up_kinds_about_as_strong(monkeypatch):
+    fine, high = [proof.Band(50, 0.3, 0.28, 0.2, 0.4)], [proof.Band(50, 0.4, 0.15, 0.1, 0.2)]
+    made = {"apart": [(0.1, high, 0.9, (0.2, 0.2)), (0.3, fine, 0.9, (0.4, 0.4)), (1.5, fine, 0.9, (0.8, 0.8))]}
+    assert [proof.about_as_strong(made, [s])[0] for s in (-0.2, 0.12, 0.25, 1.1)] == [0.1, 0.1, 0.3, 1.5] and proof.about_as_strong({"apart": []}, [1.0]) is None
+    assert proof.why_off(fine, fine) == [] and "own signals" in proof.why_off(high, fine)[0]
+    assert proof.why_off([], fine, (0.1, high)) == ["in made-up kinds about as strong as this one (0.1 a year) it was off by more than 0.1 a year and 15%"]
+    assert proof.why_off([], [proof.Band(50, 1.7, 1.9, 1.8, 2.0)]) == []                                 # an eighth of a strong one
+    rng = np.random.default_rng(8)
+    cards = [card(n, 2 + rng.random(), rng.normal(0.5), kind, symbol=f"F{n}", run=f"run-{n % 12}") for n in range(1, 41)
+             for kind in [RETURN if n % 2 else "forward_relative_return"]]
+    monkeypatch.setattr(proof, "LEAST_RECORDS", 6), monkeypatch.setattr(proof, "MOST_RECORDS", 6)
+    found = listing.ranked("curated", cards, {}, {})
+    found.off, found.off_by_kind = [], {RETURN: ["it was off"]}
+    text = "\n".join(listing.report(found))
+    assert "DO NOT READ THE STRENGTHS ON RETURN AS SIZES, only their order, because it was off." in text and "ON RELATIVE RETURN" not in text
+    assert text.count("(size in doubt)") == 20 and text.count("%  sig-") + text.count(")  sig-") == 40
+    assert "DO NOT READ" not in "\n".join(listing.report(found, kind="forward_relative_return"))
+    checks = text.split("The same by kind, in halves")[1]
+    assert "    return, 20 signals: " in checks and "    relative return, 20 signals: " in checks and "0.1 a year: " in checks
+    assert "caution, in years without any strength" in text and "taken off 1 (set, not learned)" in text
+
+
 # ---------- new days, and the settings ----------
 
 def test_the_last_run_of_new_days_counts_as_unseen_years(world):  # noqa: F811
@@ -144,6 +217,9 @@ def test_the_last_run_of_new_days_counts_as_unseen_years(world):  # noqa: F811
     world.ledger.add_new_days([dict(row, range_90=[-0.6, -0.2], average_day=-0.4)])
     world.ledger.add_new_days([dict(row, range_90=[0.1, 0.3]), {"signal_id": "sig-0002", "days": 12, "average_day": 0.9, "range_90": None}])
     assert new_results(world.ledger.new_days()) == {"sig-0001": Result(pytest.approx(0.2 / (0.1 / 1.6449)), 0.5)}
+    # a later run in which a signal has no range, or was not measured, takes away what the earlier one said
+    for last in ({"days": 12, "average_day": 0.2, "range_90": None}, {"days": 0}):
+        assert new_results([*world.ledger.new_days(), {"signal_id": "sig-0001", **last}]) == {}
     after = listing.expected_strengths(world.inst, ["sig-0001", "sig-0002"], cards_only=True)
     assert after["sig-0001"].expected > before["sig-0001"].expected + 0.05
     whole, without = (listing.ranking(world.inst, "curated", cards_only=True, new_days=way) for way in (True, False))
@@ -151,16 +227,25 @@ def test_the_last_run_of_new_days_counts_as_unseen_years(world):  # noqa: F811
     assert {e.later.years for e in without.entries} == {3.0} and "unseen 3.5 years, 0.5 of them new days" in "\n".join(listing.report(whole))
 
 
+def test_the_runs_of_new_days_are_read_in_the_order_they_were_kept(world):  # noqa: F811
+    world.ledger.add_new_days([{"signal_id": "sig-0001", "days": 1}])
+    folder = world.ledger.path / "new_days"
+    (folder / "0001.jsonl").rename(folder / "9999.jsonl")
+    assert world.ledger.add_new_days([{"signal_id": "sig-0001", "days": 2}]) == "new_days/10000.jsonl"
+    assert [row["days"] for row in world.ledger.new_days()] == [1, 2]
+
+
 def test_the_settings():
     def settings(**raw):
         return listing.believed(SimpleNamespace(data_settings={"ranking": raw}))[1]
 
     assert settings() == Settings()
-    some = settings(caution=[3, 0.2], picked_by_kind={"group return": [2, 0]}, weights={"shuffle": [0.8, 0.1]})
+    some = settings(caution=[3, 0.2], picked_by_kind={"group return": [2, 0]}, weights={"shuffle": [0.8, 0.1]}, caution_by_kind={"volume": [2, 0.5]})
+    assert some.caution_by_kind == {"forward_volume": Start(2.0, 0.5)}
     assert some.caution == Start(3.0, 0.2) and some.picked_by_kind == {"forward_group_return": Start(2.0, 0.0)}
     assert some.weights == {"finder_t": Settings().weights["finder_t"], "shuffle": Start(0.8, 0.1)} and some.picked == Settings().picked
     for wrong in ({"caution": [0, 1]}, {"caution": 4}, {"searched_year": [1.5, 0]}, {"picked": [1, -1]}, {"picked": ["a", 1]}, {"weights": {"costs": [1, 1]}},
-                  {"picked_by_kind": {"forward_return": [1, 1]}}, {"weights": [1, 1]}, {"half": [1, 1]}):
+                  {"picked_by_kind": {"forward_return": [1, 1]}}, {"caution_by_kind": {"volume": [0, 1]}}, {"weights": [1, 1]}, {"half": [1, 1]}):
         with pytest.raises(ConfigError, match="ranking"):
             settings(**wrong)
 
