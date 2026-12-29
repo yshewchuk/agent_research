@@ -315,7 +315,7 @@ def build_parser() -> argparse.ArgumentParser:
                            help="signals registered on or after this UTC date")
         r.set_defaults(func=cmd_similar, kind=kind)
         if kind == "signals":
-            r = of_kind.add_parser("rank", help="list signals by the chance that their effect is real, for the owner")
+            r = of_kind.add_parser("rank", help="list signals by the strength expected of them, with the chance that each is real, for the owner")
             _add_instance(r)
             r.add_argument("--store", required=True, choices=[*STORE_ROOTS, "intraday"])
             r.add_argument("--top", type=int, metavar="N", help="show only the first N (default: all)")
