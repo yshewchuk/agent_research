@@ -160,6 +160,11 @@ class MarketData:
         self.offered: frozenset[str] | None = None
         self.asked: list[str] = []
         self.read: set[str] = set()                    # the series given that `data.ref` was called for
+        # for the trial log (`account`): the (fund, field) pairs read, the fields read of all funds at once, and
+        # the outcomes `study` worked out
+        self.looked: set[tuple[str, str]] = set()
+        self.looked_whole: set[str] = set()
+        self.measured: set[str] = set()
         self._col = {s: i for i, s in enumerate(self.symbols)}
 
     def __len__(self) -> int:
@@ -205,6 +210,13 @@ class MarketData:
                "series it reads, so one put together from parts is not handed over" if self.offered is None else
                "it is not among those this run may read, which list_universe gives")
         raise KeyError(f"series {str(name)[:40]!r} was not given to this code; {why} (given: {given})")
+
+    def account(self) -> dict:
+        """What was read of this market through its views, for the trial log."""
+        funds: dict[str, list[str]] = {}
+        for fund, field in sorted(self.looked):
+            funds.setdefault(fund, []).append(field)
+        return {"funds": funds, "all_funds": sorted(self.looked_whole), "outcomes": sorted(self.measured)}
 
     def _column_of(self, symbol: str, reader: str = "series") -> int:
         try:
@@ -300,6 +312,7 @@ class DataView:
         stop = self._asof + 1
         start = stop - _check_bars(bars, stop)
         values = np.array(self._m.arrays[_check_field(field)][start:stop, col], dtype=np.float64)
+        self._m.looked.add((symbol, field))
         return pd.Series(values, index=self._m.index(stop, start), name=symbol)
 
     def price(self, symbol: str, field: str = "close", back: int = 0) -> float:
@@ -308,6 +321,7 @@ class DataView:
             raise ValueError("back must be 0 or more: later bars are not available")
         col = self._m._column_of(symbol, "price")
         _check_field(field)
+        self._m.looked.add((symbol, field))
         i = self._asof - int(back)
         if i < 0:
             return float("nan")
@@ -321,6 +335,10 @@ class DataView:
         stop = self._asof + 1
         start = stop - _check_bars(bars, stop)
         values = np.array(self._m.arrays[_check_field(field)][start:stop][:, cols], dtype=np.float64)
+        if symbols is None:
+            self._m.looked_whole.add(field)
+        else:
+            self._m.looked.update((s, field) for s in names)
         return pd.DataFrame(values, index=self._m.index(stop, start), columns=names)
 
 
