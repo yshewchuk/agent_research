@@ -498,6 +498,10 @@ submitted with another claim is judged by that claim's own section from gate 3 o
    most 0.10 + 0.05 + 0.033 ≈ 18.3% of the time (the union bound; about 17.4% if the tests
    were independent).
 
+When the idea of a strategy, or of a signal it reads, came from a web page that can have seen part of the holdout, the bar of gates 5 and 6 is higher
+by `d` standard errors, whatever the claim ([web-access.md](web-access.md#the-discount)). The record has `web_source` then, and `figures` has the holdout before and after the page's date
+(`holdout_seen` and `holdout_after`), which decide nothing.
+
 ## The lower-risk claim
 
 A strategy states one of four claims when it is backtested and again when it is submitted:
@@ -996,7 +1000,7 @@ judges by cannot drift apart:
   period, block length and edge the audit gate records and every later gate uses. Only the
   developer's walk-forward view gives `mix`, held block by block.
 - `screen(edge, settings)`: gate 4's `t`, `level` and whether it passes.
-- `holdout_bar(prior_holdout_runs, settings)`: the holdout bar and k, used by gates 5 and 6.
+- `holdout_bar(prior_holdout_runs, settings, discount=0)`: the holdout bar and k, used by gates 5 and 6.
 - `family_tests(prior_holdout_runs, settings)`: the family's tests `used`, the `limit` and
   how many are `left`, used by gate 6.
 - `evidence(edge, run, holdout_bars, prior_holdout_runs, settings)`: gate 5's two checks with
