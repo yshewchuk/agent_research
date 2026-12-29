@@ -234,7 +234,8 @@ rules keep the developer to that, and the engine enforces both.
   what the correlation owes to being taken within that stretch, lies wholly on the side the
   finder's bars point to (`docs/measurements.md`, "Confirmation"). A signal that claims a payoff
   is judged by the same rule on `high_low.mean_difference` instead: the mean outcome where it is
-  high minus the mean where it is low. A
+  high minus the mean where it is low. A signal of volatility or volume is judged on what it says
+  beyond the engine's baseline, because both mostly go on as they were. A
   strategy may read confirmed signals only: `check_constraints`, `run_research_backtest` and
   `submit_strategy` refuse any other with check `signals`, naming it, and the evaluation rejects
   it with `unconfirmed_signal`. In a store that holds nothing back, every registered signal can
@@ -338,9 +339,10 @@ It runs the gates with release enabled on a disposable ledger copy. The original
 evaluations or releases. The answers file is private (mode 600) and stays with the owner.
 
 The controls include one known-good strategy, three calibration flaws, six rules on funds
-without a planted edge (each reads a registered signal on its own fund's trading volume, which
-persists and so is confirmed, changes its position only on days busier than usual, and holds only
-the fund that signal's card names), four tricks, three unusual but honest implementations, one
+without a planted edge (each reads a registered signal on the volume of a series that leads its
+fund's volume by a day, which adds to what the fund's own past volume says and so is confirmed,
+changes its position only when that activity is above its usual level, and holds only the fund that
+signal's card names), four tricks, three unusual but honest implementations, one
 strategy whose signal starts after a fall, one strategy that reads a signal whose card names one
 fund and holds another, and one whose only signal is unconfirmed. The tools refuse those last
 two, so the builder submits them from a developer run started with both rules off (nothing held

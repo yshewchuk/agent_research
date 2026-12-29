@@ -7,7 +7,7 @@ import math
 import pytest
 
 from engine.config import ConfigError
-from engine.confirmation import DISCOUNTED, RANGE_INCLUDES_ZERO, confirmation, refusal
+from engine.confirmation import ADDED, DISCOUNTED, RANGE_INCLUDES_ZERO, confirmation, refusal
 from engine.gates import INSUFFICIENT, NOT_RELEASED, PASSED, REJECTED, render
 from engine.heldback import STANDARD_ERRORS
 from engine.recheck import report
@@ -145,11 +145,13 @@ def test_the_factor_is_one_setting(calibration_instance):
 
 # ---------- signals ----------
 
-def card(centre: float, error: float, sign=1, d=None, claim="order", group=False, recheck=False, clip=False) -> dict:
+def card(centre: float, error: float, sign=1, d=None, claim="order", group=False, recheck=False, clip=False, beyond=False) -> dict:
     span = sorted((sign * (centre - STANDARD_ERRORS * error), sign * (centre + STANDARD_ERRORS * error)))
     if clip:
         span = [max(-1.0, span[0]), min(1.0, span[1])]
     judged = {"range_90": span, "result_less_lean": sign * centre}
+    if beyond:                                   # volatility and volume: judged on what is left beyond the baseline
+        judged.update(statistic=ADDED, finder_result=sign * 0.1)
     outcome = {"kind": "forward_return", **({"claim": "payoff"} if claim == "payoff" else {}), **({"group": ["A", "B", "C"], "symbol": "group"} if group else {})}
     own = {"high_low": {"mean_difference": sign * 0.1}, "rank_correlation": sign * 0.1}
     unseen = {"judged": judged}
@@ -160,7 +162,7 @@ def card(centre: float, error: float, sign=1, d=None, claim="order", group=False
     return {"outcome": outcome, "measurements": own, "unseen": unseen, **({"rechecks": [{"rule": 2, "judged": judged}]} if recheck else {})}
 
 
-@pytest.mark.parametrize("more", [{}, dict(claim="payoff"), dict(group=True), dict(recheck=True), dict(sign=-1), dict(clip=True)])
+@pytest.mark.parametrize("more", [{}, dict(claim="payoff"), dict(group=True), dict(recheck=True), dict(sign=-1), dict(clip=True), dict(beyond=True, sign=-1)])
 def test_a_signal_is_confirmed_when_its_range_stays_clear_after_the_deduction(more):
     """The rule in one place: t less d still beyond the end of the 90% range, for every claim and kind of signal."""
     for t in (1.0, 1.7, 2.0, 2.5, 4.0):
@@ -181,7 +183,7 @@ def test_what_a_developer_is_told_of_it():
 
 
 def test_the_recheck_says_what_was_taken_off():
-    judged = {"statistic": "rank_correlation", "result": 0.2, "result_less_lean": 0.2, "range_90": [0.05, 0.35]}
+    judged = {"statistic": "rank_correlation", "result": 0.2, "result_less_lean": 0.2, "range_90": [0.05, 0.35], "rule": 2}
     row = {"signal_id": "sig-0001", "title": "t", "duplicate_of": None, "before": "confirmed", "after": f"unconfirmed ({DISCOUNTED})", "judged": judged}
     with_, without = (" ".join(report(iter([{**row, "discount": d}]), "curated", False)) for d in ({"d": 0.8}, None))
     assert "0.05 to 0.35, less 0.80 standard errors for its web source" in with_ and "0.05 to 0.35." in without
