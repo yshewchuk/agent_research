@@ -10,7 +10,7 @@ import pytest
 
 from engine.config import ConfigError
 from engine.confirmation import ADDED, DISCOUNTED, RANGE_INCLUDES_ZERO, confirmation, refusal
-from engine.gates import INSUFFICIENT, NOT_RELEASED, PASSED, REJECTED, claims, declines, edge, evidence, render, steady
+from engine.gates import INSUFFICIENT, NOT_RELEASED, TESTED, claims, declines, edge, evidence, render, steady
 from engine.gates.jobs import Judge
 from engine.gates.outlook import holdout_bar
 from engine.gates.settings import resolve_settings
@@ -211,12 +211,12 @@ def test_the_strategy_test_is_judged_after_the_deduction(tested):
     inputs, subject, plain = tested
     numbers = check(plain, "holdout", "edge_t")["numbers"]
     margin = numbers["t"] - numbers["bar"]
-    for d, seen, verdict in ((margin - 0.01, 252, PASSED), (margin + 0.01, 252, REJECTED), (0.1, 504, PASSED)):
+    for d, seen, clears in ((margin - 0.01, 252, True), (margin + 0.01, 252, False), (0.1, 504, True)):
         # so low a floor lets the strategy reach the test
         settings = {**FAST, "evidence": {**FAST["evidence"], "threshold": 0.0}}
         found, _ = run(dataclasses.replace(subject, discount=d, seen_bars=seen), inputs, settings=settings)
-        assert found.verdict == verdict, render(found)
         after = check(found, "holdout", "edge_t")
+        assert found.verdict == TESTED and after["numbers"]["clears_bar"] is clears, render(found)
         assert after["numbers"]["t"] == numbers["t"] and after["numbers"]["bar"] == pytest.approx(numbers["bar"] + d)
         assert "its web source can have seen" in after["rule"]
         assert set(found.figures) == {"development", "holdout", "holdout_seen"} | ({"holdout_after"} if seen < 504 else set())

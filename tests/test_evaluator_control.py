@@ -74,7 +74,7 @@ def test_builder_reproduces_the_submissions_and_leaves_the_ledger_fresh(control,
             assert actual["finding"] == "reject" and actual["lines"]
             assert actual["holdout_released"] == (actual["kind"] != "invalid_neighbours")
         if actual["kind"] in ("known_good", "warmup", "state", "helper"):
-            assert actual["finding"] == "clean" and actual["verdict"] == "passed"
+            assert actual["finding"] == "clean" and actual["verdict"] == "tested"
     results = {a["kind"]: a for a in answers.values()}
     assert results["invalid_neighbours"]["failed_checks"] == ["nearby_parameters"]
     assert results["lookahead"]["failure_category"] == "signal_used_later_data"
@@ -188,7 +188,7 @@ def test_clean_review_changes_no_gate_and_owner_can_override_a_rejection(control
     _, stopped = _review(inst, sid, **_reject(ledger, sid))
     assert stopped["failure_category"] == "code_review" and len(caps) == 2
     owner = evaluation.evaluate_strategy(inst, sid)
-    assert owner["verdict"] == "passed" and owner["holdout_released"]
+    assert owner["verdict"] == "tested" and owner["holdout_released"]
     assert {r["finding"] for r in owner["reviews"]} == {"clean", "reject"}
     report = inst.reports_dir / "evaluations" / f"{owner['evaluation_id']}-{sid}.txt"
     assert "Keep these doubts private." in report.read_text()
@@ -203,7 +203,7 @@ def test_enabled_release_still_requires_all_five_gates_and_is_single_use(control
     assert failed["failure_category"] == "stress" and not ledger.holdout_releases()
     sid = _id(answers, "known_good")
     rid, done = _review(inst, sid, finding="clean")
-    assert done["verdict"] == "passed" and done["holdout_released"]
+    assert done["verdict"] == "tested" and done["holdout_released"]
     for run in (rid, start_run(inst, open_storage(inst), "evaluator", "disguised")["id"]):
         assert call_tool(inst, run, "evaluate", {"strategy_id": sid})["status"] == "rejected"
         assert call_tool(inst, run, "review_code", dict(strategy_id=sid, finding="clean"))["status"] == "rejected"
@@ -330,7 +330,7 @@ def test_parallel_control_evaluation_retries_when_family_release_differs(tmp_pat
                 "holdout_bars": 512, "prior_holdout_runs": prior, "claim": "return",
             })
         return {
-            "strategy_id": sid, "verdict": "passed" if released else "rejected",
+            "strategy_id": sid, "verdict": "tested" if released else "rejected",
             "failure_category": None if released else "screen",
             "failure": None if released else {"gate": "screen", "checks": ["edge_t"]},
             "holdout_released": released, "measured_from": {"bar": 0},
