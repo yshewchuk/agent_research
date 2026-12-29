@@ -36,7 +36,8 @@ from .workingcopy import parse_cap
 HOLDING_OVERLAP = 0.90
 
 
-def _holdings(ctx, sid):
+def replay(ctx, sid):
+    """A recorded strategy run again as it was recorded, on this run's data and account, from its own first measured day."""
     spec, code = checked_spec(ctx.ledger, sid)
     signal_codes(ctx.ledger, spec)  # check the hashes and the store before replay
     signals = values_of(ctx, spec["signals"])
@@ -49,12 +50,15 @@ def _holdings(ctx, sid):
         options.update(schedule=read_schedule(code), placement_bars=spec["placement_bars"], enforce_flat=True)
     source = make(spec["params"])
     try:
-        run = simulate(inputs, funds.guard(source) if funds else source, start=start,
-                       starting_cash=local["starting_cash"], max_orders_per_week=local["max_orders_per_week"],
-                       **options)
+        return simulate(inputs, funds.guard(source) if funds else source, start=start,
+                        starting_cash=local["starting_cash"], max_orders_per_week=local["max_orders_per_week"],
+                        **options)
     finally:
         close_source(source)
-    weights = run.weights
+
+
+def _holdings(ctx, sid):
+    weights = replay(ctx, sid).weights
     if ctx.interval == "5m":
         weights = weights.groupby(weights.index.normalize()).mean()
     return weights.loc[:, weights.any()]
