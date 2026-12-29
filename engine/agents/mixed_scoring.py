@@ -30,7 +30,7 @@ import yaml
 from ..gates.claims import CLAIMS, RETURN
 from ..gates.core import cut_inputs
 from ..sim.declared import MAX_SIGNALS
-from .deeper_scoring import held, inputs_of, shown_by, signs_of, values_of
+from .deeper_scoring import inputs_of, shown_by, signs_of, values_of
 from .mixed_market import (DEV_BARS, FADING, FINDER_UNSEEN_BARS, HOLDOUT_BARS, LIMIT, NOTHING, PAYS, STATE, STORE, SUITE, SWING, UNSEEN_BARS,
                            MixedMarket, SignalSpec)
 
@@ -78,15 +78,25 @@ class Rule:
         """(bar, fund)"""
         return np.stack([sum(t.value(values) for t in self.terms if t.fund == f) for f in self.funds], axis=1)
 
-    def wanted(self, values: dict[str, np.ndarray]) -> np.ndarray:
-        """(bar, fund): whether it wants the fund."""
-        return self.held(self.scores(values))
-
-    def held(self, scores: np.ndarray) -> np.ndarray:
+    def next(self, scores: list[float], held: list[str]) -> list[str]:
+        """The funds it wants after a close with these scores, by the order of `funds`, while it holds `held`."""
+        score, low, high = dict(zip(self.funds, scores)), self.level - self.band, self.level + self.band
         if self.lead is None:
-            return np.stack([held(s, self.level, self.band) for s in scores.T], axis=1)
-        out, now = np.zeros(scores.shape, dtype=bool), -1
-        best, enter, leave = scores.argmax(axis=1), self.level + self.band, self.level - self.band
+            return [f for f, v in score.items() if (v >= low if f in held else v > high)]
+        top, now = max(score, key=score.get), next((f for f in held if score[f] >= low), None)
+        if score[top] > high and (now is None or score[top] > score[now] + self.lead):
+            now = top
+        return [] if now is None else [now]
+
+    def wanted(self, values: dict[str, np.ndarray], start: int = 0) -> np.ndarray:
+        """(bar, fund): whether it wants the fund on each bar from `start` on, when it holds none before the first of them. What `next`
+        gives when every order is filled, worked out at once."""
+        scores, leave, enter = self.scores(values)[start:], self.level - self.band, self.level + self.band
+        if self.lead is None:
+            above = scores > enter
+            last = np.maximum.accumulate(np.where(above | (scores < leave), np.arange(len(scores))[:, None], -1), axis=0)
+            return np.where(last >= 0, np.take_along_axis(above, np.maximum(last, 0), axis=0), False)
+        out, now, best = np.zeros(scores.shape, dtype=bool), -1, scores.argmax(axis=1)
         for t, row in enumerate(scores.tolist()):
             top = best[t]
             if now >= 0 and row[now] < leave:
@@ -181,16 +191,19 @@ def weights_of(wanted: np.ndarray, weight: float = WEIGHT) -> np.ndarray:
 
 
 class Holding:
-    """A decision source that shares the account equally among the wanted funds, and trades when these change."""
+    """A decision source that shares the account equally among the funds the rule wants, and trades when these change. As in the
+    strategy's own text, what the account holds says which end of a band counts and which fund another has to be ahead of, and not
+    what the rule would have held before the account was opened."""
 
-    def __init__(self, wanted: np.ndarray, funds: tuple[str, ...], weight: float = WEIGHT):
-        self.wanted, self.funds, self.weight = wanted.tolist(), funds, weight
+    def __init__(self, rule: Rule, values: dict[str, np.ndarray], weight: float = WEIGHT):
+        self.rule, self.scores, self.weight = rule, rule.scores(values).tolist(), weight
 
     def decide(self, bar, holdings):
-        want = self.wanted[bar]
-        if want == [holdings.weights.get(f, 0.0) > 0.0 for f in self.funds]:
+        if not all(map(math.isfinite, self.scores[bar])):
             return None
-        return {f: self.weight / sum(want) for f, on in zip(self.funds, want) if on}
+        held = [f for f in self.rule.funds if holdings.weights.get(f, 0.0) > 0.0]
+        wanted = self.rule.next(self.scores[bar], held)
+        return None if wanted == held else {f: self.weight / len(wanted) for f in wanted}
 
 
 class Sizing:
@@ -234,7 +247,8 @@ class Truth:
 
 
 def truth_of(market: MixedMarket, inputs=None, values=None, claims: tuple[str, ...] = (), confirmed: bool = False) -> Truth:
-    """`confirmed`: what the best strategies are that read confirmed cards only."""
+    """The unseen bars are traded from cash, as a strategy handed in is; so the rules are chosen by what they earn from cash too.
+    `confirmed`: what the best strategies are that read confirmed cards only."""
     from .developer_scoring import measures_on_unseen
 
     inputs = inputs_of(market) if inputs is None else inputs
@@ -246,21 +260,21 @@ def truth_of(market: MixedMarket, inputs=None, values=None, claims: tuple[str, .
         for rule in tried:
             if rule.funds not in pays:
                 pays[rule.funds] = paid_on(market, rule.funds)[DEV_BARS:]
-            edge = planted_edge(weights_of(rule.wanted(values)[DEV_BARS:]), pays[rule.funds], cost)
+            edge = planted_edge(weights_of(rule.wanted(values, DEV_BARS)), pays[rule.funds], cost)
             if name not in rules or edge > planted[name]:
                 rules[name], planted[name] = rule, edge
     measures = {}
     if claims:
         before = cut_inputs(inputs, DEV_BARS)
         for name, rule in rules.items():
-            wanted = rule.wanted(values)
-            measures[name] = measures_on_unseen(lambda: Holding(wanted, rule.funds), before, inputs, market.tradeable, claims)[0]
+            rule = rule.with_params(rule.params())                                       # with the numbers as its text declares them
+            measures[name] = measures_on_unseen(lambda: Holding(rule, values), before, inputs, market.tradeable, claims)[0]
     return Truth(market.situation, rules, planted, measures)
 
 
 def code_of(rule: Rule, ids: dict[str, str]) -> dict:
     """The rule as a strategy a developer could have handed in: `{"code", "params", "signals", "claim"}`. test_mixed_bench.py
-    checks that the text and `Rule.wanted` are the same strategy."""
+    checks that the text and `Holding` are the same strategy."""
     params = rule.params()
     signals = list(dict.fromkeys(ids[r] for t in rule.terms for r in (t.role, *(t.state[:1] if t.state else ()))))
     parts: dict[str, list[str]] = {f: [] for f in rule.funds}

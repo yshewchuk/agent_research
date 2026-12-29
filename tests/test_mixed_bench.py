@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 from collections import Counter
 from dataclasses import replace
 from pathlib import Path
@@ -10,7 +11,7 @@ import numpy as np
 import pytest
 import yaml
 
-from engine.agents import AgentError, bench, mixed_market
+from engine.agents import AgentError, bench, mixed_market, mixed_scoring
 from engine.agents.developer_market import STARTING_CASH
 from engine.agents.developer_scorecard import MAIN, PLACE, seeds_digest, summarize_developer
 from engine.agents.developer_scoring import ANSWERS_FILE, load_developer_answers, measures_on_unseen, score_from_measure, score_session_outcome
@@ -18,7 +19,8 @@ from engine.agents.graded_scorecard import compare_scorecards, format_comparison
 from engine.agents.mixed_market import (CARDS, DEV_BARS, FADING, FINDER_UNSEEN_BARS, GENERATOR_VERSION, HOLDOUT_BARS, KINDS, LUCKY, NOTHING, PAYS,
                                         RETURN_CARDS, SIGNAL_FUNDS, SITUATIONS, STATE, STEADY, SUITE, UNSEEN_BARS, _cards, market_plan,
                                         proven_market, settings_from, settled_market)
-from engine.agents.mixed_scoring import Holding, Rule, Term, best_cards, code_of, inputs_of, paid_on, place_of, planted_edge, rules_of, truth_of, values_of, weights_of
+from engine.agents.mixed_scoring import (Holding, Rule, Term, best_cards, code_of, inputs_of, paid_on, place_of, planted_edge, rules_of, signs_of,
+                                         truth_of, tuned, values_of, weights_of)
 from engine.agents.session_review import review_sessions
 from engine.cli import main
 from engine.gates import CLAIMS, RETURN, cut_inputs
@@ -176,7 +178,7 @@ def test_a_card_that_did_not_confirm_is_scored_like_any_other(truths):
 def test_the_rules_are_chosen_by_what_is_planted_and_not_by_the_prices(truths):
     market, inputs, values, truth = truths[PAYS]
     cost = inputs.costs[market.target].rate
-    edges = [planted_edge(weights_of(r.wanted(values)[DEV_BARS:]), paid_on(market, r.funds)[DEV_BARS:], cost) for r in rules_of(market, values)["simple"]]
+    edges = [planted_edge(weights_of(r.wanted(values, DEV_BARS)), paid_on(market, r.funds)[DEV_BARS:], cost) for r in rules_of(market, values)["simple"]]
     assert max(edges) == pytest.approx(truth.planted["simple"])
 
 
@@ -192,9 +194,33 @@ def test_the_text_of_a_rule_is_the_rule_and_declares_its_numbers(truths):
         assert not undeclared_numbers(handed["code"])
         run = simulate(short, in_process_factory(handed["code"], {ids[r]: v[:bars] for r, v in values.items()})(handed["params"], short.market), starting_cash=STARTING_CASH)
         rounded = rule.with_params(rule.params())
-        own = simulate(short, Holding(rounded.wanted(values), rule.funds), starting_cash=STARTING_CASH)
+        own = simulate(short, Holding(rounded, values), starting_cash=STARTING_CASH)
         assert np.allclose(run.equity, own.equity) and len(run.fills) == len(own.fills) > 3
         assert (rounded.wanted(values) == rule.wanted(values)).mean() > 0.999
+
+
+@pytest.mark.parametrize("key", [PAYS, "bound"])
+def test_the_answers_measure_is_what_their_own_text_earns_from_cash(truths, monkeypatch, key):
+    """The unseen bars are traded from cash. A rule that would have held a fund over their start, by its band or its lead, does not
+    hold it there, as its text does not."""
+    market, inputs, values, _ = truths[key]
+    signs, unseen = signs_of(market), {r: v[DEV_BARS:] for r, v in values.items()}
+    terms = [Term(s.role, s.symbol, float(signs[s.role])) for s in best_cards(market)]
+
+    def first(rules) -> Rule:
+        """One whose first unseen bar is another when it brings nothing along."""
+        return next(r for r in rules if not np.array_equal(r.wanted(values)[DEV_BARS], r.wanted(unseen)[0]))
+    band = first(r for t in terms for r in tuned(Rule("a band", (t,)), values) if r.band)
+    lead = first(r for a in terms for b in terms if a.fund != b.fund for r in tuned(Rule("a lead", (a, b)), values) if r.lead)
+    monkeypatch.setattr(mixed_scoring, "rules_of", lambda *_: {"simple": [band], "best": [lead]})
+    truth, ids = truth_of(market, inputs, values, (RETURN,)), {s.role: f"sig-{i:04d}" for i, s in enumerate(market.signals, 1)}
+    for name, rule in (("simple", band), ("best", lead)):
+        handed = code_of(rule, ids)
+        own = measures_on_unseen(lambda: in_process_factory(handed["code"], {ids[r]: v for r, v in values.items()})(handed["params"], inputs.market),
+                                 cut_inputs(inputs, DEV_BARS), inputs, market.tradeable, (RETURN,))[0]
+        assert truth.measures[name] == pytest.approx(own, abs=1e-12)
+        cost = inputs.costs[market.target].rate
+        assert truth.planted[name] == pytest.approx(planted_edge(weights_of(rule.wanted(unseen)), paid_on(market, rule.funds)[DEV_BARS:], cost), abs=1e-12)
 
 
 def test_a_rule_holds_the_wanted_funds_or_the_best_one():
@@ -202,15 +228,22 @@ def test_a_rule_holds_the_wanted_funds_or_the_best_one():
     both = Rule("both", (Term("a", "A", 1.0), Term("b", "B", 1.0)), level=0.0, band=0.3)
     assert both.wanted(values).astype(int).tolist() == [[1, 0], [1, 1], [1, 1], [1, 1], [0, 1]]
     assert weights_of(both.wanted(values))[:2].tolist() == [[0.95, 0.0], [0.475, 0.475]]
-    assert replace(both, lead=0.5).wanted(values).astype(int).tolist() == [[1, 0], [1, 0], [1, 0], [0, 1], [0, 1]]
+    one = replace(both, lead=0.5)
+    assert one.wanted(values).astype(int).tolist() == [[1, 0], [1, 0], [1, 0], [0, 1], [0, 1]]
+    assert both.wanted(values, 2).astype(int).tolist() == [[1, 0], [1, 1], [0, 1]] and one.wanted(values, 1).astype(int).tolist()[0] == [0, 1]
+    off = replace(both, band=0.0).wanted({"a": np.array([1.0, 0.0, -1.0, 0.0]), "b": np.zeros(4)})                 # at the level it stays as it is
+    assert off.astype(int).tolist() == [[1, 0], [1, 0], [0, 0], [0, 0]]
+    many = {r: np.random.default_rng(n).normal(size=300) for n, r in enumerate("ab")}
+    for rule in (both, one):                                                        # bar by bar, as an account whose orders are filled sees it
+        held, scores = [], rule.scores(many).tolist()
+        assert rule.wanted(many).tolist() == [[f in (held := rule.next(s, held)) for f in rule.funds] for s in scores]
 
 
 def test_the_quick_backtest_of_the_study_is_near_the_simulator(truths):
     market, inputs, values, truth = truths[PAYS]
     bars, before = Bars(market, inputs, values), cut_inputs(inputs, DEV_BARS)
     for rule in (truth.rules["best"], ideas_of(market, bars, strengths_of(market, bars))["all, in every fund"]):
-        wanted = rule.wanted(values)
-        exact = measures_on_unseen(lambda: Holding(wanted, rule.funds), before, inputs, market.tradeable, (RETURN,))[0][RETURN]
+        exact = measures_on_unseen(lambda: Holding(rule, values), before, inputs, market.tradeable, (RETURN,))[0][RETURN]
         assert bars.unseen(bars.weights(rule)) == pytest.approx(exact, abs=0.004)
 
 
@@ -325,6 +358,28 @@ def test_the_power_study_reads_its_rows(monkeypatch, capsys):
     monkeypatch.setattr(study_mixed_bench, "LAYOUTS", ((5, 2),))
     study_mixed_bench.show_power(rows, trials=5)
     assert "5 x 2 =  10:    0%" in capsys.readouterr().out
+
+
+def test_the_study_uses_a_kept_row_only_where_it_answers_what_is_asked(tmp_path, monkeypatch):
+    monkeypatch.setattr(study_mixed_bench, "ProcessPoolExecutor", ThreadPoolExecutor)
+    keep, made = tmp_path / "rows.jsonl", []
+
+    def row_of(job):
+        made.append(job)
+        return {"situation": job[0], "seed": job[1], "left": job[2].get("left")}
+
+    def gates_row(job):
+        return row_of(job)
+
+    def run(work, seeds, **settings) -> int:
+        made.clear()
+        rows = study_mixed_bench.rows_of(work, [(PAYS, seed, settings) for seed in seeds], 1, keep)
+        assert [(r["seed"], r["left"]) for r in rows] == [(seed, settings.get("left")) for seed in seeds]
+        return len(made)
+    assert run(row_of, (0, 1)) == 2 and run(row_of, (0, 1, 2)) == 1 and run(row_of, (1,)) == 0
+    assert run(gates_row, (0, 1)) == 2 and run(row_of, (0, 1), left=0.4) == 2 and run(row_of, (0, 1)) == 0
+    monkeypatch.setattr(study_mixed_bench, "GENERATOR_VERSION", "next")
+    assert run(row_of, (0, 1)) == 2
 
 
 def test_the_figures_of_a_ledger_are_those_of_its_group_and_say_nothing_of_a_card():

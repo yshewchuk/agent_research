@@ -53,7 +53,7 @@ from .developer_market import (FUNDS, STORE, DeveloperMarket, SignalSpec, _check
                                _ref_signal_code, _reference_close, _update_config, market_instance, register_signals)
 
 SUITE = "developer-mixed"
-GENERATOR_VERSION = "2"
+GENERATOR_VERSION = "3"
 PAYS, NOTHING = "something_pays", "nothing_pays"
 SITUATIONS = (PAYS, NOTHING)
 STEADY, FADING, STATE, LUCKY = KINDS = ("steady", "fading", "state", "lucky")

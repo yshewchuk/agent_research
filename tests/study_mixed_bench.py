@@ -14,7 +14,8 @@
                                                                                  # replay, on the bars a session sees: minutes a market
     uv run python -m tests.study_mixed_bench --part tune --ledger DIR --holds-up 0.5 --strength-left 0.5    # a `market` block like a record
 
-A market takes a minute or two. `--keep` adds its row to a file as it is done and skips those the file holds, so a long run can be split.
+A market takes a few seconds to a minute. `--keep` adds its row to a file as it is done and skips those the file holds, so a long run can be
+split. A row is used again only where the market settings, the generator and what was worked out are the same.
 `tune` reads the cards of a ledger, prints group figures only and proposes settings under which made-up ledgers give the same.
 """
 from __future__ import annotations
@@ -36,7 +37,7 @@ from engine.agents.deeper_scoring import inputs_of, shown_by, signs_of, values_o
 from engine.agents.developer_market import STARTING_CASH
 from engine.agents.developer_scoring import LOSS_SCALE, _ridge_cv_accuracy, card_features, measures_on_unseen
 from engine.agents.graded_scorecard import compare_graded
-from engine.agents.mixed_market import (DEALS, DEV_BARS, FADING, FINDER_BARS, HOLDOUT_BARS, KINDS, LUCKY, NOTHING, PAYS, RETURN_CARDS, STATE, STEADY,
+from engine.agents.mixed_market import (DEALS, DEV_BARS, FADING, FINDER_BARS, GENERATOR_VERSION, HOLDOUT_BARS, KINDS, LUCKY, NOTHING, PAYS, RETURN_CARDS, STATE, STEADY,
                                         MixedMarket, Settings, Settled, market_plan, proven_market, settings_from, settled_market)
 from engine.agents.mixed_scoring import Holding, Rule, Term, Truth, calm_sizing, code_of, paid_on, planted_edge, truth_of, tuned, weights_of
 from engine.confirmation import CONFIRMED, UNAVAILABLE, confirmation
@@ -70,9 +71,11 @@ class Bars:
         self.pays = paid_on(market, tuple(market.tradeable))
 
     def weights(self, rule: Rule) -> np.ndarray:
-        """(bar, fund): what is held after each close's decision, from the next open on."""
+        """(bar, fund): what is held after each close's decision, from the next open on. The unseen bars are traded from cash, as the
+        development bars are."""
         out = np.zeros(self.night.shape)
-        out[:, [self.market.tradeable.index(f) for f in rule.funds]] = weights_of(rule.wanted(self.values))
+        for part in (slice(0, DEV_BARS), slice(DEV_BARS, None)):
+            out[part, [self.market.tradeable.index(f) for f in rule.funds]] = weights_of(rule.wanted(self.values, part.start)[: DEV_BARS if part.stop else None])
         return out
 
     def daily(self, weights: np.ndarray, start: int, stop: int, average: np.ndarray | None = None) -> np.ndarray:
@@ -355,7 +358,7 @@ def gates_row(job: tuple[str, int, dict]) -> dict:
 
         def make(params=None, _market=None, rule=rule):
             params = params or rule.params()
-            return Holding(rule.with_params(params).wanted(bars.values), rule.funds, params["weight"])
+            return Holding(rule.with_params(params), bars.values, params["weight"])
         subject = Subject(make_source=make, declared=rule.params(), code=code_of(rule, ids)["code"], claim=RETURN)
         found = evaluate(subject, cut_inputs(inputs, DEV_BARS), release_holdout=None, settings=bars.settings, constraints=CONSTRAINTS,
                          starting_cash=STARTING_CASH, holdout_bars=HOLDOUT_BARS, benchmark_fund=market.tradeable[0], for_report=False)
@@ -639,18 +642,31 @@ def row_of(job: tuple[str, int, dict]) -> dict:
             "look": look_of(market), "shifts": shifts_of(settled), "later": later_of(settled)}
 
 
+def made_with(work, job: tuple[str, int, dict]) -> dict:
+    """What a row hangs on besides its kind of market and seed: what was worked out, with which settings, by which generator."""
+    asked = {k: job[2][k] for k in ("fades", "later") if k in job[2]}
+    settings = settings_from({k: v for k, v in job[2].items() if k not in asked}).described()
+    return settings | asked | {"work": work.__name__, "generator_version": GENERATOR_VERSION}
+
+
 def rows_of(work, jobs: list[tuple], workers: int, keep: Path | None) -> list[dict]:
-    rows = [json.loads(line) for line in keep.read_text().splitlines()] if keep and keep.is_file() else []
-    have = {(r["situation"], r["seed"]) for r in rows}
-    left = [j for j in jobs if (j[0], j[1]) not in have]
+    """The rows of `jobs`, from the file `keep` where it has them made with the same."""
+    asked, rows = {(j[0], j[1]): made_with(work, j) for j in jobs}, {}
+    for line in keep.read_text().splitlines() if keep and keep.is_file() else ():
+        row = json.loads(line)
+        if row.get("made_with") == asked.get(key := (row["situation"], row["seed"]), False):
+            rows[key] = row
+    left = [j for j in jobs if (j[0], j[1]) not in rows]
     if left:
         with ProcessPoolExecutor(max_workers=workers) as pool:
             for done in as_completed([pool.submit(work, j) for j in left]):
-                rows.append(done.result())
+                row = done.result()
+                key = row["situation"], row["seed"]
+                rows[key] = row = row | {"made_with": asked[key]}
                 if keep:
                     with keep.open("a") as f:
-                        f.write(json.dumps(rows[-1]) + "\n")
-    return sorted(rows, key=lambda r: (r["seed"], r["situation"]))
+                        f.write(json.dumps(row) + "\n")
+    return sorted(rows.values(), key=lambda r: (r["seed"], r["situation"]))
 
 
 def main(argv: list[str] | None = None) -> int:
