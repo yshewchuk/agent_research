@@ -338,7 +338,7 @@ def sessions(finder, held, before, claim, entry, seed, i) -> dict:
 
 def session_activity(rng, days: int, drift: float, planted: float) -> tuple:
     """A five-minute market, busier near the open and the close. The level of its volatility and volume moves over
-    sessions and within them; a value new every half hour or so raises the bars after it by `planted`."""
+    sessions and within them; a value that lasts about ten bars raises the bar after it by `planted`."""
     n, day = days * SESSION, np.repeat(np.arange(days), SESSION)
     since = np.tile(np.arange(1, SESSION + 1), days)
     known = slow(rng, 0.9, n)

@@ -680,8 +680,8 @@ INTRADAY_DESCRIPTIONS = {
         "and gone by hand; it is kept on the card for the developer and refuses nothing. path gives the average worst drop and best gain beside what volatility known at the time "
         "implies. smallest_effect gives an effect large enough to be confirmed about four times in five or more, on "
         "your sessions and on the number held back. A signal of volatility or volume is confirmed on what it adds: set "
-        "its partial_rank_correlation against that figure, and expect one that size to be confirmed about half the time. For returns, move_size gives in basis points the average outcome and "
-        "how far the mean outcome lies from it where the signal is high and where it is low.\n\n"
+        "its partial_rank_correlation against that figure. For returns, move_size gives in basis points the average "
+        "outcome and how far the mean outcome lies from it where the signal is high and where it is low.\n\n"
         "A return outcome may carry claim: order (default, judged by rank_correlation) or payoff (judged by "
         "high_low.mean_difference). The signal-test block is judged on that statistic only. The claim is fixed at "
         "the test, and a test under the other claim is a new trial."),
