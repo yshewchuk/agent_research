@@ -109,3 +109,11 @@ def test_a_finders_tools_say_nothing_about_costs(store):
     for name in ("explore", "chart", "test_signal"):
         assert "uses up no trial and no tool call" in texts[name]
     assert ("next_open" in texts["test_signal"]) == (store == "intraday")
+
+
+@pytest.mark.parametrize("role", ["finder", "developer", "evaluator"])
+@pytest.mark.parametrize("store", ["curated", "disguised", "intraday"])
+def test_a_long_reply_reaches_the_session_whole(role, store):
+    """Claude Code otherwise shows only the start of a reply longer than 50,000 characters, as `list_universe` can be."""
+    given = [t.model_dump(by_alias=True)["_meta"] for t in tool_definitions(role, store)]
+    assert given and all(meta == {"anthropic/maxResultSizeChars": 500_000} for meta in given)
