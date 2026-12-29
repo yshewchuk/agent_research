@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import threading
+import time
 
 import numpy as np
 import pytest
@@ -106,7 +108,8 @@ def test_without_several_settings_there_is_no_sweep(inst):                 # noq
     end_run(inst, rid)
 
 
-def in_process(inst, code, grid, **more):                                  # noqa: F811
+def in_process(inst, code, grid, settings=None, **more):                   # noqa: F811
+    settings = settings or evaluation_config(inst)[0]
     rid = new_run(inst)
     inputs, local = account(open_run(inst, rid))
     make, declared = trusted_factory(inputs.market, code, {})
@@ -114,7 +117,7 @@ def in_process(inst, code, grid, **more):                                  # noq
     full = simulate(inputs, make(declared), start=60, **options)
     walk = walk_forward(inputs, make, declared, train_bars=200, test_bars=100, gap=2, start=60, **options)
     end_run(inst, rid)
-    return module.whole_sweep(inputs, make, declared, grid, full, walk, {}, Measures(evaluation_config(inst)[0], None, None),
+    return module.whole_sweep(inputs, make, declared, grid, full, walk, {}, Measures(settings, None, None),
                               options=options, parallel=1, apart=None, **more)
 
 
@@ -134,6 +137,26 @@ def test_a_setting_that_fails_is_left_out_and_counted(inst, monkeypatch):  # noq
     assert found["each_setting"]["rows"][0][2:] == [None] * 3 and None not in found["each_setting"]["rows"][1]
     assert found["share_beating_fixed_mix"] == found["beat_fixed_mix"] / 2
     assert found["walk_forward"][1][-1] is None                            # no view beside the mix to take it from
+    # the settings together are those that ran, and the reply says so
+    for part in ("full_period", "walk_forward"):
+        assert found[part][0][0] == "settings that ran (2 of 4; 2 failed), an equal part of the account each"
+    assert found["note"].startswith(module.NOTE) and "Settings that failed (2 of 4) are left out of share_beating_fixed_mix" in found["note"]
+
+
+def test_where_nothing_failed_the_note_and_the_labels_are_the_plain_ones(gridded):
+    found = gridded[2]["sweep"]
+    assert found["note"] == module.NOTE and "failed (" not in found["note"]
+    assert [found[part][0][0] for part in ("full_period", "walk_forward")] == [module.ALL] * 2
+
+
+def test_a_year_is_as_long_as_the_outlook_has_it(inst):                    # noqa: F811
+    settings = evaluation_config(inst)[0]
+    usual, half = (in_process(inst, TREND, {"window": [10, 20]}, settings=dict(settings, bars_per_year=n))[0] for n in (252, 126))
+    assert settings["bars_per_year"] == 252 and usual == in_process(inst, TREND, {"window": [10, 20]})[0]
+    for part in ("full_period", "walk_forward"):
+        assert half[part][0][4] == pytest.approx(usual[part][0][4] / 2, abs=1.1e-4) != usual[part][0][4]
+    for one, other in zip(half["each_setting"]["rows"], usual["each_setting"]["rows"]):
+        assert one[1] == pytest.approx(other[1] / 2, abs=1.1e-4) != other[1] and one[2:] == other[2:]          # its t and its fall stay
 
 
 def test_a_setting_that_never_trades_has_a_row(inst):                      # noqa: F811
@@ -150,9 +173,37 @@ def test_a_larger_grid_is_cut_evenly_and_says_so():
 
 
 def test_nothing_in_it_can_make_a_backtest_fail(inst, monkeypatch):        # noqa: F811
+    # before any setting starts, nothing was run
+    assert module.whole_sweep(None, None, {}, {}, None, None, {}, None, options={}, parallel=1, apart=None) == (
+        {"unavailable": "it is measured as the outlook is, and the outlook is unavailable"}, 0)
+    assert module.whole_sweep(None, None, {}, {"x": [1]}, None, None, {}, Measures({}, None, None), options={}, parallel=1, apart=None) == (
+        {"unavailable": "the sweep could not be worked out (ValueError)"}, 0)
     monkeypatch.setattr(module, "_figures", lambda *a: 1 / 0)
-    assert in_process(inst, TREND, {"window": [10, 20]}) == ({"unavailable": "the sweep could not be worked out (ZeroDivisionError)"}, 0)
-    assert "unavailable" in module.whole_sweep(None, None, {}, {}, None, None, {}, None, options={}, parallel=1, apart=None)[0]
+    assert in_process(inst, TREND, {"window": [10, 20]}) == ({"unavailable": "the sweep could not be worked out (ZeroDivisionError)"}, 1)
+
+
+def test_after_a_failure_the_runs_that_were_made_are_counted_and_those_never_started_are_not(inst, monkeypatch):  # noqa: F811
+    """Three settings, one at a time: the figures of the first fail while the second runs, so the third never starts."""
+    asked, started, right_submit, right_run = [], threading.Event(), module.Pool.submit, module._run
+
+    def submit(pool, task, *args):
+        future = right_submit(pool, task, *args)
+        asked.extend([future] if task is module._setting else [])
+        return future
+
+    def run(inputs, make, options, params, *rest):
+        if params["window"] == 30:
+            started.set()
+            late = time.monotonic() + 60
+            while not asked[-1].cancelled() and time.monotonic() < late:
+                time.sleep(0.01)
+        return right_run(inputs, make, options, params, *rest)
+
+    monkeypatch.setattr(module.Pool, "submit", submit)
+    monkeypatch.setattr(module, "_run", run)
+    monkeypatch.setattr(module, "_figures", lambda *a: started.wait(60) and 1 / 0)
+    found, count = in_process(inst, TREND, {"window": [10, 30, 40]})
+    assert found == {"unavailable": "the sweep could not be worked out (ZeroDivisionError)"} and len(asked) == 3 and count == 2
 
 
 def test_a_strategys_card_leaves_it_out(gridded):

@@ -391,10 +391,10 @@ It is on daily bars only. `search_ledger` leaves it out of a strategy's card, as
 With a grid of several settings on daily bars the reply has `sweep` (`engine/tools/sweep.py`), ahead of any single setting.
 The best of a grid was picked for being best, so it flatters. The sweep gives, in this order:
 
-- how many settings there are, and what share beat their own fixed mix (their average weights, as in the outlook). Settings of one
-  sweep move together, so most of them can be ahead by luck;
+- how many settings there are, how many failed, and what share of those that ran beat their own fixed mix (their average weights, as
+  in the outlook). Settings of one sweep move together, so most of them can be ahead by luck;
 - **all settings together**, as if an equal part of the account followed each, over the full period and over the walk-forward test
-  days, and the middle setting by its yearly edge over its mix;
+  days, and the middle setting by its yearly edge over its mix (a year is `bars_per_year` long, as in the outlook);
 - **one short row for every setting**: its values, its yearly edge over its mix, the t-statistic of that edge and its worst fall. The
   rows follow the parameters' values and not the results, so a neighbour stands beside its neighbour. Up to 20 rows, which is today's
   largest grid; of a larger one every second (third, ...) setting has a row, and `settings_without_a_row` counts the others;
@@ -407,8 +407,10 @@ together uses the longest of their blocks.
 
 It takes one full-period run for each setting that was not run yet, and one trusted run of its mix. They count no trial, since the grid's
 settings are counted already; the trial log records `sweep_seconds` and `sweep_simulations`. A setting that breaks an account rule or
-fails is counted in `failed` and its row is empty. A submitted strategy's card, which other agents read, does not show the sweep.
-Five-minute backtests do not have it.
+fails is counted in `failed` and its row is empty. The share, the settings together and the middle one are then those of the settings
+that ran, which can flatter the sweep: the rows of the settings together are labelled "settings that ran (3 of 4; 1 failed)", and the
+note says it. If the figures cannot be worked out, `sweep_simulations` still counts the runs that were made. A submitted strategy's
+card, which other agents read, does not show the sweep. Five-minute backtests do not have it.
 
 ### The outlook
 
