@@ -145,9 +145,10 @@ VALID = {
     "report_nothing_found": {"summary": "s", "reasons": "r", "tried": "t"},
     "submit_strategy": {"code": "x", "title": "t", "description": "d", "rationale": "r"},
     "decline": {"signal_ids": ["sig-0001"], "reasons": "r", "tried": "t"},
+    "run_research_backtest": {"code": "x"},
     "request_tool": {"need": "n", "why": "w"},
 }
-DEVELOPER_ONLY = ("submit_strategy", "decline")
+DEVELOPER_ONLY = ("submit_strategy", "decline", "run_research_backtest")
 LIMITED = [(name, field, spec["maxLength"]) for name in sorted(TOOL_SPECS)
            for field, spec in TOOL_SPECS[name]["schema"]["properties"].items() if "maxLength" in spec]
 
@@ -163,6 +164,7 @@ def test_every_text_field_of_the_closing_tools_states_a_limit():
         ("report_nothing_found", "summary"), ("report_nothing_found", "reasons"), ("report_nothing_found", "tried"),
         ("search_ledger", "id"), ("submit_strategy", "title"), ("submit_strategy", "description"),
         ("submit_strategy", "rationale"), ("decline", "reasons"), ("decline", "tried"),
+        ("run_research_backtest", "tries"),
         ("request_tool", "need"), ("request_tool", "why"), ("request_tool", "title")}
 
 

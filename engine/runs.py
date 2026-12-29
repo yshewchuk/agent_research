@@ -704,7 +704,8 @@ class RunContext:
         return bool(self.record.get("assignment_closed"))
 
     def signal_data(self, card: dict, data: JobData | None = None) -> JobData:
-        """Recompute the stock series frozen on a trial or card at this history's own cap."""
+        """Recompute the stock series frozen on a trial or card at this history's own cap. Nothing else on a
+        card changes the data: if something ever does, it must be in the names of tools/kept_values.py too."""
         data = self.data if data is None else data
         definitions = card.get("stock_groups")
         if not definitions:

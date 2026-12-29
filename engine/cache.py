@@ -1,6 +1,7 @@
 """The instance's local cache: staging area and size limit. Never the only copy of data."""
 from __future__ import annotations
 
+import contextlib
 import os
 import shutil
 import threading
@@ -16,17 +17,18 @@ class CacheLimitExceeded(Exception):
 
 
 def dir_size(path: Path) -> int:
-    total = 0
-    if not path.exists():
-        return 0
-    for dirpath, _d, files in os.walk(path):
-        for f in files:
-            fp = Path(dirpath) / f
-            try:
-                if not fp.is_symlink():
-                    total += fp.stat().st_size
-            except OSError:
-                pass
+    """The bytes of every file under `path`, links left out. Asked for each file of a working copy, so it is kept quick:
+    the cache holds thousands of small files (tools/kept_values.py)."""
+    total, folders = 0, [str(path)]
+    while folders:
+        with contextlib.suppress(OSError):
+            with os.scandir(folders.pop()) as listing:
+                for entry in listing:
+                    with contextlib.suppress(OSError):              # removed since it was listed
+                        if entry.is_dir(follow_symlinks=False):
+                            folders.append(entry.path)
+                        elif not entry.is_symlink():
+                            total += entry.stat().st_size
     return total
 
 
