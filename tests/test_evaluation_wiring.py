@@ -275,11 +275,11 @@ def test_insufficient_evidence_leaves_the_holdout_untouched_and_a_pass_spends_it
     assert record["release"] == release
     # the commit of the release came before the commit of the evaluation
     messages = ledger.commit_messages()
-    assert messages[0].startswith(f"evaluation of {ids['good']}: passed")
+    assert messages[0].startswith(f"evaluation of {ids['good']}: tested")
     assert messages[1].startswith(f"holdout released: {ids['good']}")
     # the owner's command prints the full report, holdout numbers included
     t = holdout["checks"][0]["numbers"]["t"]
-    assert "Gate 6: holdout: passed" in printed and f"t={t:.4g}" in printed and record["evaluation_id"] in printed
+    assert "Gate 6: holdout: tested" in printed and f"t={t:.4g}" in printed and record["evaluation_id"] in printed
 
     commits = ledger.commit_count()
     with pytest.raises(EvaluationError, match="was released already"):
@@ -406,7 +406,7 @@ def test_calibration_runs_on_the_development_data_only_and_writes_its_report(set
     assert json_file.with_suffix(".txt").read_text() in printed
     assert "Measured rates next to their targets" in printed and "Planted flaws" in printed
     for part in ("Random strategies (no edge) passing each gate, of 2:", "  screen: ", "  whole chain: ",
-                 "over its 3 tests, passes some test at most 18.3%", "Known-good strategy"):
+                 "over its 3 tests, clears the bar of some test at most 18.3%", "Known-good strategy"):
         assert part in printed, part
 
     direct = calibrate_evaluator(inst, "disguised", n=1, seed=4, workers=1)
