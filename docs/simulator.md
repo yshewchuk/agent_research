@@ -111,6 +111,44 @@ time, as `state.signal("sig-0001:AAA")`; `SIGNALS` lists the signal itself. Even
 they are a buffer that grows bar by bar, as in the sandbox.
 Each simulation should use a fresh source so strategy globals start fresh too.
 
+### What a strategy knows of its own trades
+
+`state.position(fund)` is `None` for a fund the account does not hold at this close, never held
+ones included. For one it holds it gives five values:
+
+- `entry_price`: the average price paid per share, with the spread and slippage of each fill
+  and without commissions;
+- `bars_held`: 1 at the close of the bar it was bought on, then one more for each bar of `data`,
+  whether or not the fund traded on it;
+- `highest_close` and `lowest_close` of the bars held, up to this one. On five-minute bars every
+  bar counts, not only those the strategy is asked on;
+- `return_since_entry`: the fund's latest close over `entry_price`, less 1.
+
+`state.bars_since_sold(fund)` is for a fund not held: 1 at the close of the bar on which its last
+share was sold. It is `None` while the fund is held and when it never was. Both raise `KeyError`
+for a name that is not a tradeable fund.
+
+The prices are on the scale of `data.price(fund)` and `data.series(fund)`, the adjusted close, and
+must not be compared with the `raw_` fields. A fill is put on that scale by its own bar's
+adjusted close over raw close. Adjusted prices are carried forward from the first bar, so what a
+position holds never has to be restated. What changes a position:
+
+| Event | `entry_price` | `bars_held`, highest and lowest close |
+| --- | --- | --- |
+| Buying more | the average, weighted by shares | go on |
+| Selling a part | stays | go on |
+| Selling everything, then buying again | starts afresh | start afresh |
+| Split | stays, as the adjusted close does | go on |
+| Split that leaves less than one share, paid out in cash | the position has ended, as in a sale | |
+| Dividend | stays; the adjusted close counts it as a gain | go on |
+
+They follow the account's real fills: a late, missed or reduced order shows as what it became. A
+walk-forward test and every other run starts from cash, so with nothing held and nothing sold. A
+paper account is replayed from its first session at each update and knows the same after a
+restart. The engine keeps the average price and the bar numbers and hands them over when they
+change; the rest is worked out beside the strategy, from the bars it already has
+(`State` in `engine/sandbox/strategy.py`).
+
 `simulate` raises `RuleBreach` with the bar, rule and detail. `check_constraints` runs
 the same simulation and returns these fields on the first breach with `permitted=False`.
 Negative weights, non-finite weights, unknown or non-tradeable names, and totals above
