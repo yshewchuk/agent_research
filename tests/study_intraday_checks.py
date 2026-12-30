@@ -59,6 +59,7 @@ DAILY_STRENGTHS = (0.08, 0.12, 0.16, 0.24, 0.32)
 EACH = 20                            # strategies on one market
 LOOSE = 1.0                          # below this t-statistic no candidate for the screen would let a strategy through
 OPEN_WIDE = {"screen": {"min_t": -100.0}, "evidence": {"threshold": 0.0, "min_position_changes": 0}}
+REAL = (0, 0.5, 1, 1.5, 2, math.inf)  # the report's groups of planted effects, by their yearly edge over its spread
 SHARES = (0.25, 0.5)                 # parts of the development edge assumed to carry into the test
 
 
@@ -483,14 +484,24 @@ def report(folder: Path) -> str:
                 out.append(f"    t {min_t:.2f}, share {threshold:.2f}: {share_text(mine, lambda r: passes(r, min_t, threshold))}; "
                            f"{share_text(mine, lambda r: r in through and r['test_t'] >= bar)}")
     for part in ("daily-planted", "planted"):
+        sized: list = []                      # each row beside its kind's real edge: its mean over the markets, both blocks
         for kind in sorted({r["kind"] for r in of(part)}):
             for strength in sorted({r["strength"] for r in of(part, kind=kind)}):
                 mine = of(part, kind=kind, strength=strength)
-                ratio = np.mean([(r["ratio"] or 0, r["test_ratio"] or 0) for r in mine], axis=0)
-                line = f"  {part} {kind} {strength:.2f}: yearly edge over its spread {ratio[0]:.2f}, in the test {ratio[1]:.2f};"
-                for min_t in (2.0, 2.25, 2.5, 2.75):
-                    line += f" t {min_t:.2f}: {sum(passes(r, min_t, 0.2) for r in mine)}/{len(mine)}"
-                out.append(line + f"; over the bar {sum(passes(r, 2.0, 0.2) and r['test_t'] >= bar for r in mine)}")
+                ratio = float(np.mean([(r["ratio"] or 0, r["test_ratio"] or 0) for r in mine]))
+                sized += [(ratio, r) for r in mine]
+                line = f"  {part} {kind} {strength:.2f}: yearly edge over its spread {ratio:.2f};"
+                for threshold in (0.0, 0.2, 0.25, 0.3):
+                    line += f" share {threshold:.2f}: {sum(passes(r, 2.0, threshold) for r in mine)}/{len(mine)}"
+                out.append(line)
+        for low, high in zip(REAL, REAL[1:]):
+            mine = [r for ratio, r in sized if low <= ratio < high]
+            if not mine:
+                continue
+            out.append(f"  {part}, real edge over its spread {low} to {high}: over the final bar {share_text(mine, lambda r: r['test_t'] >= bar)}")
+            for min_t, threshold in ((2.0, 0.2), (2.0, 0.25), (2.0, 0.3), (2.5, 0.2)):
+                out.append(f"    t {min_t:.2f}, share {threshold:.2f}: through gates 1 to 5 {share_text(mine, lambda r: passes(r, min_t, threshold))}; "
+                           f"and over the final bar {share_text(mine, lambda r: passes(r, min_t, threshold) and r['test_t'] >= bar)}")
     return "\n".join(out)
 
 

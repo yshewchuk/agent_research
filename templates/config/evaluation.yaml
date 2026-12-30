@@ -77,7 +77,7 @@ intraday:
   evidence:
     alpha_holdout: 0.10
     edge_share: 0.25
-    threshold: 0.20
+    threshold: 0.25                # the daily 0.20 lets more worthless strategies through on this track
     min_position_changes: 30       # expected sessions with a fill in the final test
     samples: 2000
     max_holdout_bars: 12600
