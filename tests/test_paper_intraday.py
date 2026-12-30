@@ -58,7 +58,7 @@ SIGNAL = '''def signal(data):
 '''
 
 
-def approve(world, code=DAILY, verdict="holdout_not_released", seen=SEEN, test_end=TEST_END, fund="FABLE-01", **more) -> str:
+def approve(world, code=DAILY, verdict="holdout_not_released", seen=SEEN, test_end=TEST_END, fund="FABLE-01", night=0.0, **more) -> str:
     """A submitted strategy of the track with an evaluation that went through gates 1 to 5."""
     names = {}
     exec(compile(code, "<strategy>", "exec"), names)
@@ -72,11 +72,11 @@ def approve(world, code=DAILY, verdict="holdout_not_released", seen=SEEN, test_e
     world.monkeypatch.setattr("engine.paper_intraday.sandbox_factory", paper.sandbox_factory)          # the stand-in the kit put there
     spec["checksum"] = code_checksum(code, spec["params"], signals, spec)
     sid = world.ledger.write_strategy(spec, code)[0]["strategy_id"]
-    evaluate(world, sid, verdict, test_end, fund)
+    evaluate(world, sid, verdict, test_end, fund, night)
     return sid
 
 
-def evaluate(world, sid, verdict="holdout_not_released", test_end=TEST_END, fund="FABLE-01"):
+def evaluate(world, sid, verdict="holdout_not_released", test_end=TEST_END, fund="FABLE-01", night=0.0):
     tested = verdict == "tested"
     gates = [{"name": name, "passed": True, "checks": [], "numbers": {}}
              for name in ("account_fit", "audit", "stress", "screen", "evidence")]
@@ -88,7 +88,7 @@ def evaluate(world, sid, verdict="holdout_not_released", test_end=TEST_END, fund
         "strategy_id": sid, "checksum": world.ledger.read_strategy(sid)["checksum"], "verdict": verdict, "claim": "return",
         "store": "intraday", "holdout_released": tested, "failure_category": None,
         "holdout": {"last_day": str(test_end), "bars": 9},
-        "sizes_by_time_of_day": {"78": {"inside": {fund: inside}, "carried": {fund: [0.0] * 78}}},
+        "sizes_by_time_of_day": {"78": {"inside": {fund: inside}, "carried": {fund: [0.0] * 77 + [night]}}},
         "thresholds": {"bars_per_year": 252, "edge": {"min_block_bars": 10}, "evidence": {"edge_share": 0.5}},
         "report": {"gates": gates, "verdict": verdict, "holdout_released": tested}})
 
@@ -188,9 +188,6 @@ def test_steps_one_session_at_a_time_give_the_account_of_one_run(world, tmp_path
     assert all(d["shares"].get("FABLE-02") for d in nights) and any(d["interest"] for d in nights)
     assert any(f["decided"][:10] < d["day"] for d in nights for f in d["fills"])         # an order that waited overnight
     assert not any(n["kind"] == "revision" for n in world.followed(sids[1]).notes)
-    # what it holds over night is also spread over day and night, and the page has a row for it (engine/gates/whole_day.py)
-    assert all("spread_over_day_and_night" in d["comparisons"] for d in nights)
-    assert world.page().count("| The same holding spread over day and night, without costs, return |") == 1
     # only days written before the next open count as recorded in time
     assert [d["in_time"] for d in nights] == [True] * 6
     assert [d["in_time"] for d in other.followed(sids[1]).days] == [False] * 5 + [True]
@@ -324,17 +321,19 @@ def test_the_page_shows_what_was_done_and_nothing_to_place(world):
 SPREAD = "The same holding spread over the session, without costs"
 
 
-def growth_of(world, days, weight) -> list[float]:
-    """The equity after each day of a mix that holds `weight` of FABLE-01 from each open to the close, from the lake's own bars."""
+def growth_of(days, weight, night=0.0) -> list[float]:
+    """The equity after each day of a mix that holds `weight` of FABLE-01 from each open to the close and `night` of it to the next
+    open, from the lake's own bars."""
     five = MARKET[0]
-    equity, out = 100_000.0, []
+    equity, out, last = 100_000.0, [], None
     for day in days:
         bars = five[(five["date"] == day) & (five["ticker"] == "FABLE-01")]
         assert len(bars) == 78
         opens, closes = bars["open"].to_numpy(), bars["close"].to_numpy()
         # the account's first session is measured from the close of its first bar
         moves = np.concatenate([closes / opens - 1, opens[1:] / closes[:-1] - 1])[1 if day == days[0] else 0:]
-        equity *= np.prod(1 + weight * moves)
+        equity *= np.prod(1 + weight * moves) * (1 if last is None else 1 + night * (opens[0] / last - 1))
+        last = closes[-1]
         out.append(equity)
     return out
 
@@ -346,13 +345,28 @@ def test_the_spread_holding_is_worked_out_from_the_sizes_of_the_evaluation(world
     for day in DAYS[:3]:
         world.evening(day)
     days = world.followed(sid).days
-    by_hand = growth_of(world, DAYS[:3], 0.25 * 68 / 78)
+    by_hand = growth_of(DAYS[:3], 0.25 * 68 / 78)
     found = [d["comparisons"]["spread_over_session"]["equity"] for d in days]
     cash = [d["comparisons"]["cash"]["equity"] / 100_000 for d in days]
     assert found == pytest.approx([e * c for e, c in zip(by_hand, cash)], rel=1e-4)
     assert found != pytest.approx([d["comparisons"]["fair_mix"]["equity"] for d in days], rel=1e-6)
     assert "spread_over_day_and_night" not in days[0]["comparisons"]                 # nothing is carried over night
     row = next(line for line in world.page().splitlines() if line.startswith(f"| {SPREAD}, return"))
+    assert row.count(f"{found[-1] / 100_000 - 1:+.2%}") == 2
+
+
+def test_what_is_held_over_night_is_also_spread_over_day_and_night(world):
+    """A quarter in FABLE-01 in 68 of the 78 bars and over the 1,050 minutes of the night is 0.25 x (5 x 68 + 1050) / 1440 all the time."""
+    sid = world.approve(night=0.25)
+    world.follow(sid)
+    for day in DAYS[:3]:
+        world.evening(day)
+    size = 0.25 * (5 * 68 + 1050) / 1440
+    days = world.followed(sid).days
+    found = [d["comparisons"]["spread_over_day_and_night"]["equity"] for d in days]
+    cash = [d["comparisons"]["cash"]["equity"] / 100_000 for d in days]
+    assert found == pytest.approx([e * c for e, c in zip(growth_of(DAYS[:3], size, size), cash)], rel=2e-4)
+    row = next(line for line in world.page().splitlines() if line.startswith("| The same holding spread over day and night, without costs, return"))
     assert row.count(f"{found[-1] / 100_000 - 1:+.2%}") == 2
 
 
