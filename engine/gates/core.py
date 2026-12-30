@@ -11,6 +11,11 @@ reads, or the signal's stand-in, has had a value and every fund it may hold has 
 worked out once, before gate 1, and kept as `Evaluation.measured_from`. The holdout run starts
 on the holdout's first bar, or later by the same rule when a fund it may hold is first priced
 inside the holdout; the holdout gate reports it as `first_bar`.
+
+A strategy on five-minute bars (`Subject.timing`) goes through the same gates. One session is then the
+unit of every count, return and t-statistic, its benchmark is the cost-free mix at its average weights
+by time of day, and the thresholds are those of the `intraday` section (docs/intraday-design.md,
+"Decided in slice 4"). It makes the `return` claim only.
 """
 from __future__ import annotations
 
@@ -26,21 +31,25 @@ from engine.sandbox.market import MarketData
 from engine.sim.accounting import Inputs, RuleBreach, Simulation, simulate
 from engine.sim.benchmarks import compare_with_benchmarks
 from engine.sim.constraints import check_constraints
-from engine.sim.decisions import DecisionSource, InProcessSource, Params
+from engine.sim.decisions import DecisionSource, InProcessSource, Params, close_source
 from engine.sim.declared import undeclared_numbers
 from engine.sim.funds import FundRecord
 from engine.sim.measured import funds_from, may_hold
+from engine.sim.schedule import MAX_OPEN_OFFSET, Schedule
 from engine.sim.stats import stats
+from engine.sim.time_of_day import Comparison as TimeOfDayMix
+from engine.sim.time_of_day import buy_hold, time_of_day
 from .claims import CLAIMS, FALLING, LOWER_RISK, RETURN, Z90, Comparison, compare
 from .claims import figures as claim_figures
 from .costs import break_even_cost, scale_costs
-from .edge import Edge, average_weights, daily_returns, edge_of, fair_benchmark, resampled_outcomes
+from .edge import (Edge, average_weights, daily_returns, days_in, days_with_fills, edge_of, fair_benchmark,
+                   resampled_outcomes)
 from .jobs import ASKED, Judge
 from .outlook import development_edge, evidence, family_tests, holdout_bar, position_changes, screen
 from .outlook import z_upper  # noqa: F401 - re-exported
 from .plain_rule import compare_plain
 from .risk import checked, maximum_risk, within
-from .settings import resolve_settings
+from .settings import SESSIONS, for_sessions, resolve_settings
 
 # A fresh decision source, with fresh strategy state, for these parameter values on this market.
 SourceFactory = Callable[[Params, MarketData], DecisionSource]
@@ -63,8 +72,17 @@ NO_TESTS_LEFT = "tests_left"
 FUNDS_CHECK = "funds_named_by_signals"
 # the check of the falling-markets claim that the market fell often enough: the verdict is insufficient evidence
 TOO_FEW_DECLINES = "enough_declines"
+FIVE_MINUTE_CLAIM = ("on five-minute bars only the claim `return` is checked so far, and no maximum risk can be declared; "
+                     "the other claims need measures of their own there")
 # the check on the maximum risk a strategy declared, added wherever a simulation could pass it
 RISK_CHECK = "maximum_risk"
+
+
+@dataclass(frozen=True)
+class Timing:
+    """When a five-minute strategy is asked to decide, and how many bars its orders then take to place."""
+    schedule: Schedule
+    placement_bars: int
 
 
 @dataclass(frozen=True)
@@ -92,6 +110,11 @@ class Subject:
     # the bar it is compared with, and how many of the holdout's first bars the source can have seen
     discount: float = 0.0
     seen_bars: int = 0
+    # five-minute bars only, and what makes a strategy one of that track
+    timing: Timing | None = None
+    # checks of the audit gate that only the wiring can make (engine/evaluation.py), each with the fields of any
+    # other check; called when the gate is reached
+    audit_checks: Callable[[], list[dict]] | None = None
 
 
 @dataclass(frozen=True)
@@ -112,6 +135,9 @@ class Evaluation:
     # maximum risk for each period reached (engine.gates.risk.maximum_risk), whatever was declared
     maximum_risk: dict = field(default_factory=dict)
     plain_rule: dict = field(default_factory=dict)  # owner only, for the lower-risk claim
+    # five-minute bars: the strategy's average weights by time of day in development, which its final test and
+    # its paper account are compared with (engine.sim.time_of_day.Sizes.as_dict)
+    sizes: dict = field(default_factory=dict)
 
     def as_dict(self) -> dict:
         return _plain({"verdict": self.verdict, "failure": self.failure, "gates": self.gates,
@@ -162,7 +188,9 @@ def cut_inputs(inputs: Inputs, stop: int) -> Inputs:
     if type(stop) is not int or not 0 < stop <= len(m):
         raise ValueError("the cut must leave at least one bar")
     market = MarketData(m.keys[:stop].copy(), m.calendar, m.symbols,
-                        {k: v[:stop].copy() for k, v in m.arrays.items()}, m.store_kind)
+                        {k: v[:stop].copy() for k, v in m.arrays.items()}, m.store_kind,
+                        clock=None if m.clock is None else {k: v[:stop].copy() for k, v in m.clock.items()},
+                        placement_bars=m.placement_bars)
     splits = {bar: dict(events) for bar, events in inputs.splits.items() if bar < stop}
     return Inputs(market, inputs.tradeable, splits, dict(inputs.costs), inputs.cash_returns[:stop].copy())
 
@@ -175,7 +203,16 @@ def _extends(full: Inputs, development: Inputs) -> bool:
             or not np.array_equal(full.cash_returns[:n], development.cash_returns)
             or {k: v for k, v in full.splits.items() if k < n} != development.splits):
         return False
+    if a.interval != b.interval or any(not np.array_equal(a.clock[k][:n], b.clock[k]) for k in b.clock or ()):
+        return False
     return all(np.array_equal(a.arrays[k][:n], b.arrays[k], equal_nan=True) for k in b.arrays)
+
+
+def days_of(market: MarketData, start: int = 0) -> int:
+    """The days of a market from bar `start` on: its bars, or its sessions on five-minute bars."""
+    if market.clock is None:
+        return len(market) - start
+    return len(np.unique(market.clock["session"][start:]))
 
 
 def _constraint_limit(constraints: Mapping) -> int:
@@ -269,6 +306,7 @@ class _Run:
     funds: FundRecord | None = None
     start: int = 0                   # the first measured bar of the development inputs
     comparison: Comparison | None = None     # the base run beside its fair benchmark
+    mix: Simulation | TimeOfDayMix | None = None     # that benchmark
     figures: dict = field(default_factory=dict)
     risks: dict = field(default_factory=dict)        # maximum risk for each period reached
     plain_rule: dict = field(default_factory=dict)
@@ -277,6 +315,22 @@ class _Run:
 
     def __post_init__(self):
         self.judge = Judge(self.subject.claim, self.settings, self.benchmark_fund, self.starting_cash)
+
+    @property
+    def intraday(self) -> bool:
+        return self.subject.timing is not None
+
+    @property
+    def unit(self) -> str:
+        """What the gates count, in words."""
+        return "sessions" if self.intraday else "bars"
+
+    def timing(self, late: int = 0) -> dict:
+        """simulate's options for when orders are decided and filled, every fill `late` bars later."""
+        if self.intraday:
+            timing = self.subject.timing
+            return {"schedule": timing.schedule, "placement_bars": timing.placement_bars + late}
+        return {"fill_delay": late} if late else {}
 
     @property
     def other_claim(self) -> bool:
@@ -288,19 +342,25 @@ class _Run:
         made = self.subject.make_source(chosen, self.development.market if market is None else market)
         return made if self.funds is None else self.funds.guard(made)
 
-    def run(self, params=None, inputs: Inputs | None = None, **options) -> Simulation:
+    def run(self, params=None, inputs: Inputs | None = None, late: int = 0, **options) -> Simulation:
         """A simulation from the first measured bar, unless `start` says otherwise."""
         inputs = self.development if inputs is None else inputs
         options.setdefault("start", self.start)
-        return simulate(inputs, self.source(params, inputs.market), starting_cash=self.starting_cash, **options)
+        source = self.source(params, inputs.market)
+        try:
+            return simulate(inputs, source, starting_cash=self.starting_cash, **self.timing(late), **options)
+        finally:
+            close_source(source)
 
     def edge_of(self, run: Simulation, inputs: Inputs | None = None) -> Edge:
         """The edge over the fixed mix at this run's own average weights, on the same inputs and
         costs and from the run's own first bar."""
         return edge_of(run, self.mix_of(run, inputs), self.block, self.settings["bars_per_year"])
 
-    def mix_of(self, run: Simulation, inputs: Inputs | None = None) -> Simulation:
+    def mix_of(self, run: Simulation, inputs: Inputs | None = None) -> Simulation | TimeOfDayMix:
         """The fixed mix at this run's own average weights, on its inputs and from its first bar."""
+        if self.intraday:
+            return time_of_day(self.development if inputs is None else inputs, run)
         return fair_benchmark(self.development if inputs is None else inputs, average_weights(run),
                               starting_cash=self.starting_cash, start=run.start,
                               every=self.settings["edge"]["fixed_mix_every_bars"])
@@ -374,8 +434,12 @@ def _measured_from(r: _Run) -> int:
 
 def _account_fit(r: _Run) -> dict:
     try:
-        result = check_constraints(r.development, r.source(), r.constraints, starting_cash=r.starting_cash,
-                                   start=r.start)
+        source = r.source()
+        try:
+            result = check_constraints(r.development, source, r.constraints, starting_cash=r.starting_cash,
+                                       start=r.start, **r.timing())
+        finally:
+            close_source(source)
         r.first = result.run
     except Exception as exc:
         return _gate("account_fit", [_check("account_rules", False, "the strategy runs and every order is "
@@ -389,7 +453,7 @@ def _audit(r: _Run) -> dict:
     tolerance = s["audit"]["tolerance"]
     try:
         first = r.first                 # a fresh run of the same parameters on the same bars and limits
-        second = r.run(max_orders_per_week=r.limit)
+        second = r.run(max_orders_per_week=r.limit, enforce_flat=True)
     except Exception as exc:
         return _gate("audit", [_check("repeatable", False, "two fresh runs of the frozen parameters complete "
                                       "and agree exactly", **_error(exc))])
@@ -423,22 +487,28 @@ def _audit(r: _Run) -> dict:
             checks.append(_check("declared_numbers", not found, "no numbers outside the parameter declaration "
                                  "other than 0, 1 and -1", undeclared=found))
 
+    if r.subject.audit_checks is not None:
+        checks.extend(_check(c["name"], c["passed"], c["rule"], **c.get("numbers", {})) for c in r.subject.audit_checks())
+
     r.base = first
     dev = development_edge(first, r.development, starting_cash=r.starting_cash, settings=s)
-    r.weights, holding, r.block, r.edge = dev.weights, dev.holding_period, dev.block, dev.edge
+    r.weights, holding, r.block, r.edge, r.mix = dev.weights, dev.holding_period, dev.block, dev.edge, dev.mix
     r.comparison = compare(first, dev.mix, r.block, s)
     r.figures["development"] = r.judge.figures(r.comparison, first, dev.mix, r.development, r.block)
-    r.risks["development"] = maximum_risk(first, r.development, s)
+    if not r.intraday:                  # a terrible day is not measured on five-minute bars yet
+        r.risks["development"] = maximum_risk(first, r.development, s)
+        checks.extend(_risk_check(r, r.risks["development"]["highest"], "in development"))
     if r.subject.claim == LOWER_RISK and r.for_report:
         r.plain_rule["development"] = compare_plain(first, r.development, r.comparison.block, s, r.limit)
-    checks.extend(_risk_check(r, r.risks["development"]["highest"], "in development"))
     more = {}
+    if r.intraday:
+        more = {"counted_in": r.unit, "five_minute_bars": len(first.equity),
+                "longest_holding_sessions": dev.mix.holding_sessions}
     if r.other_claim:
         r.found = r.measured(first, dev.mix)
         more = {r.subject.claim: r.found.numbers}
-    fill_bars = len({f.bar for f in first.fills})
     return _gate("audit", checks, final_equity=rerun["final_equity"], total_return=rerun["total_return"],
-                 orders=rerun["orders"], bars=len(first.equity), bars_with_fills=fill_bars,
+                 orders=rerun["orders"], bars=days_in(first), bars_with_fills=days_with_fills(first),
                  average_weights=r.weights, holding_period_bars=holding, block_bars=r.block,
                  edge=r.edge.numbers(), **more)
 
@@ -464,23 +534,44 @@ def _replay(r: _Run, kind: str, value) -> tuple:
     if kind == "costs":
         return r.try_reading(inputs=scale_costs(r.development, value))
     if kind == "late":
-        return r.try_reading(fill_delay=value)
+        return r.try_reading(late=value)
     if kind == "missed":
         return r.try_reading(missed_orders=st["missed_order_probability"], missed_seed=[st["seed"], value])
     return _nearby(r, {**r.subject.declared, value[0]: value[1]})
+
+
+class Replays:
+    """The planned replays as one function of a plan's item, which `side_by_side` calls. It cannot be sent to another
+    process, but `sent()` can, and `apart(inputs, make_source, sent, item)` there does the same."""
+
+    def __init__(self, r: _Run):
+        self.run = r
+
+    def __call__(self, item: tuple) -> tuple:
+        r = self.run
+        mine = dataclasses.replace(r, risks={}, funds=None if r.funds is None else FundRecord(r.funds.allowed))
+        mine.judge = r.judge                       # with what it has worked out so far
+        return _replay(mine, *item), mine.risks.get("stress"), None if mine.funds is None else mine.funds.breach
+
+    def sent(self) -> _Run:
+        """The run without the market and the strategy's source, which the other process has, and without its results."""
+        subject = dataclasses.replace(self.run.subject, make_source=None, audit_checks=None)
+        return dataclasses.replace(self.run, subject=subject, development=None, side_by_side=_one_after_another,
+                                   **dict.fromkeys(("first", "base", "comparison", "mix", "found")), figures={}, risks={}, plain_rule={})
+
+
+def apart(inputs: Inputs, make_source: Callable[[Params], DecisionSource], sent: _Run, item: tuple) -> tuple:
+    """A task of engine/sim/processes.py: one replay in a process of its own."""
+    subject = dataclasses.replace(sent.subject, make_source=lambda params, _market: make_source(params))
+    return Replays(dataclasses.replace(sent, subject=subject, development=inputs))(item)
 
 
 def _replays(r: _Run, plan: list[tuple]) -> list[tuple]:
     """The results of the planned replays, in order. Each starts from cash with a fresh strategy, so they
     may run side by side, in other processes too. What a replay notes down (the maximum risk and a fund
     outside the allowed ones) comes back with its result and is put together in the order of the plan."""
-    def alone(item):
-        mine = dataclasses.replace(r, risks={}, funds=None if r.funds is None else FundRecord(r.funds.allowed))
-        mine.judge = r.judge                       # with what it has worked out so far
-        return _replay(mine, *item), mine.risks.get("stress"), None if mine.funds is None else mine.funds.breach
-
     results = []
-    for result, highest, breach in r.side_by_side(alone, plan):
+    for result, highest, breach in r.side_by_side(Replays(r), plan):
         results.append(result)
         if highest is not None:
             r.risks["stress"] = max(highest, r.risks.get("stress", 0.0))
@@ -498,7 +589,8 @@ def _stress(r: _Run) -> dict:
     multiples = [m for m in st["cost_multiples"] if m != 1]
     seeds = st["missed_order_seeds"]
     neighbours = _neighbours(r.subject.declared, st["nearby_steps"])
-    plan = [*(("costs", m) for m in multiples), ("late", st["fill_delay_bars"]), *(("missed", i) for i in range(seeds)),
+    late = st["fill_delay_bars"] if r.intraday else [st["fill_delay_bars"]]
+    plan = [*(("costs", m) for m in multiples), *(("late", bars) for bars in late), *(("missed", i) for i in range(seeds)),
             *(("nearby", (name, value)) for name, value, _steps in neighbours)]
     replays = iter(_replays(r, plan))              # taken below in the order of the plan
 
@@ -511,9 +603,15 @@ def _stress(r: _Run) -> dict:
     checks.append(_check("costs", at_pass is not None and at_pass.holds,
                          f"{asked} at {st['cost_pass_multiple']:g} times spread and slippage", runs=rows))
 
-    found, numbers = next(replays)
-    checks.append(_check("late_fills", found is not None and found.holds,
-                         f"{asked} with every order filled {st['fill_delay_bars']} bar(s) late", **numbers))
+    if r.intraday:
+        rows = [{"bars_late": bars, "positive": found is not None and found.holds, **numbers}
+                for bars, (found, numbers) in zip(late, replays)]
+        checks.append(_check("late_fills", all(row["positive"] for row in rows), f"{asked} with every order filled "
+                             f"{' and '.join(map(str, late))} five-minute bar(s) later", delays=rows))
+    else:
+        found, numbers = next(replays)
+        checks.append(_check("late_fills", found is not None and found.holds,
+                             f"{asked} with every order filled {st['fill_delay_bars']} bar(s) late", **numbers))
 
     rows, held = [], 0
     for _ in range(seeds):
@@ -569,8 +667,9 @@ def _stress(r: _Run) -> dict:
     if r.for_report:
         # the base run is the strategy's side: the audit has just found that a fresh run agrees with it exactly
         try:
-            report = compare_with_benchmarks(r.development, r.base, benchmark_fund=r.benchmark_fund,
-                                             starting_cash=r.starting_cash, max_orders_per_week=r.limit)
+            report = _beside(r) if r.intraday else compare_with_benchmarks(
+                r.development, r.base, benchmark_fund=r.benchmark_fund, starting_cash=r.starting_cash,
+                max_orders_per_week=r.limit)
             report = {name: {k: v for k, v in result.items() if k != "by_year"} for name, result in report.items()}
         except Exception as exc:
             report = _error(exc)
@@ -578,10 +677,32 @@ def _stress(r: _Run) -> dict:
     checks.append(_check("benchmarks", base.holds, rule, fair_benchmark_weights=r.weights,
                          **{f"base_{key}": base.size}, report=report))
 
+    if r.intraday:
+        checks.append(_short_days(r))
     if r.subject.max_risk is not None:
         checks.extend(_risk_check(r, r.risks.pop("stress", 0.0), "with dearer, late and missed orders"))
     checks.extend(_slow_strategy_checks(r))
     return _gate("stress", checks)
+
+
+def _beside(r: _Run) -> dict:
+    """The accounts a five-minute strategy is shown beside: its benchmark fund bought and held, and its own mix."""
+    held = buy_hold(r.development, r.benchmark_fund, r.start, starting_cash=r.starting_cash,
+                    placement_bars=r.subject.timing.placement_bars, max_orders_per_week=r.limit)
+    return {"strategy": stats(r.base), "buy_and_hold": stats(held), "time_of_day": r.mix.stats}
+
+
+def _short_days(r: _Run) -> dict:
+    """The edge with the short sessions left out. There are only a few a year, so what they paid is shown and
+    not judged; whether the strategy copes with them is judged in the first gate, which runs them all."""
+    clock, start = r.development.market.clock, r.base.start
+    _, first = np.unique(clock["session"][start:], return_index=True)
+    short = (clock["since_open"] + clock["to_close"])[start + first] < MAX_OPEN_OFFSET
+    per_year = r.settings["bars_per_year"]
+    without, on_them = (dataclasses.replace(r.edge, returns=r.edge.returns[which]) for which in (~short, short))
+    return _check("short_days", without.mean > 0, "edge positive with the short sessions left out",
+                  short_sessions=int(short.sum()), annual_edge=without.annual_mean,
+                  short_sessions_add_a_year=float(on_them.returns.sum() / len(short) * per_year))
 
 
 def _numbers(result: dict) -> dict:
@@ -624,10 +745,11 @@ def _discounted(r: _Run) -> str:
     return f" + {r.subject.discount:.4g} for the bars its web source can have seen" if r.subject.discount else ""
 
 
-def _parts_figures(r: _Run, run: Simulation, comparison: Comparison) -> None:
+def _parts_figures(r: _Run, full: Inputs, run: Simulation, comparison: Comparison) -> None:
     """The holdout's figures before and after the date of an idea from the web, apart; they decide nothing."""
-    # a return needs two closes, and the holdout run can start after the holdout's first bar
-    cut = r.subject.seen_bars - (run.start - len(r.development.market)) - 1
+    # a return needs two closes, except on five-minute bars, and the holdout run can start after the holdout's first bar
+    skipped = days_of(full.market, len(r.development.market)) - days_in(run)
+    cut = r.subject.seen_bars - skipped - (0 if r.intraday else 1)
     if r.subject.seen_bars:
         for name, part in (("holdout_seen", slice(None, max(0, cut))), ("holdout_after", slice(max(0, cut), None))):
             c = dataclasses.replace(comparison, strategy=comparison.strategy[part], mix=comparison.mix[part], cash=comparison.cash[part],
@@ -656,7 +778,7 @@ def _evidence(r: _Run, holdout_bars: int) -> dict:
                f"z(1 - {ev['alpha_holdout']:g} / {shows['holdout_runs_including_this']}){_discounted(r)} is at least "
                f"{ev['threshold']:g}", **_numbers(shows)),
         _check("position_changes", changes["passed"],
-               f"expected bars with a fill in the holdout at least {ev['min_position_changes']}", **_numbers(changes)),
+               f"expected {r.unit} with a fill in the holdout at least {ev['min_position_changes']}", **_numbers(changes)),
     ])
 
 
@@ -681,7 +803,7 @@ def _outcome(r: _Run, checks: list[dict], run: Simulation, k: int) -> dict:
 
     The yearly result is the mean daily edge over a year; for lower risk the difference of the compounded yearly returns, and
     for falling markets the growth beyond the mix during the declines, spread over all years."""
-    found, years = r.figures["holdout"], len(run.equity) / r.settings["bars_per_year"]
+    found, years = r.figures["holdout"], days_in(run) / r.settings["bars_per_year"]
     d, declines = found["difference"], found["declines"]
     if r.subject.claim == LOWER_RISK:
         result, reach = d["yearly_return"], d["yearly_return_range_90"]
@@ -703,16 +825,22 @@ def _holdout(r: _Run, full: Inputs) -> dict:
     # measure from. From a later bar when a fund it may hold is first priced inside the holdout.
     start = max(cap, _funds_from(r, full))
     try:
-        run = r.run(inputs=full, start=start, max_orders_per_week=r.limit)
+        run = r.run(inputs=full, start=start, max_orders_per_week=r.limit, enforce_flat=True)
     except Exception as exc:
         return _gate("holdout", [_check("account_rules", False, "the holdout run completes within the account "
                                         "rules", **_error(exc))])
-    mix = fair_benchmark(full, r.weights, starting_cash=r.starting_cash, start=start,
-                         every=r.settings["edge"]["fixed_mix_every_bars"])
+    if r.intraday:
+        mix = time_of_day(full, run, r.mix.sizes)      # the average weights of development, fixed before the test
+        beyond = r.mix.sizes.weight_beyond(full, run)
+    else:
+        mix = fair_benchmark(full, r.weights, starting_cash=r.starting_cash, start=start,
+                             every=r.settings["edge"]["fixed_mix_every_bars"])
+        beyond = sum(weight for fund, weight in average_weights(run).items() if not r.weights.get(fund))
     edge = edge_of(run, mix, r.block, r.settings["bars_per_year"])
     t = edge.t
     summary = stats(run)
-    r.risks["holdout"] = maximum_risk(run, full, r.settings)
+    if not r.intraday:
+        r.risks["holdout"] = maximum_risk(run, full, r.settings)
     if r.subject.claim == LOWER_RISK:
         r.plain_rule["holdout"] = compare_plain(run, full, r.comparison.block, r.settings, r.limit,
                                                 r.plain_rule["development"])
@@ -720,14 +848,25 @@ def _holdout(r: _Run, full: Inputs) -> dict:
         return _claim_holdout(r, full, run, bar, k, summary)
     comparison = compare(run, mix, r.block, r.settings)
     r.figures["holdout"] = r.judge.figures(comparison, run, mix, full, r.block)
-    _parts_figures(r, run, comparison)
+    _parts_figures(r, full, run, comparison)
     checks = _as_strength([_check("edge_t", t is not None and t >= bar,
                                   f"holdout edge t-statistic at least z(1 - "
                                   f"{r.settings['evidence']['alpha_holdout']:g} / {k}){_discounted(r)}",
                                   bar=bar, fair_benchmark_weights=r.weights, **edge.numbers())])
-    return _gate("holdout", [*checks, *_risk_check(r, r.risks["holdout"]["highest"], "in the test")],
-                 first_bar=start, bars=len(run.equity), orders=summary["orders"],
-                 total_return=summary["total_return"], max_drawdown=summary["max_drawdown"], **_outcome(r, checks, run, k))
+    outcome = _outcome(r, checks, run, k)
+    if not r.intraday:
+        checks.extend(_risk_check(r, r.risks["holdout"]["highest"], "in the test"))
+    return _gate("holdout", checks, first_bar=start, bars=days_in(run), orders=summary["orders"],
+                 total_return=summary["total_return"], max_drawdown=summary["max_drawdown"], **outcome, **_beyond_the_mix(beyond, r))
+
+
+def _beyond_the_mix(weight: float, r: _Run) -> dict:
+    """How much of the account the test held on average where the mix, which has the average weights of development, holds
+    only cash; and what that means, where it is not nothing."""
+    where = "funds or in sessions of a length" if r.intraday else "funds"
+    note = (f"on average {weight:.2%} of the account was in {where} that the strategy never held in development; the mix holds "
+            "cash there, so what those holdings earned beyond cash counts as edge")
+    return {"held_beyond_the_mix": weight, **({"note": note} if weight else {})}
 
 
 def _claim_holdout(r: _Run, full: Inputs, run: Simulation, bar: float, k: int, summary: dict) -> dict:
@@ -738,7 +877,7 @@ def _claim_holdout(r: _Run, full: Inputs, run: Simulation, bar: float, k: int, s
     mix = r.mix_of(run, full)
     comparison = compare(run, mix, r.block, r.settings)
     r.figures["holdout"] = r.judge.figures(comparison, run, mix, full, r.block)
-    _parts_figures(r, run, comparison)
+    _parts_figures(r, full, run, comparison)
     checks = _as_strength(_rule_checks(r.judge.rules(r.measured(run, mix, full), bar, holdout=True)))
     multiple = r.settings["stress"]["cost_pass_multiple"]
     dear = scale_costs(full, multiple)
@@ -763,8 +902,8 @@ def evaluate(subject: Subject, development: Inputs, *, release_holdout: Callable
     """Run the gates in order and stop at the first failure.
 
     `development` must end at the development cap; use cut_inputs. `holdout_bars` is the
-    length of the holdout that release_holdout would add; the evidence check needs it before
-    the holdout is touched. release_holdout returns the full inputs, development bars first.
+    length of the holdout that release_holdout would add, in sessions on five-minute bars; the evidence
+    check needs it before the holdout is touched. release_holdout returns the full inputs, development bars first.
     It is called at most once, and only when gates 1 to 5 have passed and the family has a test
     left (fewer than holdout.max_tests_per_family earlier holdout runs; otherwise the verdict is
     insufficient evidence, with the holdout gate's check NO_TESTS_LEFT). If it raises
@@ -805,8 +944,14 @@ def evaluate(subject: Subject, development: Inputs, *, release_holdout: Callable
     s = resolve_settings(settings)
     if subject.claim not in CLAIMS:
         raise ValueError(f"the claim must be one of {', '.join(CLAIMS)}, not {subject.claim!r}")
-    # the thresholds in force are those that decide something for this claim
-    shown = {k: v for k, v in s.items() if k not in (*CLAIMS, "maximum_risk") or k == subject.claim}
+    if (subject.timing is None) != (development.market.clock is None):
+        raise ValueError("a strategy has a timing exactly when it runs on five-minute bars")
+    if subject.timing is not None:
+        if subject.claim != RETURN or subject.max_risk is not None:
+            raise ValueError(FIVE_MINUTE_CLAIM)
+        s = for_sessions(s)
+    # the thresholds in force are those that decide something for this claim on this track
+    shown = {k: v for k, v in s.items() if k not in (*CLAIMS, "maximum_risk", SESSIONS) or k == subject.claim}
     if "plain_mix" in shown.get(subject.claim, {}):
         # which funds these are is for the owner: on a disguised store it would tell a fund's kind
         shown[subject.claim] = {k: v for k, v in shown[subject.claim].items() if k != "plain_mix"}
@@ -831,9 +976,10 @@ def evaluate(subject: Subject, development: Inputs, *, release_holdout: Callable
                 costs = next(c["numbers"] for c in gate["checks"] if c["name"] == "costs")
                 costs.update(break_even_cost(development, lambda _params: r.source(), claim=subject.claim, start=r.start,
                                              starting_cash=starting_cash, settings=s, base_edge=r.edge.annual_mean,
-                                             runs=costs["runs"]))
+                                             runs=costs["runs"], timing=r.timing()))
         return Evaluation(verdict, failure, _plain(gates), shown, released, r.start, subject.claim, _plain(r.figures),
-                          _plain(r.risks), _plain(r.plain_rule))
+                          _plain(r.risks), _plain(r.plain_rule),
+                          r.mix.sizes.as_dict() if isinstance(r.mix, TimeOfDayMix) else {})
 
     def failed(gate):
         return {"gate": gate["name"], "checks": [c["name"] for c in gate["checks"] if c["passed"] is False]}
@@ -869,7 +1015,7 @@ def evaluate(subject: Subject, development: Inputs, *, release_holdout: Callable
         gate = _gate("holdout", [_check(exc.check["name"], False, exc.check["rule"], **exc.check.get("numbers", {}))])
         gates.append(gate)
         return finish(REJECTED, failed(gate), released=True)
-    if not _extends(full, development) or len(full.market) - len(development.market) != holdout_bars:
+    if not _extends(full, development) or days_of(full.market, len(development.market)) != holdout_bars:
         raise ValueError("the released inputs must be the development inputs followed by holdout_bars more bars")
     gate = _with_funds_check(r, _holdout(r, full))
     gates.append(gate)

@@ -241,7 +241,7 @@ Order of slices, each its own pull request:
 1. **Data layer.** Download and curated monthly files (pull request 14).
 2. **Finder tools on five-minute bars.** The store as numbered bars with their times, so `explore`, `chart`, `test_signal` and registration work as they do on daily bars. Measurements resample whole sessions, because 78 bars of one day move together; confirmation on the signal-test block.
 3. **Backtests.** The simulator on five-minute bars: orders counted per week of sessions, costs, cash interest once per session, and enough speed for a ten-year run inside the sandbox's limits.
-4. **Evaluation.** Session blocks for every t-statistic, a benchmark that holds the same funds at the same times of day, and calibration on made-up markets before any real strategy test.
+4. **Evaluation.** Session blocks for every t-statistic, a benchmark that holds the same funds at the same times of day, and calibration on made-up markets before any real strategy test. The checks are decided in `docs/intraday-design.md`, "Decided in slice 4".
 
 ### Deferred during the first real runs (2026-12-21)
 

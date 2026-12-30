@@ -132,6 +132,7 @@ class Seen:
             return REJECTED
 
         class Run:                                 # what the count of position changes reads
+            interval = "1d"
             fills = [type("Fill", (), {"bar": int(b)}) for b in np.flatnonzero(traded)]
             equity = self.daily
         found = evidence(edge, Run, HOLDOUT_BARS, 0, settings, quick_search=True)

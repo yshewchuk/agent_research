@@ -13,6 +13,9 @@ from engine.instance import TEMPLATES
 
 # Keys of evaluation.yaml that the wiring (engine/evaluation.py) reads, not the gates.
 NOT_THRESHOLDS = ("holdout_last_day", "agent_may_release_holdout")
+# The section with the five-minute track's own settings, under the names of the daily ones. A bar there is a
+# session. What it does not hold (the yearly count, the audit's tolerance, the tests a family gets) is shared.
+SESSIONS = "intraday"
 # Settings that no longer exist. An instance made before they were retired still has them in its
 # evaluation.yaml; they are ignored, so it keeps starting. `trials` held the alpha of the trial
 # adjustment, which the screen replaced.
@@ -26,6 +29,7 @@ def _defaults() -> dict:
     settings = yaml.safe_load((TEMPLATES / "config" / "evaluation.yaml").read_text())
     for key in NOT_THRESHOLDS:
         settings.pop(key, None)
+        settings[SESSIONS].pop(key, None)
     return settings
 
 
@@ -57,6 +61,12 @@ def resolve_settings(overrides: Mapping | None = None) -> dict:
     return settings
 
 
+def for_sessions(settings: Mapping) -> dict:
+    """Resolved settings as the gates use them for a five-minute strategy: its own section in place of the
+    daily one."""
+    return {**{k: v for k, v in settings.items() if k != SESSIONS}, **settings[SESSIONS]}
+
+
 def in_store(settings: Mapping, names: Mapping[str, str]) -> dict:
     """The settings with every fund named as the store names it (`names`: configured fund -> the store's name).
     A fund the store does not hold is left out. A plain mix that needs one is left empty, so that a
@@ -77,36 +87,46 @@ def _check(s: dict) -> None:
         if type(value) is not int or value < low:
             raise ValueError(f"evaluation setting {name} must be a whole number of at least {low}")
 
+    def gates(s, at=""):
+        """What each track has settings of its own for."""
+        count(s["edge"]["min_block_bars"], f"{at}edge.min_block_bars")
+        low, high = s["edge"]["holding_period_bars"]
+        if not 1 <= low <= high:
+            raise ValueError(f"evaluation setting {at}edge.holding_period_bars must be [low, high] with 1 <= low <= high")
+        st = s["stress"]
+        if not st["cost_multiples"] or st["cost_pass_multiple"] not in st["cost_multiples"]:
+            raise ValueError(f"evaluation setting {at}stress.cost_pass_multiple must be one of {at}stress.cost_multiples")
+        fraction(st["missed_order_probability"], f"{at}stress.missed_order_probability")
+        count(st["missed_order_seeds"], f"{at}stress.missed_order_seeds")
+        fraction(st["missed_order_pass_share"], f"{at}stress.missed_order_pass_share")
+        count(st["resampling_samples"], f"{at}stress.resampling_samples")
+        if not set(st["nearby_positive_steps"]) <= set(st["nearby_steps"]):
+            raise ValueError(f"evaluation setting {at}stress.nearby_positive_steps must be among {at}stress.nearby_steps")
+        for step in st["nearby_steps"]:
+            fraction(step, f"{at}stress.nearby_steps", 0.0, 0.99)
+        fraction(st["nearby_median_share"], f"{at}stress.nearby_median_share", 0.0, 10.0)
+        screen = s["screen"]["min_t"]
+        if isinstance(screen, bool) or not isinstance(screen, (int, float)) or not math.isfinite(screen):
+            raise ValueError(f"evaluation setting {at}screen.min_t must be a number")
+        ev = s["evidence"]
+        fraction(ev["alpha_holdout"], f"{at}evidence.alpha_holdout", 1e-12, 0.5)
+        fraction(ev["edge_share"], f"{at}evidence.edge_share")
+        fraction(ev["threshold"], f"{at}evidence.threshold")
+        count(ev["min_position_changes"], f"{at}evidence.min_position_changes", 0)
+        count(ev["samples"], f"{at}evidence.samples")
+        count(ev["max_holdout_bars"], f"{at}evidence.max_holdout_bars", 2)
+
     count(s["bars_per_year"], "bars_per_year")
-    count(s["edge"]["min_block_bars"], "edge.min_block_bars")
     count(s["edge"]["fixed_mix_every_bars"], "edge.fixed_mix_every_bars")
-    low, high = s["edge"]["holding_period_bars"]
-    if not 1 <= low <= high:
-        raise ValueError("evaluation setting edge.holding_period_bars must be [low, high] with 1 <= low <= high")
     fraction(s["audit"]["tolerance"], "audit.tolerance")
-    st = s["stress"]
-    if not st["cost_multiples"] or st["cost_pass_multiple"] not in st["cost_multiples"]:
-        raise ValueError("evaluation setting stress.cost_pass_multiple must be one of stress.cost_multiples")
-    count(st["fill_delay_bars"], "stress.fill_delay_bars")
-    fraction(st["missed_order_probability"], "stress.missed_order_probability")
-    count(st["missed_order_seeds"], "stress.missed_order_seeds")
-    fraction(st["missed_order_pass_share"], "stress.missed_order_pass_share")
-    count(st["resampling_samples"], "stress.resampling_samples")
-    if not set(st["nearby_positive_steps"]) <= set(st["nearby_steps"]):
-        raise ValueError("evaluation setting stress.nearby_positive_steps must be among stress.nearby_steps")
-    for step in st["nearby_steps"]:
-        fraction(step, "stress.nearby_steps", 0.0, 0.99)
-    fraction(st["nearby_median_share"], "stress.nearby_median_share", 0.0, 10.0)
-    screen = s["screen"]["min_t"]
-    if isinstance(screen, bool) or not isinstance(screen, (int, float)) or not math.isfinite(screen):
-        raise ValueError("evaluation setting screen.min_t must be a number")
-    ev = s["evidence"]
-    fraction(ev["alpha_holdout"], "evidence.alpha_holdout", 1e-12, 0.5)
-    fraction(ev["edge_share"], "evidence.edge_share")
-    fraction(ev["threshold"], "evidence.threshold")
-    count(ev["min_position_changes"], "evidence.min_position_changes", 0)
-    count(ev["samples"], "evidence.samples")
-    count(ev["max_holdout_bars"], "evidence.max_holdout_bars", 2)
+    gates(s)
+    count(s["stress"]["fill_delay_bars"], "stress.fill_delay_bars")
+    gates(s[SESSIONS], f"{SESSIONS}.")
+    delays = s[SESSIONS]["stress"]["fill_delay_bars"]
+    if not isinstance(delays, list) or not delays:
+        raise ValueError(f"evaluation setting {SESSIONS}.stress.fill_delay_bars must be a list of whole numbers")
+    for delay in delays:
+        count(delay, f"{SESSIONS}.stress.fill_delay_bars")
     count(s["holdout"]["max_tests_per_family"], "holdout.max_tests_per_family")
     risk = s["lower_risk"]
     fraction(risk["min_reduction"], "lower_risk.min_reduction", 0.0, 0.99)

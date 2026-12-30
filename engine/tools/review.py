@@ -79,6 +79,8 @@ def read_submission(ctx, args):
         signals.append(item)
     result = {key: spec[key] for key in ("strategy_id", "title", "description", "rationale", "params")}
     result.update(claim=claim_of(spec), max_risk=spec.get("max_risk"), code=code["strategy"], signals=signals, trials_behind=trials_behind(ctx.ledger, spec))
+    if spec.get("interval") == "5m":
+        result.update({key: spec[key] for key in ("interval", "schedule", "placement_bars")})
     if spec.get("stand_ins"):
         # {signal: its stand-in}: the code may read the stand-in only where the signal has no value
         result["stand_ins"] = spec["stand_ins"]

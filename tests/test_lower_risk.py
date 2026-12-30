@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 import yaml
 
+from engine.evaluation import evaluation_config
 from engine.gates import LOWER_RISK, RETURN, claim_of, evaluate, render, resolve_settings
 from engine.gates.claims import (Comparison, _shrunk, figure_lines, figures, lower_risk_evidence, may_be_given_up, return_slack, rules,
                                  stands)
@@ -306,8 +307,7 @@ def test_an_older_instance_works_with_the_defaults_and_the_upgrade_adds_them(res
     given = old.pop("lower_risk")
     old["evidence"]["threshold"] = 0.33                              # an owner's own choice stays
     f.write_text(yaml.safe_dump(old))
-    thresholds = {k: v for k, v in old.items() if k not in ("holdout_last_day", "agent_may_release_holdout")}
-    assert resolve_settings(thresholds)["lower_risk"] == given
+    assert evaluation_config(research_instance)[0]["lower_risk"] == given
     (report,) = [r for r in inspect_instance(research_instance).configs if r.name == "evaluation.yaml"]
     assert {s.path for s in report.missing_settings} == {f"lower_risk.{k}" for k in given}
     apply_upgrade(research_instance)

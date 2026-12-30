@@ -11,6 +11,8 @@ from engine.agents.toolserver import ToolSession, tool_definitions
 from engine.cli import main
 from engine.config import ConfigError, Instance
 from engine.evaluation import EvaluationError, checked_spec, evaluate_strategy
+from engine.gates import default_settings, development_edge
+from engine.gates.settings import for_sessions
 from engine.intraday import developer_settings, session_schedule
 from engine.intraday_market import Fund, make_market, write_market
 from engine.ledger import Ledger
@@ -22,13 +24,18 @@ from engine.sim.schedule import parse_schedule
 from engine.sim.time_of_day import session_returns, time_of_day
 from engine.sim.walkforward import session_windows, walk_forward_sessions
 from engine.storage import open_storage
-from engine.tools.intraday import _beside, _edge, _stress
+from engine.tools.intraday import _beside, _edge_of, _stress
 from engine.tools.strategies import cash_returns, code_checksum
 from tests.stores import set_config
 from tests.test_sim_intraday import ScriptedDecisions, make_simple_5m
 
 SUPPORT = lockdown.support()
 sandbox = pytest.mark.skipif(not SUPPORT["ok"], reason="requires the locked-down strategy runner")
+SETTINGS = for_sessions(default_settings())
+
+
+def measured(data, run):
+    return development_edge(run, data, starting_cash=run.starting_cash, settings=SETTINGS)
 
 
 def market(first, last, prices, costs=None, **events):
@@ -77,9 +84,24 @@ def test_overnight_missing_open_events_and_long_holdings():
     run = simulate(data, ScriptedDecisions({0: {"A": 1}}), schedule=["open+1"], starting_cash=10000)
     mix = time_of_day(data, run)
     assert np.max(np.abs(mix.returns)) < 1e-12
-    edge = _edge(session_returns(run), mix)
-    assert edge["block_sessions"] == len(run.session_equity) > 10
-    assert edge["t"] is None
+    edge = _edge_of(measured(data, run))
+    # bought once and never sold: held twice as long as the 17 sessions there are, by what it traded
+    assert edge["longest_holding_sessions"] == len(run.session_equity) == 17
+    assert edge["block_sessions"] == 34 and edge["t"] is None
+
+
+def test_the_block_follows_the_average_holding_and_not_the_longest():
+    # always in the fund, with a quarter of the money moved out and in again on alternate days: sizes by a forecast
+    first, last = date(2023, 1, 3), date(2023, 12, 29)
+    n = len(session_schedule(first, last)["key"])
+    path = 100 * np.exp(np.cumsum(np.random.default_rng(1).normal(0, .001, n)))
+    data = market(first, last, [(p, p) for p in path])
+    asked = parse_schedule(["open+6"]).resolve(data.market)
+    run = simulate(data, ScriptedDecisions({int(b): {"A": (.9, .65)[i % 2]} for i, b in enumerate(asked)}),
+                   schedule=["open+6"], starting_cash=100_000)
+    edge = _edge_of(measured(data, run))
+    assert edge["longest_holding_sessions"] == edge["sessions"] == len(run.session_equity)
+    assert edge["block_sessions"] == 10 and edge["t"] is not None
 
 
 def test_flat_breach_stops_constraints_before_a_later_order_limit_breach():
@@ -125,13 +147,12 @@ def test_the_blocks_beside_the_time_of_day_mix_are_measured_as_the_outlook_measu
 
     options = dict(starting_cash=10000, schedule=schedule, placement_bars=1)
     full = simulate(data, make({}), **options)
-    whole = time_of_day(data, full)
-    outlook = _edge(session_returns(full), whole)
+    dev = measured(data, full)
+    whole, outlook = dev.mix, _edge_of(dev)
 
     def beside(windows):
         wf = walk_forward_sessions(data, make, {}, windows=windows, start=0, max_orders_per_week=None, **options)
-        mixes = [time_of_day(data, b.run) for b in wf.blocks]
-        return _beside(m, full, whole, wf, mixes, 10000)
+        return _beside(m, full, dev, wf, [measured(data, b.run) for b in wf.blocks], 10000)
 
     # one block over the full period is the outlook's own measure of it
     found = beside([(0, len(m), 0)])
@@ -165,7 +186,7 @@ def test_last_bar_edge_and_five_session_windfall_do_not_survive_stress():
     options = dict(starting_cash=10000, schedule=schedule, placement_bars=1)
     run = simulate(data, make({}), **options)
     assert not run.fills
-    stress = _stress(data, make, {}, options, 1, run, time_of_day(data, run))
+    stress = _stress(data, make, {}, options, SETTINGS, 1, run, measured(data, run))
     assert stress["immediate"]["flat_breaches"] > 0
     assert stress["immediate"]["total_return"] > 0
     assert stress["two_bars_later"]["total_return"] == 0
@@ -184,7 +205,7 @@ def test_last_bar_edge_and_five_session_windfall_do_not_survive_stress():
     run = simulate(data, make({}), **options)
     # Whole shares bought at 100 each day, with the unspent balance held in cash.
     assert run.session_equity.iloc[:5].tolist() == [11000, 12100, 13310, 14640, 16100]
-    stress = _stress(data, make, {}, options, 1, run, time_of_day(data, run))
+    stress = _stress(data, make, {}, options, SETTINGS, 1, run, measured(data, run))
     assert stress["without_best_five"]["total_return"] == pytest.approx(0)
 
 
@@ -205,7 +226,7 @@ def test_random_selection_has_no_edge_over_many_histories():
         # Earlier entry than exit, allowing the entry to fill first.
         targets = {int(e - 4): {"A": 1} for e in picked} | {int(e - 2): {} for e in picked}
         run = simulate(data, ScriptedDecisions(targets), schedule=["close-4", "close-2"], starting_cash=1e6)
-        edge = _edge(session_returns(run), time_of_day(data, run))
+        edge = _edge_of(measured(data, run))
         scores.append(edge["t"])
         means.append(edge["annual_edge"])
     assert abs(np.mean(means)) < .025 and abs(np.mean(scores)) < .35
@@ -333,7 +354,7 @@ def test_scripted_developer_submits_and_traces(developer, capsys):
     assert spec["placement_bars"] == 1 and spec["development"] == result
     for key, val in [("placement_bars", 0), ("interval", "1d"), ("schedule", dict(spec["schedule"], flat=False))]:
         assert spec["checksum"] != code_checksum(code, spec["params"], spec["signals"], dict(spec, **{key: val}))
-    with pytest.raises(EvaluationError, match="not been calibrated"):
+    with pytest.raises(EvaluationError, match="is not after the seen-through day"):       # this market ends there
         evaluate_strategy(inst, sid)
     assert not ledger.holdout_releases()
     assert ledger.run_totals(rid)["trials"] == 5
@@ -342,7 +363,7 @@ def test_scripted_developer_submits_and_traces(developer, capsys):
     assert main(["trace", *args, "--strategy", sid]) == 0
     assert main(["run", "list", *args]) == 0
     page = capsys.readouterr().out
-    assert "time_of_day" in page and "uncalibrated" in page and "--role evaluator" not in page
+    assert "time_of_day" in page and "--store intraday --role evaluator" in page
 
 
 @sandbox

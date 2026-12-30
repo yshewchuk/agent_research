@@ -78,6 +78,8 @@ def render(evaluation: Evaluation | Mapping) -> str:
                 lines.append("      " + ", ".join(flat))
             for row in numbers.get("runs", []):
                 lines.append(f"      costs x{_number(row.get('multiple'))}: {_reading(row, claim)}")
+            for row in numbers.get("delays", []):
+                lines.append(f"      {_number(row['bars_late'])} bar(s) later: {_reading(row, claim)}")
             for row in numbers.get("neighbours", []):
                 step = "whole-number step" if row.get("whole_number_step") else "/".join(
                     f"{s:+.0%}" for s in row["steps"])

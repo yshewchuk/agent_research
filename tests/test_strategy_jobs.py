@@ -11,6 +11,7 @@ import pandas as pd
 import pytest
 import yaml
 
+from engine.evaluation import evaluation_config
 from engine.gates import FALLING, RETURN, STEADY, CannotJudge, Subject, in_store, render, resolve_settings
 from engine.gates import declines, steady
 from engine.gates.calibration import TargetSource
@@ -285,8 +286,7 @@ def test_an_older_instance_works_with_the_defaults_and_the_upgrade_adds_them(res
     old, sections = yaml.safe_load(f.read_text()), ("steady_growth", "falling_markets", "maximum_risk")
     given = {name: old.pop(name) for name in sections}
     f.write_text(yaml.safe_dump(old))
-    thresholds = {k: v for k, v in old.items() if k not in ("holdout_last_day", "agent_may_release_holdout")}
-    assert {name: resolve_settings(thresholds)[name] for name in sections} == given
+    assert {name: evaluation_config(research_instance)[0][name] for name in sections} == given
     (report,) = [r for r in inspect_instance(research_instance).configs if r.name == "evaluation.yaml"]
     missing = {s.path for s in report.missing_settings}
     assert {"steady_growth.plain_mix", "falling_markets.min_fall", "maximum_risk.kind_of_fund"} <= missing

@@ -341,16 +341,7 @@ def list_universe(ctx: RunContext, args: dict) -> Reply:
     if ctx.interval == "5m":
         return Reply(result=_intraday_universe(ctx))
     if ctx.role == "evaluator":
-        view = _developer_universe(ctx)
-        view["interface"].pop("explore_and_chart")
-        view["interface"].pop("study")
-        view["limits"].pop("study")
-        view["gates"] = ("The six gates run in order with fixed thresholds. They check account fit, audit, "
-                         "stress, screen, evidence and finally the one-time holdout, and judge the claim the "
-                         "strategy makes and no other. "
-                         "Only the owner's settings can permit a holdout release.")
-        view["counting"] = "Every evaluator call is logged and counts zero trials."
-        return Reply(result=view)
+        return Reply(result=_for_evaluator(_developer_universe(ctx)))
     if ctx.role == "developer":
         return Reply(result=_developer_universe(ctx))
     symbols = _symbols(ctx, tradeable_symbols(ctx))
@@ -396,6 +387,19 @@ def list_universe(ctx: RunContext, args: dict) -> Reply:
     return Reply(result=result)
 
 
+def _for_evaluator(view: dict) -> dict:
+    """A developer's view for an evaluator, who studies nothing and is told of the gates."""
+    view["interface"].pop("explore_and_chart")
+    view["interface"].pop("study")
+    view["limits"].pop("study")
+    view["gates"] = ("The six gates run in order with fixed thresholds. They check account fit, audit, "
+                     "stress, screen, evidence and finally the one-time holdout, and judge the claim the "
+                     "strategy makes and no other. "
+                     "Only the owner's settings can permit a holdout release.")
+    view["counting"] = "Every evaluator call is logged and counts zero trials."
+    return view
+
+
 def _intraday_universe(ctx: RunContext) -> dict:
     """Describe the same clock to both roles, with each role's own account or outcomes."""
     from ..intraday import BARS_NOTE
@@ -409,6 +413,8 @@ def _intraday_universe(ctx: RunContext) -> dict:
             "sessions": len(bars_per_session), "short_sessions": int((bars_per_session < 78).sum())}
     if ctx.role == "developer":
         return _intraday_developer(ctx, bars, interface)
+    if ctx.role == "evaluator":
+        return _for_evaluator(_intraday_developer(ctx, bars, interface))
     return {
         "store_kind": ctx.store_kind,
         "store_note": "Symbols identify funds and bar ends use calendar dates and New York time.",

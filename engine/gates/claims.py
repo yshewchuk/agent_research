@@ -81,10 +81,14 @@ class Comparison:
 def compare(run: Simulation, mix: Simulation, block: int, settings: Mapping) -> Comparison:
     """`block` is the evaluation's own block length; the claim's is never shorter than
     `lower_risk.min_block_bars`, because calm and wild stretches last for months."""
-    return Comparison(daily_returns(run), daily_returns(mix), run.cash_returns.to_numpy(float)[1:],
+    if run.interval == "5m":              # the mix is cost-free and has no account of its own
+        cash, mix_fullest = run.session_cash_returns, None
+    else:
+        cash, mix_fullest = run.cash_returns[1:], float(mix.weights.sum(axis=1).max())
+    return Comparison(daily_returns(run), daily_returns(mix), cash.to_numpy(float),
                       max(block, settings["lower_risk"]["min_block_bars"]), settings["bars_per_year"],
                       *(settings["lower_risk"][k] for k in ("return_weight", "return_slack_errors", "max_return_slack")),
-                      float(run.weights.sum(axis=1).max()), float(mix.weights.sum(axis=1).max()))
+                      float(run.weights.sum(axis=1).max()), mix_fullest)
 
 
 def may_be_given_up(mix_return, change, weight: float):

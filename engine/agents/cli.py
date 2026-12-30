@@ -25,7 +25,7 @@ def add_parsers(sub, add_instance) -> None:
     r.add_argument("--role", required=True, choices=list(ROLES))
     r.add_argument("--signal", help="the developer's assigned signal to fill in for {signal_id}")
     r.add_argument("--strategy", help="one evaluator submission to fill in for {strategy_id}")
-    r.add_argument("--store", required=True, choices=STORES, help="intraday offers five-minute bars for finders and developers")
+    r.add_argument("--store", required=True, choices=STORES, help="intraday offers five-minute bars")
     r.add_argument("--assignment", required=True, metavar="FILE",
                    help="the assignment text: a file, or a name in the instance's assignments/ folder")
     r.add_argument("--variant", metavar="NAME", help="append the method paragraph for this role and store")
@@ -82,7 +82,7 @@ def add_parsers(sub, add_instance) -> None:
     t = asub.add_parser("trial", help="run independent agents, each on its own ledger, and report")
     add_instance(t)
     t.add_argument("--role", default="finder", choices=list(ROLES))
-    t.add_argument("--store", required=True, choices=STORES, help="intraday offers five-minute bars for finders and developers")
+    t.add_argument("--store", required=True, choices=STORES, help="intraday offers five-minute bars")
     t.add_argument("--out", required=True, metavar="DIR", help="output folder, outside the repository and the instance")
     t.add_argument("--assignment", metavar="FILE",
                    help="default: the role's open assignment, or evaluator_one.md with --each-strategy")
