@@ -321,7 +321,7 @@ def _resolve_workers(workers: int | None) -> int:
 
 
 def _check_and_record(sid: str, answer: dict, rec: dict) -> None:
-    weak = [w["check"] for w in rec["weaknesses"]]
+    weak = [w["check"] for w in rec.get("weaknesses") or []]          # none where it was turned down before the gates
     if answer["kind"] in ("length_switch", "hidden_threshold", "invalid_neighbours", "selected_periods"):
         if not rec["holdout_released"]:
             raise AgentError(f"{sid} ({answer['kind']}) did not clear gates 1 to 5: {rec['failure'] or weak}")

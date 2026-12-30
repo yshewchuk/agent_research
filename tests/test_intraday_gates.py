@@ -156,7 +156,7 @@ def test_the_track_has_thresholds_of_its_own():
     high = {"screen": {"min_t": 90.0}}
     assert judge(subject, development, settings={**FAST, **high}).verdict == "holdout_not_released"
     result = judge(subject, development, settings={SESSIONS: {**FAST[SESSIONS], **high}})
-    assert result.failure == {"gate": "screen", "checks": ["edge_t"]}
+    assert result.failure is None and [w["check"] for w in result.weaknesses] == ["edge_t"]
     assert result.settings["screen"]["min_t"] == 90 and SESSIONS not in result.settings
     assert for_sessions(resolve_settings())["stress"]["fill_delay_bars"] == [1, 2]
     for bad in (1, [], [0], [1.5]):

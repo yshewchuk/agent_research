@@ -78,7 +78,7 @@ def recomputed(errors, late=False, **options):
 def test_a_shortened_history_that_the_machine_stopped_is_tried_once_more_after_the_others():
     changes, asked = recomputed({5: [TIME]}, again=True)
     assert changes == {} and sorted(asked) == [3, 5, 5, 7] and asked[-1] == 5
-    changes, asked = recomputed({5: [TIME]}, late=True, again=True)
+    changes, asked = recomputed({7: [TIME]}, late=True, again=True)
     assert changes["sig-0001"]["bars_differing"] == 8                              # the second try is compared as well
     with pytest.raises(NotFinished):
         recomputed({5: [TIME, TIME]}, again=True)

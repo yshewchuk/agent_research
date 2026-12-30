@@ -320,16 +320,18 @@ def test_a_strategy_with_a_fault_in_its_test_is_not_followed(world, name):
         paper.follow(world.inst, sid, "why not", clock=lambda: world.at(HOLDOUT))
 
 
-def test_a_tested_strategy_still_needs_the_five_gates_before(world):
+def test_a_record_whose_gates_do_not_fit_its_verdict_is_not_followed(world):
     sid = world.untested()
     found = copy.deepcopy(WITHOUT_FAULT["today, clear"][0])
     ev = world.ledger.evaluations(sid)[0]
-    ev["report"]["gates"][4]["passed"] = False
+    kept = copy.deepcopy(ev["report"]["gates"][:-1])
+    ev["report"]["gates"][1]["checks"].append({"name": "repeatable", "passed": False, "numbers": {}})
     world.ledger.write_evaluation(ev)
-    gates = [*ev["report"]["gates"][:-1], found["report"]["gates"][-1]]
-    world.ledger.write_evaluation({**ev, "verdict": "tested", "holdout_released": True, "report": {**found["report"], "gates": gates}})
-    with pytest.raises(EvaluationError, match="all five gates"):
-        paper.follow(world.inst, sid, "why not", clock=lambda: world.at(HOLDOUT))
+    # one with a fault in the audit, and one without its evidence gate
+    for gates in ([*ev["report"]["gates"][:-1], found["report"]["gates"][-1]], [*kept[:-1], found["report"]["gates"][-1]]):
+        world.ledger.write_evaluation({**ev, "verdict": "tested", "holdout_released": True, "report": {**found["report"], "gates": gates}})
+        with pytest.raises(EvaluationError, match="does not fit its verdict"):
+            paper.follow(world.inst, sid, "why not", clock=lambda: world.at(HOLDOUT))
 
 
 # ---------- the benchmarks that read verdicts ----------

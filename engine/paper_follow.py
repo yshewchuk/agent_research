@@ -8,7 +8,7 @@ from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
 from .evaluation import EvaluationError
-from .gates import GATES, NO_TESTS_LEFT, NOT_FINISHED, NOT_RELEASED, PASSED, REJECTED, TESTED, read_verdict
+from .gates import GATES, NO_TESTS_LEFT, NOT_FINISHED, NOT_RELEASED, PASSED, REJECTED, TESTED, read, read_verdict
 from .ledger import Ledger
 from .sessions import EXCHANGE_TZ, next_session
 from .util import parse_date
@@ -56,7 +56,8 @@ def check_evaluation(ledger: Ledger, spec: dict, evaluation: dict) -> None:
         raise EvaluationError("the evaluation does not match the frozen strategy and checksum")
     report = evaluation.get("report") or {}
     gates = {g["name"]: g for g in report.get("gates") or []}
-    if tuple(gates) != GATES[:len(gates)] or report.get("holdout_released") is not released or report.get("verdict") != verdict:
+    if (tuple(gates) != GATES[:len(gates)] or report.get("holdout_released") is not released or report.get("verdict") != verdict
+            or read(evaluation).faults):
         raise EvaluationError("the report of the latest evaluation does not fit its verdict")
     if not released and any(c["name"] != NO_TESTS_LEFT for c in gates.get(GATES[-1], {"checks": []})["checks"]):
         raise EvaluationError("the latest evaluation shows results of a holdout that was not released")
