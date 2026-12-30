@@ -831,9 +831,11 @@ def _holdout(r: _Run, full: Inputs) -> dict:
                                         "rules", **_error(exc))])
     if r.intraday:
         mix = time_of_day(full, run, r.mix.sizes)      # the average weights of development, fixed before the test
+        beyond = r.mix.sizes.weight_beyond(full, run)
     else:
         mix = fair_benchmark(full, r.weights, starting_cash=r.starting_cash, start=start,
                              every=r.settings["edge"]["fixed_mix_every_bars"])
+        beyond = sum(weight for fund, weight in average_weights(run).items() if not r.weights.get(fund))
     edge = edge_of(run, mix, r.block, r.settings["bars_per_year"])
     t = edge.t
     summary = stats(run)
@@ -855,7 +857,16 @@ def _holdout(r: _Run, full: Inputs) -> dict:
     if not r.intraday:
         checks.extend(_risk_check(r, r.risks["holdout"]["highest"], "in the test"))
     return _gate("holdout", checks, first_bar=start, bars=days_in(run), orders=summary["orders"],
-                 total_return=summary["total_return"], max_drawdown=summary["max_drawdown"], **outcome)
+                 total_return=summary["total_return"], max_drawdown=summary["max_drawdown"], **outcome, **_beyond_the_mix(beyond, r))
+
+
+def _beyond_the_mix(weight: float, r: _Run) -> dict:
+    """How much of the account the test held on average where the mix, which has the average weights of development, holds
+    only cash; and what that means, where it is not nothing."""
+    where = "funds or in sessions of a length" if r.intraday else "funds"
+    note = (f"on average {weight:.2%} of the account was in {where} that the strategy never held in development; the mix holds "
+            "cash there, so what those holdings earned beyond cash counts as edge")
+    return {"held_beyond_the_mix": weight, **({"note": note} if weight else {})}
 
 
 def _claim_holdout(r: _Run, full: Inputs, run: Simulation, bar: float, k: int, summary: dict) -> dict:
