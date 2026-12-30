@@ -871,3 +871,9 @@ def test_the_study_asks_the_evidence_check_as_it_is_now():
     z = study._norm_dev(env.sig_arrays[signal])
     found = study._backtest(env, lambda: study._BandSource(z, env.target, 1.0, enter=0.1, exit_=-0.1, weight=0.8), STEADY, shows=True)
     assert 0 <= found["development"]["outlook"]["evidence"]["share"] <= 1
+
+
+def test_the_study_puts_a_strategy_that_is_too_dear_lower_by_its_weakest_result(tmp_path):
+    study._weakest_market((tmp_path, "m01", "too_costly", 6, 1, RETURN))
+    row, = study.both_lists(tmp_path / f"m01-{RETURN}.json")
+    assert "costs" in row["weaknesses"] and not row["passed"] and row["now"] < 0 < row["before"] and row["later"] < 0

@@ -129,7 +129,7 @@ Ranges come from drawing whole markets again, since strategies of one market sha
 nothing of a job. The benchmark holds no final test and no paper account, so the check covers only the development side of the formula.
 Nothing in the folder is changed.
 
-**What it said on 120 made-up markets with simulated developers** (`tests/study_rank_strategies.py bench`, two seeds, no model): the list did
+**What it said on 120 made-up markets with simulated developers** (`tests/study_rank_strategies.py bench`, two seeds, no model), when it still counted the average of the settings: the list did
 not beat the simple orders. Rank correlation with what came later, 90% ranges in brackets:
 
 | | This list | Development alone | Evidence check alone |
@@ -140,11 +140,32 @@ not beat the simple orders. Rank correlation with what came later, 90% ranges in
 | falling markets, all 16 | 0.73 (0.40 to 0.91) | 0.64 (0.28 to 0.85) | 0.02 (-0.37 to 0.43) |
 
 Over all return strategies the list is worse than the development result alone by 0.03 (0.01 to 0.06). Among those that passed, which is what the
-list holds, no difference can be told from luck. The gap comes mostly from the price of the risk, since what came later is the return
+list held then, no difference can be told from luck. The gap comes mostly from the price of the risk, since what came later is the return
 alone here: without it the list is about level (0.83). The start from the signals makes no difference for return (0.80 without it). For
 steady growth and falling markets the order is lower without it (0.52 and 0.60), on too few strategies to be sure. Effects do not fade in these
 markets, development is long and few versions are tried, so the development result is about as good as it can be. The settings were left as
 they are: they are not to be fitted to the markets of one benchmark.
+
+**Before and after 30 December 2026** (`tests/study_rank_strategies.py weakest`, no model). Until then the list held only strategies that passed
+every check, and its development result was the average of the submitted and the nearby settings. Now it holds every strategy without a
+fault, by the weakest result. Simulated developers handed in 127 return strategies on 51 made-up markets. They went through the real
+gates 1 to 5 and were then measured on 5,000 later days. 56 were worthless: they earned nothing over their mix there, or less. 90% ranges in brackets:
+
+| | Now: weakest result | Before: average of the settings | Difference |
+|---|---|---|---|
+| order, all 127 | **0.77** (0.66 to 0.83) | 0.68 (0.53 to 0.77) | +0.09 (0.01 to 0.20) |
+| order, the 59 that passed every check | 0.51 (0.33 to 0.66) | 0.52 (0.34 to 0.68) | -0.01 (-0.05 to 0.03) |
+| the first ten of each list, a year later on | +9.0 points | +9.0 points | 0.0 (-0.8 to 1.1) |
+| worthless ones among those ten | 0 | 0 | 0 |
+
+So the order is not worse, although the list now holds the worthless ones too: 4 of the 59 that passed every check were worthless, and 52 of the
+other 68. They stand low: 3 of the 56 are in the upper half of the list, where the average put 6. The gain over the average comes from
+strategies that are too dear to trade, which the average could not tell. The 14 with the weakness "dearer costs" lost 2.6 points a year
+later on, and the other 113 gained 3.1. The markets have the same limits as above: effects do not fade, and few versions are tried.
+
+For the other jobs nothing can be said yet. 30 more markets gave 12 lower-risk strategies on only 6 markets. All 12 were calmer than their mix later
+on, and neither list put them in the order of how much calmer: -0.52 (-0.94 to 0.37) now, -0.49 (-0.87 to 0.46) before. The difference is
+-0.03 (-0.25 to -0.01), on too few markets to go by. Steady growth and falling markets were not measured.
 
 ## The settings
 
@@ -161,10 +182,10 @@ equal results sharing one rank.
 | | Order | Off | Too high | In range |
 |---|---|---|---|---|
 | **the defaults** | 0.39 | 0.21 | +0.03 | 95% |
-| `development_year` 0.25 / 1 (default 0.5) | 0.39 / 0.38 | 0.21 / 0.23 | -0.03 / +0.10 | 95% / 88% |
+| `development_year` 0.25 / 1 (default 0.5) | 0.39 / 0.38 | 0.21 / 0.23 | -0.03 / +0.09 | 95% / 88% |
 | `caution` 5 / 20 (default 10) | 0.38 / 0.41 | 0.23 / 0.21 | +0.09 / -0.03 | 97% / 90% |
-| `picked` 0 / 1 (default 0.5) | 0.40 / 0.37 | 0.23 / 0.21 | +0.12 / -0.06 | 94% / 93% |
-| `support` 0 / 0.5 (default 0.3) | 0.35 / 0.41 | 0.22 / 0.22 | -0.07 / +0.10 | 92% / 95% |
+| `picked` 0 / 1 (default 0.5) | 0.40 / 0.37 | 0.23 / 0.21 | +0.11 / -0.06 | 94% / 93% |
+| `support` 0 / 0.5 (default 0.3) | 0.35 / 0.41 | 0.22 / 0.22 | -0.07 / +0.09 | 92% / 95% |
 | the development result alone | 0.34 | | | |
 | the signals alone | 0.33 | | | |
 
