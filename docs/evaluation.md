@@ -1068,7 +1068,8 @@ records and release rules. The reasons for each choice are in
 
 Everything here was measured on 30 December 2026 on made-up markets, never on a real strategy. A five-minute market has 1,510
 development sessions and a final test of 999. A daily one has 2,016 and 504. A worthless strategy is the best of 1 to 300 tries of one
-kind: one fund at fixed times, a pair, sizes by a volatility forecast, or positions held overnight and longer. A real one has a planted effect of a known size. The code is `tests/study_intraday_checks.py`. In brackets are 95% margins of
+kind: one fund at fixed times, a pair, sizes by a volatility forecast, or positions held overnight and longer. The best is chosen on
+the development sessions alone. A real one has a planted effect of a known size. The code is `tests/study_intraday_checks.py`. In brackets are 95% margins of
 error. Strategies of one market share its luck, so the margins of the real ones are somewhat too narrow.
 
 **Only one setting differs from the daily track: `evidence.threshold` is 0.25 and not 0.20.** The final test is long on this
@@ -1078,11 +1079,11 @@ How often a worthless strategy gets through:
 
 | | Five-minute, 0.25 | Five-minute, with the daily 0.20 | Daily |
 |---|---|---|---|
-| Gates 1 to 5 | 1 of 600, 0.2% (0.0% to 0.9%) | 16 of 600, 2.7% (1.6% to 4.3%) | 0 of 240 (0.0% to 1.6%) |
+| Gates 1 to 5 | 2 of 600, 0.3% (0.1% to 1.2%) | 17 of 600, 2.8% (1.8% to 4.5%) | 0 of 240 (0.0% to 1.6%) |
 | Gates 1 to 5 and then the final test's bar | 0 of 600 (0.0% to 0.6%) | 0 of 600 (0.0% to 0.6%) | 0 of 240 (0.0% to 1.6%) |
 
-The 16 were ten that hold overnight and six that size by a volatility forecast. No strategy with fixed times or a pair got through.
-Whether or not they passed the gates, 22 of 600 cleared the final bar, 3.7% (2.4% to 5.5%). On daily bars it was 19 of 240, 7.9% (5.1% to 12.0%).
+The 17 were ten that hold overnight and seven that size by a volatility forecast. No strategy with fixed times or a pair got through.
+Whether or not they passed the gates, 20 of 600 cleared the final bar, 3.3% (2.2% to 5.1%). On daily bars it was 19 of 240, 7.9% (5.1% to 12.0%).
 
 How often a real strategy gets through gates 1 to 5. The size is the yearly edge after costs over its yearly spread.
 The five-minute ones are of the four kinds above, on 24 markets. The daily ones are all of one kind, also on 24:
@@ -1098,8 +1099,8 @@ The 28 strong ones that were stopped are all pairs. Their edge is steady but sma
 the stress gate is for. Most of those that got through also cleared the final bar: 22 of 25 in the second row, and all in the last two.
 
 So 0.25 keeps worthless strategies out about as well as the daily track does, and lets at least as many modest real ones through.
-The price is plain: with 0.20 more modest real strategies would pass, and about one worthless strategy in forty.
-A stricter `screen.min_t` does less: with 2.5 and 0.20, 14 of 600 worthless ones still get through.
+The price is plain: with 0.20 more modest real strategies would pass, and about one worthless strategy in thirty-five.
+A stricter `screen.min_t` does less: with 2.5 and 0.20, 15 of 600 worthless ones still get through.
 
 ## The shared function: `engine.gates.outlook`
 
