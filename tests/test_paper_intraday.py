@@ -56,13 +56,47 @@ SIGNAL = '''def signal(data):
 '''
 
 
+def approve(world, code=DAILY, verdict="holdout_not_released", seen=SEEN, test_end=TEST_END, fund="FABLE-01", **more) -> str:
+    """A submitted strategy of the track with an evaluation that went through gates 1 to 5."""
+    names = {}
+    exec(compile(code, "<strategy>", "exec"), names)
+    signals = names.get("SIGNALS", [])
+    for _ in signals:
+        world.ledger.write_signal({"title": "made up", "store": "intraday", "seen_through": str(seen),
+                                  "outcome": {"kind": "forward_return", "symbol": "FABLE-01", "window": "to_close"}}, SIGNAL)
+    world.monkeypatch.setattr(ledger_module, "now_utc", lambda: "2026-02-01T15:00:00Z")
+    spec = {"title": "made up", "store": "intraday", "seen_through": str(seen), "params": names["PARAMS"], "signals": signals,
+            "status": "submitted", "interval": "5m", "schedule": read_schedule(code).as_dict(), "placement_bars": 1, **more}
+    world.monkeypatch.setattr("engine.paper_intraday.sandbox_factory", paper.sandbox_factory)          # the stand-in the kit put there
+    spec["checksum"] = code_checksum(code, spec["params"], signals, spec)
+    sid = world.ledger.write_strategy(spec, code)[0]["strategy_id"]
+    evaluate(world, sid, verdict, test_end, fund)
+    return sid
+
+
+def evaluate(world, sid, verdict="holdout_not_released", test_end=TEST_END, fund="FABLE-01"):
+    tested = verdict == "tested"
+    gates = [{"name": name, "passed": True, "checks": [], "numbers": {}}
+             for name in ("account_fit", "audit", "stress", "screen", "evidence")]
+    gates[1]["numbers"] = {"average_weights": {fund: 0.2}, "edge": {"annual_edge": 0.05, "t": 2.0, "returns": 1500}}
+    gates[2]["checks"] = [{"name": "benchmarks", "numbers": {}}]
+    gates.append({"name": "holdout", "passed": True if tested else None, "checks": [{"name": "edge_t", "passed": True}] if tested else []})
+    inside = [0.0] * 5 + [0.25] * 68 + [0.0] * 5
+    world.ledger.write_evaluation({
+        "strategy_id": sid, "checksum": world.ledger.read_strategy(sid)["checksum"], "verdict": verdict, "claim": "return",
+        "store": "intraday", "holdout_released": tested, "failure_category": None,
+        "holdout": {"last_day": str(test_end), "bars": 9},
+        "sizes_by_time_of_day": {"78": {"inside": {fund: inside}, "carried": {fund: [0.0] * 78}}},
+        "thresholds": {"bars_per_year": 252, "edge": {"fixed_mix_every_bars": 21}, "evidence": {"edge_share": 0.5}},
+        "report": {"gates": gates, "verdict": verdict, "holdout_released": tested}})
+
+
 class World(paperkit.World):
     def __init__(self, folder, monkeypatch):
         self.inst = Instance(init_instance(folder, "research"))
         self.ledger = Ledger(self.inst.ledger_dir)
         self.monkeypatch, self.now = monkeypatch, None
         self.runner = paperkit.in_process(monkeypatch)
-        monkeypatch.setattr("engine.paper_intraday.sandbox_factory", paper.sandbox_factory)
         self.store(TEST_END)
 
     def store(self, last, bars=None):
@@ -78,36 +112,10 @@ class World(paperkit.World):
         return self.update()
 
     def approve(self, code=DAILY, verdict="holdout_not_released", **more) -> str:
-        """A submitted strategy of the track with an evaluation that went through gates 1 to 5."""
-        names = {}
-        exec(compile(code, "<strategy>", "exec"), names)
-        signals = names.get("SIGNALS", [])
-        for _ in signals:
-            self.ledger.write_signal({"title": "made up", "store": "intraday", "seen_through": str(SEEN),
-                                      "outcome": {"kind": "forward_return", "symbol": "FABLE-01", "window": "to_close"}}, SIGNAL)
-        self.monkeypatch.setattr(ledger_module, "now_utc", lambda: "2026-02-01T15:00:00Z")
-        spec = {"title": "made up", "store": "intraday", "seen_through": str(SEEN), "params": names["PARAMS"], "signals": signals,
-                "status": "submitted", "interval": "5m", "schedule": read_schedule(code).as_dict(), "placement_bars": 1, **more}
-        spec["checksum"] = code_checksum(code, spec["params"], signals, spec)
-        sid = self.ledger.write_strategy(spec, code)[0]["strategy_id"]
-        self.evaluate(sid, verdict)
-        return sid
+        return approve(self, code, verdict, **more)
 
     def evaluate(self, sid, verdict="holdout_not_released"):
-        tested = verdict == "tested"
-        gates = [{"name": name, "passed": True, "checks": [], "numbers": {}}
-                 for name in ("account_fit", "audit", "stress", "screen", "evidence")]
-        gates[1]["numbers"] = {"average_weights": {"FABLE-01": 0.2}, "edge": {"annual_edge": 0.05, "t": 2.0, "returns": 1500}}
-        gates[2]["checks"] = [{"name": "benchmarks", "numbers": {}}]
-        gates.append({"name": "holdout", "passed": True if tested else None, "checks": [{"name": "edge_t", "passed": True}] if tested else []})
-        inside = [0.0] * 5 + [0.25] * 68 + [0.0] * 5
-        self.ledger.write_evaluation({
-            "strategy_id": sid, "checksum": self.ledger.read_strategy(sid)["checksum"], "verdict": verdict, "claim": "return",
-            "store": "intraday", "holdout_released": tested, "failure_category": None,
-            "holdout": {"last_day": str(TEST_END), "bars": 9},
-            "sizes_by_time_of_day": {"78": {"inside": {"FABLE-01": inside}, "carried": {"FABLE-01": [0.0] * 78}}},
-            "thresholds": {"bars_per_year": 252, "edge": {"fixed_mix_every_bars": 21}, "evidence": {"edge_share": 0.5}},
-            "report": {"gates": gates, "verdict": verdict, "holdout_released": tested}})
+        evaluate(self, sid, verdict)
 
     def follow(self, sid, day=TEST_END):
         paper.follow(self.inst, sid, "see how it goes", clock=lambda: self.at(day))
