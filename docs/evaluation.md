@@ -1046,10 +1046,10 @@ records and release rules. The reasons for each choice are in
 - **Only the claim `return`** is checked, and no maximum risk is measured. A strategy with another claim or a
   declared maximum risk is refused before anything runs.
 - **Time and memory.** A made-up market of the track's size has 1,510 development sessions and 19 funds. There gates 1 to 5 of
-  one strategy took 361 and 421 seconds with two replays at once, at low priority on a machine of 12 processors with a load of
-  about 12 and 18. They used 623 seconds of processor time, nine tenths of it in the replays of the stress gate, which run side by side
-  (`parallel_simulations`, 4 in the template). The engine used 1.1 GB, and the largest process beside it as much. It has not been
-  measured on a machine at rest: `python -m tests.study_intraday_checks speed --out DIR`.
+  one strategy took 308 seconds with four replays at once (`parallel_simulations`, the template's 4) and 361 and 421 seconds with two.
+  That was at low priority on a busy machine: 12 processors with a load of 12 to 18. They use 10 to 12 minutes of processor time, nine tenths of
+  it in the replays of the stress gate, which run side by side. The engine used 1.1 GB, and the largest process beside it as much.
+  It has not been measured on a machine at rest: `python -m tests.study_intraday_checks speed --out DIR`.
 - **A busy machine can fail a strategy.** The sandbox gives a strategy 10 seconds for one decision (`limits.decision_seconds` in
   `config/runner.yaml`) and 60 seconds to start with its history, which is fixed in the runner. The gates count a breach of either as the
   strategy's fault, on both tracks. Six years of five-minute bars for 19 funds are much more to hand over than daily bars. At low
@@ -1060,7 +1060,7 @@ records and release rules. The reasons for each choice are in
 
 Everything here was measured on 30 December 2026 on made-up markets, never on a real strategy. A five-minute market has 1,510
 development sessions and a final test of 999. A daily one has 2,016 and 504. A worthless strategy is the best of 1 to 300 tries of one
-kind. A real one has a planted effect of a known size. The code is `tests/study_intraday_checks.py`. In brackets are 95% margins of
+kind: one fund at fixed times, a pair, sizes by a volatility forecast, or positions held overnight and longer. A real one has a planted effect of a known size. The code is `tests/study_intraday_checks.py`. In brackets are 95% margins of
 error. Strategies of one market share its luck, so the margins of the real ones are somewhat too narrow.
 
 **Only one setting differs from the daily track: `evidence.threshold` is 0.25 and not 0.20.** The final test is long on this
@@ -1076,7 +1076,8 @@ How often a worthless strategy gets through:
 The 16 were ten that hold overnight and six that size by a volatility forecast. No strategy with fixed times or a pair got through.
 Whether or not they passed the gates, 22 of 600 cleared the final bar, 3.7% (2.4% to 5.5%). On daily bars it was 19 of 240, 7.9% (5.1% to 12.0%).
 
-How often a real strategy gets through gates 1 to 5. The size is the yearly edge after costs over its yearly spread:
+How often a real strategy gets through gates 1 to 5. The size is the yearly edge after costs over its yearly spread.
+The five-minute ones are of the four kinds above, on 24 markets. The daily ones are all of one kind, also on 24:
 
 | Real size | Five-minute, 0.25 | Five-minute, with the daily 0.20 | Daily |
 |---|---|---|---|
