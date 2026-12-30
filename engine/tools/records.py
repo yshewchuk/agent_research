@@ -296,12 +296,14 @@ def _row(kind: str, item: dict, columns: list[str], named_by: dict[str, dict[str
     return row
 
 
+def _recorded(rec: dict) -> str:
+    """When an item was recorded, to the second."""
+    return rec.get("registered") or rec.get("submitted") or rec.get("time") or ""
+
+
 def _newest_first(entries: list[tuple[str, str, dict]]) -> list[tuple[str, str, dict]]:
     """By when each item was recorded, then by its number."""
-    def when(entry):
-        _, ident, rec = entry
-        return rec.get("registered") or rec.get("submitted") or rec.get("time") or "", int(ident.rsplit("-", 1)[1])
-    return sorted(entries, key=when, reverse=True)
+    return sorted(entries, key=lambda e: (_recorded(e[2]), int(e[1].rsplit("-", 1)[1])), reverse=True)
 
 
 def _strongest_first(rule: dict, entries: list[tuple[str, str, dict]]) -> list[tuple[str, str, dict]]:
@@ -423,7 +425,7 @@ def search_ledger(ctx: RunContext, args: dict) -> Reply:
     item's id, to list only older ones, "id": one item's full card, whatever else is sent}. The
     filters are combined. A developer in a daily store also has "confirmation", and every developer "not_used_in"
     (one of UNUSED: only the confirmed signals that no recorded strategy reads, or that no backtest with a result
-    has read), "since" (any item's id: only the signals registered after it) and "versions_of": a signal's id. A developer whose run chooses signals by strength (`signal_rule`) also has
+    has read), "since" (any item's id: only the signals registered after it, or in the same second) and "versions_of": a signal's id. A developer whose run chooses signals by strength (`signal_rule`) also has
     "order": "strength", the signals alone with the strongest of each kind of outcome first; `not_used_in` then lists
     every signal a strategy may read, and each signal shows its expected strength.
 
@@ -469,8 +471,9 @@ def search_ledger(ctx: RunContext, args: dict) -> Reply:
         inp.problem("send id for a card or versions_of for what was tried with a signal, not both")
     inp.check()
     entries = _newest_first(_entries(ctx))
-    ids = [ident for _, ident, _ in entries]
-    newer = set(ids[:ids.index(since)]) if since in ids else set()
+    marked = next((_recorded(rec) for _, ident, rec in entries if ident == since), None)
+    # Records hold whole seconds: what came in the same second is listed too, since it may be the newer one.
+    newer = set() if marked is None else {ident for _, ident, rec in entries if _recorded(rec) >= marked and ident != since}
     if order:
         entries = _strongest_first(rule, entries)
     scope = {"cap": ctx.cap, "rule": VISIBILITY_RULE if ctx.sees_record else OWN_WORK_RULE}

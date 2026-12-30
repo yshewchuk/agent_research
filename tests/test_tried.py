@@ -184,6 +184,16 @@ def test_the_signals_registered_since_an_item(inst, ask):               # noqa: 
     assert sorted(sid for page in found for sid in ledger_rows(page, "signals")) == [f"sig-{n:04d}" for n in range(5, 405)]
 
 
+def test_a_signal_of_the_same_second_counts_as_newer(inst, ask):        # noqa: F811
+    """Records hold whole seconds, so which of the two came first is not known. Better one too many than one missed."""
+    made = MadeUp(inst)
+    made.add(made.confirmed(0), *(made.decline(signals=["sig-0001"]) for _ in range(3)))
+    made.minute -= 1                                    # the next record gets the last decline's time, and a lower number
+    made.add(made.confirmed(1))
+    assert ledger_rows(ask("developer", since="dc-0003"), "signals").keys() == {"sig-0002"}
+    assert ledger_rows(ask("developer", since="sig-0002"), "signals").keys() == set()
+
+
 # ---------- who may see what ----------
 
 def test_only_a_developer_is_offered_it(inst, ask):                     # noqa: F811
