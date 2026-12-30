@@ -204,7 +204,7 @@ The research engine is the fixed core of the system: the data stores, the runner
 - **Ingest early.** The Massive plan covers a rolling ten years, so the oldest day of history is lost for each day ingestion is delayed.
 - **Local disk is a cache.** It has a size limit and is never the only copy.
 - **Its own folder.** The lake uses one folder in the bucket. The engine's credentials are limited to that folder, so it cannot read or delete anything else stored there.
-- **Ledger backup.** The ledger is copied to the same bucket. It holds measurements and not data rows.
+- **Ledger backup.** `research daily` ends with a copy of the ledger in the same bucket, checked by reading it back ([how](docs/ledger-copies.md)). It holds measurements and not data rows.
 
 ### The data interface
 

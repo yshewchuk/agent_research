@@ -1,4 +1,5 @@
-"""Delete an instance's data: the lake folder and the cache, nothing else."""
+"""Delete an instance's data: the lake folder and the cache, nothing else. The copies of the ledger lie in the lake
+folder too, but hold measurements and no market data: they stay, unless the owner asks for this instance's to go."""
 from __future__ import annotations
 
 import os
@@ -6,10 +7,11 @@ import shutil
 
 from .cache import Cache
 from .config import ConfigError, Instance
+from .ledger_copies import FOLDER, copies, remove_own
 from .storage import Storage
 
 
-def purge_data(inst: Instance, storage: Storage) -> dict[str, int]:
+def purge_data(inst: Instance, storage: Storage, ledger_copies: bool = False) -> dict[str, int]:
     if inst.load_config("instance").get("trial_copy_of"):
         # a trial's throwaway instance reads another instance's lake; emptying it would empty that one
         raise ConfigError("this instance is a trial copy that shares its data lake with another instance; "
@@ -17,7 +19,8 @@ def purge_data(inst: Instance, storage: Storage) -> dict[str, int]:
     cache = inst.cache_dir.resolve()
     if cache.parent != inst.path or cache.name != "cache":  # checked before anything is deleted
         raise RuntimeError("cache directory is not <instance>/cache; refusing to purge")
-    removed_objects = storage.delete_all()  # the guard confines this to the lake folder
+    removed_objects = storage.delete_all(keep=FOLDER)  # the guard confines this to the lake folder
+    removed_copies = remove_own(inst, storage) if ledger_copies else 0
     removed_cache = 0
     if cache.is_dir():
         for child in cache.iterdir():  # contents only; symlinks are unlinked, never followed
@@ -26,4 +29,5 @@ def purge_data(inst: Instance, storage: Storage) -> dict[str, int]:
             else:
                 shutil.rmtree(child)
             removed_cache += 1
-    return {"lake_objects": removed_objects, "cache_entries": removed_cache}
+    return {"lake_objects": removed_objects, "cache_entries": removed_cache,
+            "copies_removed": removed_copies, "copies_kept": len(copies(storage))}

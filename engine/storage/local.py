@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import shutil
 import uuid
 from pathlib import Path
 
@@ -29,7 +30,11 @@ class LocalStorage(Storage):
         p.parent.mkdir(parents=True, exist_ok=True)
         tmp = p.with_name(p.name + f".part-{uuid.uuid4().hex}")
         try:
-            tmp.write_bytes(data)
+            if isinstance(data, bytes):
+                tmp.write_bytes(data)
+            else:
+                with open(tmp, "wb") as f:
+                    shutil.copyfileobj(data, f, 1 << 20)
             os.replace(tmp, p)
         finally:
             tmp.unlink(missing_ok=True)
@@ -44,6 +49,9 @@ class LocalStorage(Storage):
         if not p.is_file():
             raise FileNotFoundError(key)
         return p.read_bytes()
+
+    def _open(self, key):
+        return open(self._path(key), "rb")
 
     def _exists(self, key):
         return self._path(key).is_file()

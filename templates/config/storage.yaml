@@ -13,3 +13,9 @@ s3:
   endpoint_url: ""                           # optional: for S3-compatible stores
   sts_endpoint_url: ""                       # optional: only if you assume a role through a non-AWS STS service
   use_sha256_checksum: true                  # false for stores without SHA-256 object checksums
+
+# Copies of the ledger, beside the data: `research daily` ends with one (docs/ledger-copies.md)
+ledger_copies:
+  folders: [ledger]           # folders of the instance; never secrets, .env, cache or the lake
+  keep_daily: 14              # the newest copy of each of the last 14 days that have one
+  keep_monthly: 12            # and of each of the last 12 months; the newest good copy always stays

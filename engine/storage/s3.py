@@ -51,8 +51,11 @@ class S3Storage(Storage):
                 raise ChecksumMismatch(f"sha256 mismatch on read-back after upload of {key}")
 
     def _get(self, key):
+        return self._open(key).read()
+
+    def _open(self, key):
         try:
-            return self.client.get_object(Bucket=self.bucket, Key=self._full(key))["Body"].read()
+            return self.client.get_object(Bucket=self.bucket, Key=self._full(key))["Body"]
         except ClientError as e:
             if e.response.get("Error", {}).get("Code") in ("NoSuchKey", "404"):
                 raise FileNotFoundError(key) from e

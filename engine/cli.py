@@ -36,6 +36,7 @@ from .ingest.massive import MassiveClient, MassiveError
 from .ingest.yahoo import BASE_URL as YAHOO_BASE_URL, YahooClient, YahooError, ingest_yahoo_funds
 from .instance import InitError, init_instance
 from .ledger import REQUEST_MARKS, Ledger, LedgerError
+from .ledger_copies import add_parsers as add_copies_parsers
 from .paper_page import add_parsers as add_paper_parsers
 from .purge import purge_data
 from .quality import check_intraday, check_series, run_checks, write_report
@@ -226,9 +227,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--store", choices=sorted(STORE_ROOTS), default="curated")
     p.set_defaults(func=cmd_check_data)
 
-    p = sub.add_parser("purge-data", help="empty the lake folder and the cache, nothing else")
+    p = sub.add_parser("purge-data", help="empty the lake folder and the cache, nothing else; the copies of the ledger stay")
     _add_instance(p)
     p.add_argument("--yes", action="store_true", help="confirm")
+    p.add_argument("--ledger-copies", action="store_true",
+                   help="remove this instance's copies of its ledger too; those of other instances always stay")
     p.set_defaults(func=cmd_purge)
 
     p = sub.add_parser("check-repo", help="fail if the repository tracks or stages credentials, data or results")
@@ -398,6 +401,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     add_agent_parsers(sub, _add_instance)      # tool-server, agent run, agent score, agent trial
     add_paper_parsers(sub, _add_instance)      # paper update, paper show
+    add_copies_parsers(sub, _add_instance)     # ledger-copies make, list, unpack
     return ap
 
 
@@ -714,10 +718,16 @@ def cmd_check_data(args) -> int:
 def cmd_purge(args) -> int:
     inst = resolve_instance(args.instance)
     if not args.yes:
-        print("This empties the instance's lake folder and cache. Run again with --yes to confirm.", file=sys.stderr)
+        print("This empties the instance's lake folder and cache" + (", and removes its copies of the ledger" if
+              args.ledger_copies else "; the copies of the ledger stay") + ". Run again with --yes to confirm.", file=sys.stderr)
         return 2
-    n = purge_data(inst, open_storage(inst))
+    n = purge_data(inst, open_storage(inst), args.ledger_copies)
     print(f"Removed {n['lake_objects']} lake objects and {n['cache_entries']} cache entries.")
+    if args.ledger_copies:
+        print(f"Removed {n['copies_removed']} copies of this instance's ledger.")
+    if n["copies_kept"]:
+        print(f"Kept {n['copies_kept']} ledger copies" + (" of other instances." if args.ledger_copies else
+              ": they hold measurements, not market data. --ledger-copies removes this instance's too."))
     return 0
 
 
