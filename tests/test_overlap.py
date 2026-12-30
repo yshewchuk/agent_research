@@ -300,7 +300,7 @@ def test_work_of_another_store_or_on_later_data_stays_out(recorded):
     seen = SimpleNamespace(ledger=SimpleNamespace(strategies=lambda: specs), store=ctx.store, cap=ctx.cap)
     looked = []
     run = SimpleNamespace(equity=SimpleNamespace(to_numpy=lambda kind: np.ones(400)))
-    measures = SimpleNamespace(dev=SimpleNamespace(edge=Edge(np.zeros(399), 10, 252)), settings={})
+    measures = SimpleNamespace(dev=SimpleNamespace(edge=SimpleNamespace(returns=np.zeros(399))), settings={})
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr("engine.similar.held", lambda ctx, run: pd.DataFrame())
         patch.setattr(module, "_days_of", lambda ctx, specs, *rest: (looked.extend(s["strategy_id"] for s in specs), {})[1])
