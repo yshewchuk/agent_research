@@ -36,6 +36,7 @@ from engine.gates import Subject, Timing, cut_inputs, default_settings, developm
 from engine.gates.calibration import _expanding_std, _interval, _noise, known_good, random_strategy
 from engine.gates.core import days_of
 from engine.gates.edge import block_length, daily_returns, edge_of, evidence_share, fair_benchmark, t_statistic
+from engine.gates.findings import stopping_at_the_first
 from engine.gates.market import FUNDS, GARCH, OVERNIGHT, Planted, synthetic_market
 from engine.gates.outlook import holdout_bar, position_changes, z_upper
 from engine.gates.settings import for_sessions
@@ -389,7 +390,8 @@ def judged(found: Subject, development: Inputs, full: Inputs, settings: dict, al
                   **{k: {**settings[k], **v} for k, v in OPEN_WIDE.items()}}
         result = evaluate(found, development, release_holdout=None, settings=opened, constraints=CONSTRAINTS, starting_cash=CASH,
                           holdout_bars=days, for_report=False)
-        row.update(stressed=True, failed=(result.failure or {}).get("checks", []), stopped=(result.failure or {}).get("gate"))
+        _, failure = stopping_at_the_first({"report": result.as_dict()})        # the first gate that found something, fault or weakness
+        row.update(stressed=True, failed=(failure or {}).get("checks", []), stopped=(failure or {}).get("gate"))
     run = simulate(full, found.make_source(dict(found.declared), full.market), starting_cash=CASH, start=cap, **options)
     mix = time_of_day(full, run, dev.mix.sizes) if five else fair_benchmark(
         full, dev.weights, starting_cash=CASH, start=cap, every=s["edge"]["fixed_mix_every_bars"])

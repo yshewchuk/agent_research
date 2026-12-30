@@ -1165,7 +1165,8 @@ records and release rules. The reasons for each choice are in
 Everything here was measured on 30 December 2026 on made-up markets, never on a real strategy. A five-minute market has 1,510
 development sessions and a final test of 999. A daily one has 2,016 and 504. A worthless strategy is the best of 1 to 300 tries of one
 kind. A real one has a planted effect of a known size. The code is `tests/study_intraday_checks.py`. In brackets are 95% margins of
-error. Strategies of one market share its luck, so the margins of the real ones are somewhat too narrow.
+error. Strategies of one market share its luck, so the margins of the real ones are somewhat too narrow. "Gets through" means that
+no gate finds a fault or a weakness.
 
 **Only one setting differs from the daily track: `evidence.threshold` is 0.25 and not 0.20.** The final test is long on this
 track compared with its development years. So a resampled test clears the bar more easily, and 0.20 stops less than it does on daily bars.
@@ -1189,7 +1190,7 @@ How often a real strategy gets through gates 1 to 5. The size is the yearly edge
 | 1.5 to 2 | 24 of 26, 92% (76% to 98%) | 26 of 26 (87% to 100%) | not measured |
 | 2 and more | 58 of 86, 67% (57% to 76%) | 58 of 86, 67% (57% to 76%) | 48 of 48 (93% to 100%) |
 
-The 28 strong ones that were stopped are all pairs. Their edge is steady but small for each trade, and it is gone at twice the costs. That is what
+The 28 strong ones that did not are all pairs. Their edge is steady but small for each trade, and it is gone at twice the costs. That is what
 the stress gate is for. Most of those that got through also cleared the final bar: 22 of 25 in the second row, and all in the last two.
 
 So 0.25 keeps worthless strategies out about as well as the daily track does, and lets at least as many modest real ones through.

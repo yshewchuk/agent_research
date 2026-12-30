@@ -45,6 +45,7 @@ def test_an_effect_is_there_only_where_it_was_planted(market):
         found[name] = judged(on_plant(m, "times"), cut_inputs(m.inputs, m.cap), m.inputs, SETTINGS, always=True)
     assert found["planted"]["annual_edge"] > 0 and found["planted"]["test_ratio"] > found["plain"]["test_ratio"]
     assert found["planted"]["t"] > found["plain"]["t"] + 1
+    assert found["plain"]["failed"] and found["plain"]["stopped"] == "stress"            # a weakness counts, not only a fault
 
 
 def test_a_strategy_passes_only_with_every_threshold_met():
