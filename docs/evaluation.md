@@ -402,6 +402,98 @@ every occurrence lies entirely within the marked lines of the named source. See
   does not round to z(1).
 - **Positive.** A mean edge above zero.
 
+## Faults and weaknesses
+
+The checks before the final test do not pass or fail a strategy. Each check is on one of two lists.
+
+- **A fault** keeps a strategy out: the verdict is `rejected`.
+- **A weakness** is recorded with its figures and keeps nothing out. It counts in the strategy's place in
+  [`research strategies rank`](ranking-strategies.md).
+
+A strategy without a fault has the verdict `holdout_not_released`. It can be ranked, [followed on paper](paper-trading.md) and, if the
+owner orders it, [tested on the unseen years](#the-final-test-is-evidence). `engine/gates/findings.py` holds both lists and is the one
+place that sorts a check. A failed check that is on neither list there counts as a fault, so that a new check has to be put on a side.
+
+### Faults
+
+| Fault | Check | Where |
+| --- | --- | --- |
+| It reads a signal it may not read | `confirmed` | before the gates |
+| The code review found a trick | `code_review` | before the gates |
+| No day on which all its signals have a value, so nothing can be measured | `signals_have_values`, `funds_have_prices` | before the gates |
+| The code fails, or breaks a rule of the account | `account_rules` | gate 1, final test |
+| Two runs of it do not agree | `repeatable` | gate 2 |
+| The reported result cannot be reproduced | `reproduces_report` | gate 2 |
+| It holds numbers it does not declare | `declared_numbers` | gate 2 |
+| A signal reads later data | `development_signals_unchanged` (five-minute bars), `signals_unchanged`, `holdout_signals_unchanged` | gate 2, final test |
+| A signal cannot be worked out again | `development_signals_recomputed` (five-minute bars), `signals_recomputed` | gate 2, final test |
+| It holds a fund its signals do not cover | `funds_named_by_signals` | any gate |
+| It goes past the maximum risk it declared | `maximum_risk` | gates 2 and 3, final test |
+| At its own settings it breaks off with dearer costs, late fills or missed orders | `costs`, `late_fills`, `missed_orders` | gate 3, final test |
+
+All of these are about the strategy at its own settings. The last one is a failure of the code, or a broken account rule, in a run
+that decides a check: at the costs the check is judged at, with fills any number of bars late that the check asks for, and with
+missed orders where more runs broke off than the check allows to go wrong. A run that ends with a poor result is no fault.
+
+### Weaknesses
+
+| Weakness | Check | Where |
+| --- | --- | --- |
+| Dearer costs take its edge | `costs` | gate 3 |
+| Late fills take its edge | `late_fills` | gate 3 |
+| Missed orders take its edge | `missed_orders` | gate 3 |
+| Nearby settings do worse | `nearby_parameters` | gate 3 |
+| No gain over its fixed mix even at normal costs | `benchmarks` | gate 3 |
+| Its edge comes from the short sessions (five-minute bars) | `short_days` | gate 3 |
+| Weak on its own data | `edge_t` | gate 4 |
+| Weak on its own data, `lower_risk` | `downside_size`, `downside_t`, `yearly_return`, `worst_fall`, `holding_less` | gate 4 |
+| Weak on its own data, `steady_growth` | `beats_cash`, `steadier`, `steadier_t`, `worst_stretch` | gate 4 |
+| Weak on its own data, `falling_markets` | `beats_cash`, `above_cash_t`, `own_choice`, `beyond_mix_t`, `given_back` | gate 4 |
+| Too few declines to judge the claim `falling_markets` | `enough_declines` | gate 4 |
+| The unseen years are too short to show a shrunken edge | `edge_shows`, `claim_shows` | gate 5 |
+| Too few changes of position expected in the unseen years | `position_changes` | gate 5 |
+| Its signal families have used up their final tests | `tests_left` | gate 6 |
+
+- **All of gates 1 to 5 are worked out to the end,** whatever comes out. Only a strategy whose own first run breaks off stops
+  there, because nothing is left to measure.
+- **The record lists the weaknesses** in `weaknesses`: the gate, the check, a few words and the figures.
+- **`failure` names faults only:** the first gate that found one, and its checks there.
+
+### Values the account does not allow
+
+A nearby setting whose run breaks a rule of the account is no neighbour of the strategy, and is left out. So is one that holds a fund
+its signals do not cover. A parameter whose every nearby value is left out is listed as "not varied, no nearby value is allowed".
+That is no weakness, and neither is a strategy in which no parameter can be varied. A nearby setting whose code fails is a
+neighbour that did badly.
+
+### A run stopped by the machine
+
+A time limit, a killed process or a sandbox that does not start says nothing certain about a strategy: the machine can have been too busy. It is neither a
+fault nor a weakness.
+
+- **Gates 1 to 5:** the run is tried once more, alone. If it is stopped again, the evaluation ends with "not finished: the machine was
+  too busy, or the strategy is too slow". There is no verdict and no record, so the evaluation can simply be run again.
+- **After the release** nothing is tried again. The record gets the verdict `not_finished`, with the figures of gates 1 to 5 and none of
+  the final test. The test counts as used.
+- **An error raised by the strategy's own code** stays a fault.
+
+### Records from before these rules
+
+A recorded evaluation is never rewritten. `read` in `engine/gates/findings.py` says what it means today, and whatever shows, ranks or
+follows a strategy asks it.
+
+| The record says | It is read as |
+| --- | --- |
+| `rejected`, with nothing but weaknesses | no fault |
+| `insufficient_evidence`, before a final test | no fault |
+| `insufficient_evidence`, after a final test | `tested` |
+| `rejected`, with a fault | `rejected` |
+| `rejected`, because the machine stopped a run | `not_finished`: evaluate it again |
+
+An older evaluation stopped at the first gate that failed. The figures of the gates after it are missing, and the ranking uses what there
+is. It names what a new evaluation would add. A new one can be made at any time as long as the final test was not released:
+`research evaluate --strategy ID --no-holdout`.
+
 ## The gates
 
 Applied in this order. A strategy stops at the first gate it fails, and each gate it
