@@ -55,6 +55,18 @@ class Sizes:
         funds = parts["inside"].keys() | parts["carried"].keys()
         return cls(*({fund: parts[name].get(fund, np.zeros(_SLOTS)) for fund in sorted(funds)} for name in ("inside", "carried")))
 
+    def weight_beyond(self, inputs: Inputs, run: Simulation) -> float:
+        """The average weight at the closes of bars that `run` held where a mix of these sizes has only cash: in a fund, or
+        on sessions of a length, that they hold nothing for at any time of day."""
+        clock, span = inputs.market.clock, slice(run.start, run.start + len(run.equity))
+        length = (clock["since_open"] + clock["to_close"])[span]
+        beyond = 0.0
+        for fund, weights in run.weights.items():
+            tables = [table[fund] for table in (self.inside, self.carried) if fund in table]
+            known = np.unique([slot // _WIDTH for table in tables for slot in np.flatnonzero(table)])
+            beyond += float(np.where(np.isin(length, known), 0.0, weights.to_numpy()).mean())
+        return beyond
+
 
 @dataclass
 class Comparison:

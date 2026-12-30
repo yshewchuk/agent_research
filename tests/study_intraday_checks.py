@@ -267,19 +267,21 @@ def targets(m: Made, rule: Rule, p: dict) -> np.ndarray:
 
 def quick(m: Made, rule: Rule, weights: np.ndarray, settings: dict) -> tuple[np.ndarray, int]:
     """(each session's return beyond the time-of-day mix, the block), without the simulator: between two fills an
-    account earns what its weights earn. The first test of tests/test_intraday_checks_study.py compares the two."""
+    account earns what its weights earn. The first test of tests/test_intraday_checks_study.py compares the two.
+    It measures as many sessions as `weights` has, from the first, and looks at no later one."""
     n, times, funds = weights.shape
+    ends, length = m.ends[:n], m.length[:n]
     flat = weights.reshape(-1, funds)
     given = np.maximum.accumulate(np.where(np.isnan(flat).any(axis=1), -1, np.arange(len(flat))))
     held = np.where(given[:, None] >= 0, np.nan_to_num(flat)[np.maximum(given, 0)], 0.0)
     before = np.vstack([np.zeros((1, funds)), held[:-1]]).reshape(weights.shape)
     held = held.reshape(weights.shape)
-    fills = [_place(m, slot) + 2 for slot in rule.decisions]
-    prices = [_back(m.ends, 1), *(_at(m.opens, fill) for fill in fills), m.ends]
+    fills = [_place(m, slot)[:n] + 2 for slot in rule.decisions]
+    prices = [_back(ends, 1), *(_at(m.opens, fill) for fill in fills), ends]
     moves = [np.nan_to_num(np.expm1(b - a)) for a, b in zip(prices, prices[1:])]
     sizes = [before[:, 0], *(held[:, k] for k in range(times))]
     edge = np.zeros(n)
-    lengths = [np.r_[m.length[0], m.length[:-1]], *[m.length] * times]      # a night belongs to the session before it
+    lengths = [np.r_[length[0], length[:-1]], *[length] * times]         # a night belongs to the session before it
     for size, move, length in zip(sizes, moves, lengths):
         for bars in np.unique(length):
             own = length == bars
@@ -345,14 +347,14 @@ def a_try(rng: np.random.Generator, kind: str) -> tuple[Rule, dict]:
 
 
 def worthless(m: Made, seed, settings: dict, kind: str, most: int = 300) -> tuple[Subject, dict]:
-    """The best of 1 to `most` tries by the t-statistic of the development edge."""
+    """The best of 1 to `most` tries by the t-statistic of the development edge. The sizes of the mix and the blocks
+    are those of development too, so nothing of the final test has a part in the choice."""
     rng = np.random.default_rng(seed)
     count = max(1, int(round(math.exp(rng.uniform(0, math.log(most))))))
     best, found = None, []
     for _ in range(count):
         rule, p = a_try(rng, kind)
-        edge, block = quick(m, rule, targets(m, rule, p), settings)
-        t = t_statistic(edge[:m.test_from], block)
+        t = t_statistic(*quick(m, rule, targets(m, rule, p)[:m.test_from], settings))
         found.append(-math.inf if t is None else t)
         if best is None or found[-1] > best[0]:
             best = found[-1], rule, p
@@ -433,7 +435,7 @@ def lines(part: str, markets: range, done: set, costs: dict) -> Iterator[dict]:
                 more = {"kind": info["family"], "trials": info["trials"], "tries": {
                     "n": len(ts), "above": sum(t >= z_upper(0.05) for t in ts), "sum": sum(ts), "squares": sum(t * t for t in ts)}}
             else:
-                full, found = known_good(seed=market, plant=Planted("SC", item, 0.8))
+                full, found = known_good(seed=market, plant=Planted("SC", item, 0.8), costs=costs)
                 cut, more = cut_inputs(full, len(full.market) - 504), {"kind": "reference", "strength": item}
             row.update(more, **judged(found, cut, full, settings, always=part.endswith("planted")))
             yield {**row, "seconds": round(time.perf_counter() - started, 1)}
@@ -455,7 +457,8 @@ def share_text(rows: list[dict], holds) -> str:
 
 def report(folder: Path) -> str:
     rows = [json.loads(line) for f in sorted(folder.glob("*.jsonl")) for line in f.read_text().splitlines()]
-    bar, out = z_upper(resolve_settings()["evidence"]["alpha_holdout"]), []
+    settings = resolve_settings()
+    bar, out = z_upper(settings["evidence"]["alpha_holdout"]), []
 
     def of(part, **more):
         return [r for r in rows if r["part"] == part and all(r.get(k) == v for k, v in more.items())]
@@ -477,8 +480,11 @@ def report(folder: Path) -> str:
             for name in r.get("failed", []):
                 failed[name] = failed.get(name, 0) + 1
         out.append(f"  failed checks: {failed}")
+        own = settings if part == "daily" else for_sessions(settings)
+        at = own["screen"]["min_t"], own["evidence"]["threshold"]
         for kind in sorted({r["kind"] for r in mine}):
-            out.append(f"    {kind}: through gates 1 to 5 {share_text(of(part, kind=kind), lambda r: passes(r, 2.0, 0.2))}")
+            out.append(f"    {kind}: through gates 1 to 5 at this track's own thresholds, t {at[0]:.2f} and share {at[1]:.2f}, "
+                       f"{share_text(of(part, kind=kind), lambda r: passes(r, *at))}")
         out.append("  through gates 1 to 5, and of all through them and over the final bar, by the screen's t and the evidence threshold:")
         for min_t in (1.5, 1.75, 2.0, 2.25, 2.5, 2.75, 3.0):
             for threshold in (0.0, 0.2, 0.25, 0.3):

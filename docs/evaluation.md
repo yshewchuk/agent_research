@@ -600,6 +600,14 @@ When the idea of a strategy, or of a signal it reads, came from a web page that 
 by `d` standard errors, whatever the claim ([web-access.md](web-access.md#the-discount)). The record has `web_source` then, and `figures` has the holdout before and after the page's date
 (`holdout_seen` and `holdout_after`), which decide nothing.
 
+### What the mix of the final test leaves out
+
+For the claim `return` the mix of the final test has the average weights of development, fixed before the test. It holds cash for
+a fund that the strategy never held in development, on both tracks. On five-minute bars it also does so on sessions of a length, such as
+half days, on which the strategy never held anything in development. So what such a holding earns beyond cash counts as edge.
+The final test's numbers say how much of the account was held that way on average (`held_beyond_the_mix`), and a note says so in one line
+when it is not zero. It decides nothing.
+
 ### The final test is evidence
 
 An edge can fade for some years and come back, so one stretch of unseen years does not settle a strategy. A final test that was
@@ -1171,15 +1179,15 @@ no gate finds a fault or a weakness.
 **Only one setting differs from the daily track: `evidence.threshold` is 0.25 and not 0.20.** The final test is long on this
 track compared with its development years. So a resampled test clears the bar more easily, and 0.20 stops less than it does on daily bars.
 
-How often a worthless strategy gets through:
+How often a worthless strategy gets through, with its best try chosen on the development sessions alone:
 
 | | Five-minute, 0.25 | Five-minute, with the daily 0.20 | Daily |
 |---|---|---|---|
-| Gates 1 to 5 | 1 of 600, 0.2% (0.0% to 0.9%) | 16 of 600, 2.7% (1.6% to 4.3%) | 0 of 240 (0.0% to 1.6%) |
+| Gates 1 to 5 | 2 of 600, 0.3% (0.1% to 1.2%) | 17 of 600, 2.8% (1.8% to 4.5%) | 0 of 240 (0.0% to 1.6%) |
 | Gates 1 to 5 and then the final test's bar | 0 of 600 (0.0% to 0.6%) | 0 of 600 (0.0% to 0.6%) | 0 of 240 (0.0% to 1.6%) |
 
-The 16 were ten that hold overnight and six that size by a volatility forecast. No strategy with fixed times or a pair got through.
-Whether or not they passed the gates, 22 of 600 cleared the final bar, 3.7% (2.4% to 5.5%). On daily bars it was 19 of 240, 7.9% (5.1% to 12.0%).
+The 17 were ten that hold overnight and seven that size by a volatility forecast. No strategy with fixed times or a pair got through.
+Whether or not they passed the gates, 20 of 600 cleared the final bar, 3.3% (2.2% to 5.1%). On daily bars it was 19 of 240, 7.9% (5.1% to 12.0%).
 
 How often a real strategy gets through gates 1 to 5. The size is the yearly edge after costs over its yearly spread.
 The five-minute ones are of the four kinds above, on 24 markets. The daily ones are all of one kind, also on 24:
@@ -1195,8 +1203,8 @@ The 28 strong ones that did not are all pairs. Their edge is steady but small fo
 the stress gate is for. Most of those that got through also cleared the final bar: 22 of 25 in the second row, and all in the last two.
 
 So 0.25 keeps worthless strategies out about as well as the daily track does, and lets at least as many modest real ones through.
-The price is plain: with 0.20 more modest real strategies would pass, and about one worthless strategy in forty.
-A stricter `screen.min_t` does less: with 2.5 and 0.20, 14 of 600 worthless ones still get through.
+The price is plain: with 0.20 more modest real strategies would pass, and about one worthless strategy in thirty-five.
+A stricter `screen.min_t` does less: with 2.5 and 0.20, 15 of 600 worthless ones still get through.
 
 ## The shared function: `engine.gates.outlook`
 

@@ -135,6 +135,39 @@ def test_the_final_test_is_held_against_the_sizes_of_development():
     assert set(result.sizes["78"]["inside"]) == {"SC"} and len(result.sizes["78"]["inside"]["SC"]) == 78
 
 
+def test_the_final_test_says_how_much_it_held_where_development_held_nothing():
+    """In the final test one strategy also holds B, and A on the short sessions. It did neither in development."""
+    def moves(rng, clock):
+        return rng.normal(0, 0.0003, len(clock["key"])) + np.where(odd_sessions(clock) & slots(clock, 13, 24), 0.002, 0.0)
+
+    inputs = little(moves, last=date(2020, 12, 31))
+    clock = inputs.market.clock
+    cap = int(np.searchsorted(clock["session"], (date(2020, 1, 1) - date(1970, 1, 1)).days))
+    length = clock["since_open"] + clock["to_close"]
+    first, short = len(np.unique(clock["session"][:cap])), set(np.unique(clock["session"], return_inverse=True)[1][length < 78])
+
+    def as_before(session, slot):
+        return {} if session in short else every_other(session, slot)
+
+    def wider(session, slot):
+        if session < first:
+            return as_before(session, slot)
+        return every_other(session, slot) | ({"B": 0.1} if slot < 20 else {})
+
+    numbers = {}
+    for weights in (as_before, wider):
+        result = judge(follows(weights, MORNING), cut_inputs(inputs, cap), inputs)
+        assert result.verdict == TESTED
+        numbers[weights] = gate(result, "holdout")["numbers"]
+    assert numbers[as_before]["held_beyond_the_mix"] == 0 and "note" not in numbers[as_before]
+    subject = follows(wider, MORNING)
+    run = simulate(inputs, subject.make_source({}, inputs.market), starting_cash=CASH, start=cap, schedule=subject.timing.schedule,
+                   placement_bars=1)
+    on_short = run.weights["A"].to_numpy() * (length[cap:] < 78)
+    assert on_short.any() and numbers[wider]["held_beyond_the_mix"] == pytest.approx((run.weights["B"].to_numpy() + on_short).mean())
+    assert "never held in development" in numbers[wider]["note"]
+
+
 # ---------- what the track asks before any gate ----------
 
 def test_only_the_return_claim_is_checked():
