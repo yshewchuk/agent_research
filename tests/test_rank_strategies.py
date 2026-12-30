@@ -793,6 +793,17 @@ def test_the_check_ranks_what_the_sessions_knew_and_leaves_the_folder_alone(tmp_
     assert before == {f: f.read_bytes() for f in folder.rglob("*") if f.is_file()}
 
 
+def test_the_check_leaves_out_a_strategy_with_a_fault_and_keeps_one_with_a_weakness(tmp_path):
+    folder = benchmark(tmp_path / "bench")
+    told = json.loads((folder / "scorecard.json").read_text())
+    for market, name in (("m1", "account_rules"), ("m2", "costs")):
+        told["cells"]["base"][market]["runs"][0]["strategies"][0].update(gates_passed=False, gates_failure={"gate": "any", "checks": [name]})
+    (folder / "scorecard.json").write_text(json.dumps(told))
+    found = check(folder)
+    assert len(found.cases) == 17 and found.left_out["the checks found a fault, so the list would not hold them"] == 1
+    assert sum(c.passed for c in found.cases) == 10
+
+
 def test_a_folder_that_cannot_tell_the_truth_is_refused(tmp_path, world, capsys):
     for name, more, why in (("a", {"suite": "earlier-work"}, "suite earlier-work"), ("b", {"reserved": True}, "reserved"), ("c", {"finished": None}, "not finished")):
         with pytest.raises(NotReadable, match=why):
