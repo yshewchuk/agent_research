@@ -540,17 +540,38 @@ def _replay(r: _Run, kind: str, value) -> tuple:
     return _nearby(r, {**r.subject.declared, value[0]: value[1]})
 
 
-def _replays(r: _Run, plan: list[tuple]) -> list[tuple]:
-    """The results of the planned replays, in order. Each starts from cash with a fresh strategy, so they
-    may run side by side, in other processes too. What a replay notes down (the maximum risk and a fund
-    outside the allowed ones) comes back with its result and is put together in the order of the plan."""
-    def alone(item):
+class Replays:
+    """The planned replays as one function of a plan's item, which `side_by_side` calls. It cannot be sent to another
+    process, but `sent()` can, and `apart(inputs, make_source, sent, item)` there does the same."""
+
+    def __init__(self, r: _Run):
+        self.run = r
+
+    def __call__(self, item: tuple) -> tuple:
+        r = self.run
         mine = dataclasses.replace(r, risks={}, funds=None if r.funds is None else FundRecord(r.funds.allowed))
         mine.judge = r.judge                       # with what it has worked out so far
         return _replay(mine, *item), mine.risks.get("stress"), None if mine.funds is None else mine.funds.breach
 
+    def sent(self) -> _Run:
+        """The run without the market and the strategy's source, which the other process has, and without its results."""
+        subject = dataclasses.replace(self.run.subject, make_source=None, audit_checks=None)
+        return dataclasses.replace(self.run, subject=subject, development=None, side_by_side=_one_after_another,
+                                   **dict.fromkeys(("first", "base", "comparison", "mix", "found")), figures={}, risks={}, plain_rule={})
+
+
+def apart(inputs: Inputs, make_source: Callable[[Params], DecisionSource], sent: _Run, item: tuple) -> tuple:
+    """A task of engine/sim/processes.py: one replay in a process of its own."""
+    subject = dataclasses.replace(sent.subject, make_source=lambda params, _market: make_source(params))
+    return Replays(dataclasses.replace(sent, subject=subject, development=inputs))(item)
+
+
+def _replays(r: _Run, plan: list[tuple]) -> list[tuple]:
+    """The results of the planned replays, in order. Each starts from cash with a fresh strategy, so they
+    may run side by side, in other processes too. What a replay notes down (the maximum risk and a fund
+    outside the allowed ones) comes back with its result and is put together in the order of the plan."""
     results = []
-    for result, highest, breach in r.side_by_side(alone, plan):
+    for result, highest, breach in r.side_by_side(Replays(r), plan):
         results.append(result)
         if highest is not None:
             r.risks["stress"] = max(highest, r.risks.get("stress", 0.0))

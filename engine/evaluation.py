@@ -46,7 +46,7 @@ is rejected before any gate runs, with the failure category `no_measured_bar`.
 A strategy of the five-minute track (engine/intraday.py) goes the same way, on the real store's
 five-minute bars. Its holdout is counted in sessions of the exchange's calendar and ends by a
 setting of its own. Its signals are also recomputed on histories cut inside its development bars, by the
-audit gate: a finder of that track has tried them on the discovery block alone.
+audit gate. Registration did that too; this is a second draw of the cuts, up to the last development day.
 """
 from __future__ import annotations
 
@@ -71,7 +71,7 @@ from .gates import (CLAIMS, FUNDS_CHECK, GATES, NO_TESTS_LEFT, RISK_CHECK, TOO_F
                     Subject, Timing, claim_of, evaluate, in_store, render, resolve_settings)
 from .gates.calibration import run_calibration
 from .gates.claims import DESCRIBED, RETURN, figure_lines
-from .gates.core import FIVE_MINUTE_CLAIM, days_of
+from .gates.core import FIVE_MINUTE_CLAIM, apart, days_of
 from .gates.plain_rule import plain_lines
 from .gates.risk import checked, lines as risk_lines
 from .gates.settings import SESSIONS
@@ -88,6 +88,7 @@ from .sim.declared import DeclarationError, read_declarations, read_stand_ins
 from .sim.decisions import close_source
 from .sim.funds import OUTSIDE_FUNDS, allowed_funds, inverse_in_store
 from .sim.measured import NO_MEASURED_BAR, described, may_hold, measured_start, signals_from, without_value
+from .sim.processes import Processes, Work
 from .sim.sandboxed import sandbox_factory
 from .sim.schedule import ScheduleError, read_schedule
 from .simconfig import simulator_settings
@@ -479,6 +480,21 @@ def _development_check(runner: Runner, codes: dict, data: JobData, tag: str, gro
              "every earlier signal value unchanged", "numbers": {"changed": changed} if changed else {}}]
 
 
+def _in_processes(work: Work):
+    """`side_by_side` for `engine.gates.evaluate`: each replay in an engine process of its own with its own sandbox, as many at
+    once as the instance allows a backtest (`parallel_simulations`). A five-minute replay takes seconds, and there are
+    about forty. None where the instance allows one at a time."""
+    parallel = work.runner.config.parallel
+    if parallel == 1:
+        return None
+
+    def side_by_side(replay, items):
+        sent = replay.sent()
+        with Processes(work, lambda: None) as processes, ThreadPoolExecutor(parallel) as pool:
+            return list(pool.map(lambda item: processes(apart, sent, item), items))
+    return side_by_side
+
+
 def trials_behind(ledger: Ledger, spec: dict) -> dict:
     """The developer run's trial count at submission plus the trials behind each signal used.
 
@@ -768,6 +784,7 @@ def evaluate_strategy(inst: Instance, strategy_id: str, *, release: bool = True,
     if store == intraday.TRACK:
         five = {"timing": Timing(read_schedule(code), spec["placement_bars"]),
                 "audit_checks": lambda: _development_check(runner, codes, dev_data, tag, groups, dev_signals, noted)}
+    replays = _in_processes(Work(development, code, dev_signals, runner, tag)) if five else None
     subject = Subject(make_source=sources, declared=dict(spec["params"]), code=code, reported=reported,
                       trials=trials["total"], prior_holdout_runs=prior, allowed_funds=allowed,
                       signals_from=signals_from(dev_signals, stand_ins), claim=claim_of(spec),
@@ -850,7 +867,7 @@ def evaluate_strategy(inst: Instance, strategy_id: str, *, release: bool = True,
                               settings=in_store(settings, names_in_store(inst, store, dev.market.symbols)),
                               constraints=local["constraints"],
                               starting_cash=local["starting_cash"], holdout_bars=holdout_bars,
-                              benchmark_fund=local["benchmark_fund"], side_by_side=side_by_side and each_closed,
+                              benchmark_fund=local["benchmark_fund"], side_by_side=side_by_side and each_closed or replays,
                               for_report=for_report)
     except Exception as exc:
         if isinstance(exc, CannotJudge) and state["released"] is None:
