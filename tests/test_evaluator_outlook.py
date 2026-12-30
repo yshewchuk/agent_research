@@ -10,7 +10,8 @@ evidence check's rule and the passes that follow from the new thresholds differe
 number, check and verdict must still come out the same, so that no change elsewhere can alter
 a verdict or a random stream unnoticed. They are computed with half the edge carried into the
 holdout (`edge_share` 0.5), the template's value when they were pinned. Only the buy-and-hold
-statistics were updated when that comparison began reinvesting dividends.
+statistics were updated when that comparison began reinvesting dividends. They are from when a strategy
+stopped at the first gate it failed: `as_pinned` puts today's report, which goes on to the end, in that form.
 """
 import json
 import math
@@ -19,7 +20,7 @@ from pathlib import Path
 
 import pytest
 
-from engine.gates import Subject, cut_inputs, development_edge, evaluate, evidence, outlook, resolve_settings
+from engine.gates import Subject, cut_inputs, development_edge, evaluate, evidence, outlook, resolve_settings, stopping_at_the_first
 from engine.gates.calibration import known_good
 from engine.gates.market import Planted
 from engine.sim.accounting import simulate
@@ -80,11 +81,19 @@ def _same(expected, actual, path="report") -> list[str]:
     return [] if type(expected) is type(actual) and expected == actual else [f"{path}: {expected!r} != {actual!r}"]
 
 
+THEN = ", and every parameter with neighbours has at least one the account permits"       # the end of the rule on neighbours
+
+
 def as_pinned(report: dict, pinned: dict) -> dict:
-    """The report in the form of the pinned ones, from when the final test still passed or failed a strategy: each
-    check of its strength with whether it clears its bar as its answer, and the gate's numbers of then."""
+    """The report in the form of the pinned ones: with the gates up to the first that failed and the verdict it gave, and
+    from when the final test still passed or failed a strategy: each check of its strength with whether it clears its
+    bar as its answer, and the gate's numbers of then."""
+    nearby = report["gates"][2]["checks"][-2]
+    assert nearby["name"] == "nearby_parameters"
+    nearby["rule"] += THEN
     if report["verdict"] != "tested":
-        return report
+        verdict, failure = stopping_at_the_first({"report": report})
+        return {**report, "verdict": verdict, "failure": failure, "gates": report["gates"][:len(pinned["gates"])]}
     last = report["gates"][-1]
     clear = [c["numbers"].pop("clears_bar", c["passed"]) for c in last["checks"]]
     assert last["passed"] and last["numbers"]["clears_bar"] == all(clear)
@@ -113,7 +122,7 @@ def test_the_evaluation_reports_are_the_same_as_before_the_shared_function():
         assert [edges["1"], edges["2"]] == [row["annual_edge"] for row in numbers["runs"][:2]]
         numbers.pop("breaks_even_at_cost_multiple")
         assert numbers.pop("break_even_note")
-        assert report["verdict"] == ("tested" if name == "passed" else pinned[name]["verdict"])
+        assert report["verdict"] == ("tested" if name == "passed" else "holdout_not_released") and report["failure"] is None
         differences = _same(pinned[name], as_pinned(report, pinned[name]), name)
         assert not differences, "\n".join(differences[:20])
     verdicts = {name: report["verdict"] for name, report in pinned.items()}

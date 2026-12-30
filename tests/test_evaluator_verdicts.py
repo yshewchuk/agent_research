@@ -4,12 +4,15 @@ from functools import lru_cache
 import numpy as np
 import pytest
 
-from engine.gates import (INSUFFICIENT, NOT_RELEASED, REJECTED, TESTED, HoldoutAlreadyReleased, Subject, cut_inputs,
+from engine.gates import (NOT_RELEASED, REJECTED, TESTED, HoldoutAlreadyReleased, Subject, cut_inputs,
                           evaluate, in_process_factory, release_once, render, resolve_settings)
 from engine.gates.calibration import Context, TargetSource, factory, known_good
 from engine.gates.market import Planted, synthetic_market
+from engine.gates.findings import WEAKNESSES
+from engine.runner import RunnerError, StrategyError
 from engine.sim.accounting import simulate
 from engine.sim.stats import stats
+from engine.stops import MESSAGE, NotFinished
 
 CONSTRAINTS = {"long_only": True, "allow_shorting": False, "allow_margin": False, "max_orders_per_week": 20}
 FAST = {"stress": {"missed_order_seeds": 5, "resampling_samples": 200}, "evidence": {"samples": 500}}
@@ -33,12 +36,12 @@ class Release:
         return self.inputs
 
 
-def run(subject, inputs, release="count", settings=FAST, constraints=CONSTRAINTS, holdout=HOLDOUT):
+def run(subject, inputs, release="count", settings=FAST, constraints=CONSTRAINTS, holdout=HOLDOUT, **more):
     cap = len(inputs.market) - holdout
     if release == "count":
         release = Release(inputs)
     result = evaluate(subject, cut_inputs(inputs, cap), release_holdout=release, settings=settings,
-                      constraints=constraints, starting_cash=100_000, holdout_bars=holdout)
+                      constraints=constraints, starting_cash=100_000, holdout_bars=holdout, **more)
     return result, release
 
 
@@ -55,6 +58,13 @@ def gate(evaluation, name):
 
 def check(evaluation, gate_name, check_name):
     return next(c for c in gate(evaluation, gate_name)["checks"] if c["name"] == check_name)
+
+
+def weak(evaluation) -> list[str]:
+    return [w["check"] for w in evaluation.weaknesses]
+
+
+ALL = ["account_fit", "audit", "stress", "screen", "evidence", "holdout"]
 
 
 def test_cut_inputs_ends_at_the_cap_and_shares_no_memory():
@@ -89,10 +99,10 @@ def test_known_good_strategy_passes_and_the_holdout_is_released_exactly_once():
 def test_a_weak_result_is_tested_all_the_same_and_a_fault_is_rejected():
     inputs, subject = good()
     unreachable = {**FAST, "evidence": {**FAST["evidence"], "alpha_holdout": 1e-12, "threshold": 0.0}}
-    weak, _ = run(good(0.25)[1], good(0.25)[0], settings=unreachable)
-    assert weak.verdict == TESTED and weak.failure is None and weak.holdout_released
-    assert gate(weak, "holdout")["numbers"]["clears_bar"] is False
-    assert "Verdict: tested" in render(weak) and "edge_t: below its bar" in render(weak)
+    short, _ = run(good(0.25)[1], good(0.25)[0], settings=unreachable)
+    assert short.verdict == TESTED and short.failure is None and short.holdout_released
+    assert gate(short, "holdout")["numbers"]["clears_bar"] is False
+    assert "Verdict: tested" in render(short) and "edge_t: below its bar" in render(short)
 
     cap = len(inputs.market) - HOLDOUT
 
@@ -106,32 +116,50 @@ def test_a_weak_result_is_tested_all_the_same_and_a_fault_is_rejected():
     assert broken.verdict == REJECTED and broken.failure == {"gate": "holdout", "checks": ["account_rules"]}
 
 
-def test_holdout_is_not_touched_when_an_earlier_gate_fails():
+def test_a_strategy_with_nothing_but_weaknesses_is_worked_out_to_the_end_and_kept():
     inputs, _ = good()
     # Sitting in cash: the fair benchmark is cash too, so there is no edge at all.
     evaluation, release = run(constant(inputs, {}), inputs)
-    assert (evaluation.verdict, evaluation.failure["gate"]) == (REJECTED, "stress")
-    assert "costs" in evaluation.failure["checks"]
+    assert evaluation.verdict == NOT_RELEASED and evaluation.failure is None
+    assert weak(evaluation) == ["costs", "late_fills", "missed_orders", "benchmarks", "edge_t", "edge_shows", "position_changes"]
+    assert [g["name"] for g in evaluation.gates] == ALL and gate(evaluation, "stress")["passed"] is False
+    assert all(w["words"] == WEAKNESSES[w["check"]] for w in evaluation.weaknesses)
+    assert evaluation.weaknesses[0]["figures"]["annual_edge"] == 0 and evaluation.weaknesses[0]["gate"] == "stress"
+    assert "Weaknesses, which count in its rank: dearer costs (stress: costs), late fills" in render(evaluation)
+    # its final test is the owner's to order, and is not opened without that order
     assert release.calls == 0 and not evaluation.holdout_released
-    assert gate(evaluation, "stress")["passed"] is False
-    assert [g["name"] for g in evaluation.gates][-1] == "stress"
+    assert "not ordered" in evaluation.gates[-1]["numbers"]["note"]
 
 
-def test_insufficient_evidence_reports_the_share_and_the_length_needed_without_the_holdout():
+def test_a_test_ordered_in_spite_of_weaknesses_is_opened_and_one_with_a_fault_never_is():
+    inputs, subject = good()
+    told = []
+    order = {"despite_weaknesses": True, "before_release": lambda gates: told.append([g["name"] for g in gates])}
+    evaluation, release = run(constant(inputs, {"EQ": 0.5}), inputs, **order)
+    assert evaluation.verdict == TESTED and release.calls == 1 and "edge_t" in weak(evaluation)
+    assert told == [ALL[:5]]                                  # what the test can show is known before it is opened
+    wrong = Subject(subject.make_source, subject.declared, reported={"final_equity": 1.0, "total_return": 1.0, "orders": 1})
+    evaluation, release = run(wrong, inputs, **order)
+    assert evaluation.verdict == REJECTED and evaluation.failure == {"gate": "audit", "checks": ["reproduces_report"]}
+    assert release.calls == 0 and len(told) == 1 and [g["name"] for g in evaluation.gates] == ALL[:5]
+
+
+def test_a_short_holdout_is_a_weakness_with_the_share_and_the_length_needed():
     inputs, subject = good(0.25)
-    # at the template's floor of 0.20 this weaker edge goes on to the holdout; at 0.70 it is parked
+    # at the template's floor of 0.20 this weaker edge has no weakness; at 0.70 the unseen years are too short to show it
     floor, _ = run(subject, inputs, release=None)
-    assert floor.verdict == NOT_RELEASED, render(floor)
+    assert floor.verdict == NOT_RELEASED and not floor.weaknesses, render(floor)
     assert 0.2 <= check(floor, "evidence", "edge_shows")["numbers"]["share"] < 0.7
     evaluation, release = run(subject, inputs, settings={**FAST, "evidence": {**FAST["evidence"], "threshold": 0.7}})
-    assert evaluation.verdict == INSUFFICIENT, render(evaluation)
+    assert evaluation.verdict == NOT_RELEASED and weak(evaluation) == ["edge_shows"], render(evaluation)
     assert release.calls == 0
     shows = check(evaluation, "evidence", "edge_shows")["numbers"]
-    assert shows["share"] < 0.7
+    assert shows["share"] < 0.7 and evaluation.weaknesses[0]["figures"]["share"] == shows["share"]
     assert shows["holdout_bars_needed"] is None or shows["holdout_bars_needed"] > HOLDOUT
+    assert f"the unseen years would show it with a chance of {shows['share']:.0%}." in render(evaluation)
 
 
-def test_a_slow_strategy_with_a_real_edge_is_parked_without_the_holdout():
+def test_a_slow_strategy_with_a_real_edge_is_kept_with_a_weakness():
     # A predictor that moves slowly (persistence 0.995) gives a real edge with few trades.
     inputs, _ = known_good(1512, seed=3, plant=Planted("SC", 0.4, 0.995))
     ctx = Context.of(inputs, "REF")
@@ -146,10 +174,94 @@ def test_a_slow_strategy_with_a_real_edge_is_parked_without_the_holdout():
         return targets
 
     evaluation, release = run(Subject(factory(ctx, build), {"lookback": 10, "weight": 0.8}), inputs)
-    assert evaluation.verdict == INSUFFICIENT, render(evaluation)
-    assert "position_changes" in evaluation.failure["checks"]
+    assert evaluation.verdict == NOT_RELEASED and "position_changes" in weak(evaluation), render(evaluation)
     assert check(evaluation, "evidence", "position_changes")["numbers"]["expected"] < 30
     assert release.calls == 0 and not evaluation.holdout_released
+
+
+# ---------- runs that break off, and runs that the machine stops ----------
+
+# the simulations of gates 1 to 5 in their order, with the settings of FAST
+FIRST, REPEAT, COSTS_2, COSTS_3, LATE, MISSED, NEARBY, LAST = 1, 2, 3, 4, 5, 6, 11, 16
+SLOW = StrategyError({"type": "TimeLimit", "line": None, "message": "the strategy took more than 10 seconds to decide on one bar and was stopped"})
+NO_START = RunnerError("the sandbox did not start within 60 seconds")
+CODE = StrategyError({"type": "ZeroDivisionError", "line": 3, "message": "division by zero"})
+
+
+def troubled(errors: dict, count=None):
+    """The known-good strategy, whose n-th simulation ends with `errors[n]`; `count` takes in each simulation's parameters."""
+    inputs, subject = good()
+    count = [] if count is None else count
+
+    def make(params, market):
+        source = subject.make_source(params, market)
+        count.append(params)
+        error, decide = errors.get(len(count)), source.decide
+
+        def answer(bar, holdings):
+            if error is not None and bar == len(market) - 1:
+                raise error
+            return decide(bar, holdings)
+
+        source.decide = answer
+        return source
+
+    return Subject(make, subject.declared), inputs
+
+
+@pytest.mark.parametrize("errors, name", [
+    ({COSTS_2: CODE}, "costs"), ({LATE: CODE}, "late_fills"), ({MISSED: CODE, MISSED + 1: CODE}, "missed_orders")])
+def test_breaking_off_at_its_own_settings_is_a_fault_and_the_rest_is_worked_out_all_the_same(errors, name):
+    evaluation, release = run(*troubled(errors))
+    assert evaluation.verdict == REJECTED and evaluation.failure == {"gate": "stress", "checks": [name]}
+    assert not evaluation.weaknesses and [g["name"] for g in evaluation.gates] == ALL[:5] and release.calls == 0
+    assert f"{name}: FAULT" in render(evaluation)
+
+
+@pytest.mark.parametrize("errors, found", [({COSTS_3: CODE}, []), ({MISSED: CODE}, []), ({NEARBY + 3: CODE}, ["nearby_parameters"])])
+def test_breaking_off_where_nothing_is_decided_or_at_other_settings_is_no_fault(errors, found):
+    evaluation, _ = run(*troubled(errors), release=None)
+    assert evaluation.verdict == NOT_RELEASED and weak(evaluation) == found
+
+
+KILLED = StrategyError({"type": "Killed", "line": None, "message": "the process was killed (processor time or memory limit)"})
+
+
+@pytest.mark.parametrize("at, error, tried", [(FIRST, SLOW, 2), (REPEAT, NO_START, 3), (COSTS_2, KILLED, LAST + 1), (LATE, NO_START, LAST + 1),
+                                              (NEARBY, SLOW, LAST + 1)])
+def test_a_run_that_the_machine_stopped_is_tried_once_more_and_alone(at, error, tried):
+    made, whole = [], []
+    evaluation, _ = run(*troubled({at: error}, made), release=None)
+    same, _ = run(*troubled({}, whole), release=None)
+    assert evaluation.verdict == NOT_RELEASED and evaluation.as_dict() == same.as_dict()
+    # a replay waits until the others are done
+    assert len(made) == len(whole) + 1 and made[tried - 1] == whole[at - 1]
+
+
+@pytest.mark.parametrize("at, tried", [(FIRST, 2), (REPEAT, 3), (LATE, LAST + 1), (NEARBY, LAST + 1)])
+def test_a_run_that_the_machine_stops_twice_ends_the_evaluation_without_a_verdict(at, tried):
+    made = []
+    subject, inputs = troubled({at: SLOW, tried: NO_START}, made)
+    release = Release(inputs)
+    with pytest.raises(NotFinished, match=MESSAGE):
+        run(subject, inputs, release=release)
+    assert release.calls == 0 and len(made) == tried
+
+
+def test_an_error_of_the_code_in_the_second_try_is_the_strategys_own():
+    evaluation, _ = run(*troubled({FIRST: SLOW, FIRST + 1: CODE}))
+    assert evaluation.verdict == REJECTED and evaluation.failure == {"gate": "account_fit", "checks": ["account_rules"]}
+
+
+def test_a_final_test_that_the_machine_stopped_is_neither_a_fault_nor_a_result():
+    subject, inputs = troubled({LAST + 1: SLOW})                   # the run after those of gates 1 to 5
+    evaluation, release = run(subject, inputs)
+    assert evaluation.verdict == "not_finished" and evaluation.failure is None and evaluation.holdout_released and release.calls == 1
+    assert evaluation.gates[-1]["passed"] is None and "neither a fault nor a result" in evaluation.gates[-1]["numbers"]["note"]
+    assert set(evaluation.figures) == set(evaluation.maximum_risk) == {"development"}
+    assert "Verdict: not_finished" in render(evaluation) and "Holdout released: yes" in render(evaluation)
+    broken, _ = run(*troubled({LAST + 1: CODE}))
+    assert broken.verdict == REJECTED and broken.failure == {"gate": "holdout", "checks": ["account_rules"]}
 
 
 def test_without_a_release_the_evaluation_stops_before_the_holdout_and_says_so():
@@ -197,20 +309,20 @@ def test_the_screen_is_a_fixed_level_and_the_trial_count_decides_nothing():
     assert screen["numbers"] == {"trials": 10 ** 40}                     # reported, for information
     numbers = check(evaluation, "screen", "edge_t")["numbers"]
     assert set(numbers) == {"t", "level"} and numbers["level"] == 2.0 and numbers["t"] > 2
-    # a level above the development t-statistic stops it there, before the holdout
+    # below a higher level it has a weakness, and its test waits for the owner's order
     high = run(many, inputs, settings={**FAST, "screen": {"min_t": numbers["t"] + 0.01}})[0]
-    assert high.failure == {"gate": "screen", "checks": ["edge_t"]} and not high.holdout_released
+    assert high.failure is None and weak(high) == ["edge_t"] and not high.holdout_released
 
 
-def test_a_family_with_its_tests_used_gets_no_more_and_is_parked():
+def test_a_family_with_its_tests_used_gets_no_more():
     inputs, subject = good()
     half = {**FAST, "evidence": {**FAST["evidence"], "edge_share": 0.5}}        # so that a second test's bar is within reach
-    for prior, verdict in ((2, TESTED), (3, INSUFFICIENT), (7, INSUFFICIENT)):
+    for prior, verdict in ((2, TESTED), (3, NOT_RELEASED), (7, NOT_RELEASED)):
         family = Subject(subject.make_source, subject.declared, prior_holdout_runs=prior)
-        evaluation, release = run(family, inputs, settings=half)
+        evaluation, release = run(family, inputs, settings=half, despite_weaknesses=True)      # not even on the owner's order
         assert evaluation.verdict == verdict, render(evaluation)
-        if verdict == INSUFFICIENT:
-            assert evaluation.failure == {"gate": "holdout", "checks": ["tests_left"]}
+        if verdict == NOT_RELEASED:
+            assert evaluation.failure is None and "tests_left" in weak(evaluation)
             assert release.calls == 0 and not evaluation.holdout_released
             numbers = check(evaluation, "holdout", "tests_left")["numbers"]
             assert numbers == {"used": prior, "limit": 3, "left": 0}
@@ -220,10 +332,10 @@ def test_a_family_with_its_tests_used_gets_no_more_and_is_parked():
     family = Subject(subject.make_source, subject.declared, prior_holdout_runs=3)
     evaluation, release = run(family, inputs, settings={**half, "holdout": {"max_tests_per_family": 4}})
     assert evaluation.verdict == TESTED and release.calls == 1
-    # without a release given, a family with no tests left is parked all the same
+    # without a release given, a family with no tests left has the weakness all the same
     evaluation, _ = run(Subject(subject.make_source, subject.declared, prior_holdout_runs=3), inputs, release=None,
                         settings=half)
-    assert evaluation.verdict == INSUFFICIENT and evaluation.failure["checks"] == ["tests_left"]
+    assert evaluation.verdict == NOT_RELEASED and weak(evaluation) == ["tests_left"]
 
 
 def test_earlier_holdout_runs_raise_the_holdout_bar():
@@ -311,7 +423,7 @@ def test_report_is_plain_data_with_thresholds_and_renders_as_text():
     assert report["settings"]["evidence"]["threshold"] == 0.2
     assert report["settings"]["stress"]["missed_order_seeds"] == 5
     text = render(evaluation)
-    for words in ("Verdict: tested", "edge_t: clears its bar", "Gate 3: stress: passed", "late_fills", "nearby_parameters",
+    for words in ("Verdict: tested", "edge_t: clears its bar", "Gate 3: stress: every check held", "late_fills", "nearby_parameters",
                   "Gate 6: holdout: tested", "Thresholds in force"):
         assert words in text
     stress = gate(evaluation, "stress")
