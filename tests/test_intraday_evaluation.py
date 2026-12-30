@@ -326,9 +326,11 @@ def test_the_list_ranks_the_strategies_of_the_track(setup, capsys, monkeypatch):
     kept = {f.name: f.stat().st_mtime_ns for f in (inst.cache_dir / kept_runs.FOLDER).iterdir()}
     assert len(kept) == len(ids) and "\n".join(report(strategy_list(inst, "intraday"))) == out          # the second time from those
     assert all(f.stat().st_mtime_ns > kept[f.name] for f in (inst.cache_dir / kept_runs.FOLDER).iterdir())
-    # a record without the comparison says so, and no other word of the list moves
+    # a record without the comparison says so, and no other word of the list moves. The paper account reads its own strategy's
+    # record, which must be as it was committed
     real = Ledger.evaluations
-    monkeypatch.setattr(Ledger, "evaluations", lambda self, *a: [{k: v for k, v in e.items() if k != "whole_day"} for e in real(self, *a)])
+    monkeypatch.setattr(Ledger, "evaluations", lambda self, sid=None: [
+        e if sid else {k: v for k, v in e.items() if k != "whole_day"} for e in real(self, sid)])
     older = "\n".join(report(strategy_list(inst, "intraday")))
     assert older.count("Beside its holding spread over the whole day: its evaluation is older than this comparison.") == len(ids)
 
