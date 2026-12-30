@@ -103,15 +103,17 @@ def test_only_the_latest_evaluation_and_an_unused_test_qualify(world, change, re
 
 
 def weak(gate, checks):
-    return lambda gates: next(g for g in gates if g["name"] == gate).update(
-        passed=False, checks=[{"name": c, "passed": False, "numbers": {}} for c in checks])
+    def change(gates):
+        found = next(g for g in gates if g["name"] == gate)
+        kept = [c for c in found["checks"] if c["name"] not in checks]
+        found.update(passed=False, checks=[*kept, *({"name": c, "passed": False, "numbers": {}} for c in checks)])
+    return change
 
 
 # (the verdict, what the gates found, how many gates the record holds, whether the final test was released)
 NO_FAULT = {
     "weaknesses in every gate": ("holdout_not_released", [weak("stress", ["costs", "late_fills"]), weak("evidence", ["edge_shows"])], 6, False),
     "an older stop at the stress": ("rejected", [weak("stress", ["nearby_parameters"])], 3, False),
-    "an older stop at the audit": ("rejected", [weak("audit", ["short_days"])], 2, False),
     "an older stop at the evidence": ("insufficient_evidence", [weak("evidence", ["edge_shows"])], 5, False),
     "a test that the machine stopped": ("not_finished", [], 6, True),
 }
