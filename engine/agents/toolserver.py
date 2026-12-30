@@ -63,6 +63,7 @@ from ..sandbox.study import MAX_PERIODS, MAX_TRIED, MAX_TRIED_INTRADAY
 from ..sources import ENGINE_WEB_TOOLS, MAX_QUOTE, MAX_TITLE, MAX_URL, ORIGINS, engine_web, has_web
 from ..sources import MAX_SOURCES as MAX_WEB_SOURCES
 from ..tools import MAX_FREE_FORM, call_tool, stock_groups, tools_for, web
+from ..tools.beyond import MAX_BEYOND
 from ..tools.common import MAX_CODE_BYTES, json_safe, submitted_code
 from ..tools.exploring import MAX_SIGNALS_READ
 from ..tools.records import GROUPS, MAX_REQUEST_LENGTH, MAX_REQUESTS, UNUSED
@@ -317,6 +318,10 @@ TOOL_SPECS: dict[str, dict] = {
                           "description": "Return outcomes only: order (default) or payoff."},
             }, ("kind",)),
             "note": _text("Optional line for the record.", 500),
+            "beyond": {"type": "array", "minItems": 1, "maxItems": MAX_BEYOND, "items": {"type": "string"},
+                       "description": "What else to take out beside the baseline: registered signals' ids (sig-0001:AAA for one fund "
+                                      "of a group signal), names of offered series, or one second formula as code. The reply's "
+                                      "`beyond` is the partial rank correlation left, with range and periods. No extra trial."},
             "short": {"type": "boolean", "description": "true: a short reply with the claimed statistic, what it adds beyond the "
                                                         "baseline, periods of the same sign, high against low, delay, the closest "
                                                         "signals and every warning. The record keeps everything."},

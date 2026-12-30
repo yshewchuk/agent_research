@@ -141,6 +141,25 @@ A plain percentile range, as the rank correlation has, confirmed up to 13% on th
 
 `"short": true` asks `test_signal` for a short reply (`in_short` in `engine/payoff.py`). It has the same field names and four significant figures: the statistic the signal claims with its range, what it adds beyond the baseline with its range, how many periods share the sign, the high and low side with their difference, the claimed statistic for each later entry, and the three closest registered signals. The outcome and the baseline's name are left out. Every warning stays: `registration` with too few windows, `could_not_recompute`, `needs_fast_action`, `without_largest_contributor`, values that are not finite, and a range that is `null`. The trial log keeps the whole measurement either way, and so does a card registered from it.
 
+## Beyond something named
+
+A test may name up to three things in `beyond`, to see what the signal says that they do not (`engine/tools/beyond.py`):
+
+- the id of a registered signal this run may read, or `sig-0001:AAA` for one fund of a signal that ranks a group;
+- the name of a series the run is offered, or of a number it made with `stock_group`;
+- one second formula, sent as code. It passes the static check, the look-ahead test and the sandbox like the first. If it fails one, the call fails, and the message says that it was the formula of `beyond`. Numbers it returns beside its values are ignored.
+
+The engine's baseline is always taken out with them. The figure is the one `study` gives for `beyond` in `explore`: the ranks of all of them are taken out of the ranks of the signal and of the outcome, on the bars where everything has a value. For a group, a fund's place in each ranking is taken out, as under [Groups of funds](#groups-of-funds), so only signals that rank a group and formulas with a column per fund can be named.
+
+| Field of `beyond` | Definition |
+|---|---|
+| `taken_out` | What was taken out: `baseline`, the names, and `formula` for the second formula. The trial log and the card keep its text under `formula`. |
+| `usable_bars`, `usable_sessions`, `independent_observations` | What the result rests on, as in the table of measurements. |
+| `partial_rank_correlation`, `partial_rank_correlation_range_90` | What is left, with the range by the bootstrap of the baseline's. `null` when nothing is left. |
+| `periods`, `periods_measured`, `periods_same_sign` | The same within each period, as in `stability`. |
+
+It is one trial, however many things are named. Nothing is decided on it: whether the signal is a copy, how it is confirmed and everything else stay as they are without it.
+
 ## Groups of funds
 
 The outcome `forward_group_return` (daily bars only) asks whether a signal puts several funds in the right order. It names 5 to 30 funds in `symbols` and a `horizon` *h*; their order in the list does not matter. `signal(data)` returns a DataFrame with one column per fund, and a fund's outcome is its `forward_return`. The code is in `engine/groups.py`.

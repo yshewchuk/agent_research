@@ -20,7 +20,7 @@ from collections.abc import Mapping
 import numpy as np
 
 from .measure import (BOOTSTRAP_SAMPLES, BOOTSTRAP_SEED, MAX_SIMILAR_LISTED, MIN_BLOCK, MIN_PAIRS, MIN_PERIOD_BARS,
-                      _sign, period_labels)
+                      _sign, beyond_periods, period_labels, windows_apart)
 from .outcomes import GroupSpec, forward_return
 from .sandbox import later
 from .sandbox.later import MIN_FUNDS, daily_terms, overlap_kept
@@ -288,3 +288,23 @@ def measure_group(values: np.ndarray, outcomes: np.ndarray, baselines: dict[str,
             "outcome_missing": int((~np.isfinite(outcomes)).sum()),
         },
     }
+
+
+def measure_beyond(values: np.ndarray, outcomes: np.ndarray, controls: list[np.ndarray], labels: list, calendar: bool,
+                   spec: GroupSpec, seed: int = BOOTSTRAP_SEED, samples: int = BOOTSTRAP_SAMPLES) -> dict:
+    """measure.measure_beyond for a group: what the signal's order adds once a fund's place in every control's ranking
+    is taken out, over the days on which enough funds have everything."""
+    every = np.all([np.isfinite(v) for v in (values, outcomes, *controls)], axis=0)
+    x, y = np.where(every, values, np.nan), np.where(every, outcomes, np.nan)
+    where = usable_days(x, y)
+    left = remainder(x, y, controls) if len(where) else None
+    rho = None if left is None else _mean(left)
+    periods, rows = np.array(period_labels(labels, calendar)[0], dtype=object), []
+    for p in dict.fromkeys(periods[where]):
+        bars = periods == p
+        days = remainder(x[bars], y[bars], [c[bars] for c in controls])
+        rows.append({"period": p, "usable_bars": int((periods[where] == p).sum()),
+                     "partial_rank_correlation": _mean(days) if days is not None and len(days) >= MIN_PERIOD_BARS else None})
+    return {"usable_bars": len(where), "independent_observations": windows_apart(where, spec.horizon), "partial_rank_correlation": rho,
+            "partial_rank_correlation_range_90": None if left is None else date_range(left, spec.horizon, seed, samples),
+            **beyond_periods(rows, rho)}

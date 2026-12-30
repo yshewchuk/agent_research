@@ -1,19 +1,23 @@
-"""What test_signal and register_signal reply beside the full measurements: the receipt of a registration and the
-short reply of a test. On the made-up market of tests/agentkit.py; the code runs in the sandbox."""
+"""What test_signal and register_signal reply beside the full measurements: the receipt of a registration, the short
+reply of a test, and what a signal adds beyond something named. On the made-up market of tests/agentkit.py, with one
+made-up series beside it; the code runs in the sandbox."""
 import json
 
 import numpy as np
+import pandas as pd
 import pytest
 
 from engine import tools
+from engine.config import Instance
+from engine.instance import init_instance
 from engine.ledger import Ledger
 from engine.outcomes import OutcomeSpec
 from engine.payoff import in_short
 from engine.runs import end_run, start_run
 from engine.sandbox import lockdown
 from engine.storage import open_storage
-from tests.agentkit import make_instance
-from tests.stores import set_config
+from tests.agentkit import planted_market
+from tests.stores import set_config, write_store
 from tests.test_payoff import market_of, reply
 
 SUPPORT = lockdown.support()
@@ -27,7 +31,13 @@ RATIO = "def signal(data):\n    return ta.zscore(np.log(data.series('AAA') / dat
 
 @pytest.fixture(scope="module")
 def inst(tmp_path_factory):
-    made = make_instance(tmp_path_factory.mktemp("replies") / "inst")
+    made = Instance(init_instance(tmp_path_factory.mktemp("replies") / "inst", "calibration"))
+    bars, splits, dividends = planted_market()
+    days = np.sort(bars["date"].unique())
+    fear = pd.DataFrame({"ticker": "FEAR", "date": days, "known_date": days, "value": np.random.default_rng(3).normal(size=len(days))})
+    write_store(made, "disguised", bars, splits, dividends, cap=int(days[399]), mapping={"SPY": "AAA", "QQQ": "BBB", "BIL": "CCC"},
+                series=fear, finder_unseen_bars=None)
+    set_config(made, "research", bootstrap_samples=100)
     set_config(made, "research", finder_unseen_bars=HELD, min_independent_windows=30, lookahead_bands=1, lookahead_bands_at_registration=1)
     return made
 
@@ -144,3 +154,71 @@ def test_the_short_reply_goes_by_the_claim_and_keeps_every_warning():
     # a signal with one value has no sides, and no figures made from them
     flat = in_short(standard(reply(prices, np.ones(300), OutcomeSpec("forward_return", "AAA", 2))))
     assert flat["high_low"] is None and "delay" not in flat
+
+
+# ---------- what a signal adds beyond something named ----------
+
+@needs_sandbox
+def test_beyond_takes_out_what_is_named_beside_the_baseline_and_decides_nothing(inst, run):
+    known = ok(tools.register_signal(inst, run, {"trial_id": sent(inst, run, RATIO % 60)["trial_id"], **CARD}))["signal_id"]
+    formula = RATIO % 5
+    plain, doc = sent(inst, run), sent(inst, run, beyond=["baseline", known, "FEAR", formula])
+    a, b = ok(plain), ok(doc)
+    beyond = b["measurements"].pop("beyond")
+    assert b == a and doc["trials"] == 1                                     # one trial, and nothing else moved
+    assert beyond["taken_out"] == ["baseline", known, "FEAR", "formula"] and "formula" not in beyond
+    assert (beyond["periods_measured"], len(beyond["periods"])) == (2, 2) and len(beyond["partial_rank_correlation_range_90"]) == 2
+    whole = a["measurements"]["baseline"]["partial_rank_correlation"]
+    assert abs(beyond["partial_rank_correlation"]) < abs(whole) and beyond["usable_bars"] == a["measurements"]["usable_bars"] - 40
+    # the figure is that of the values themselves: recomputed here from the same made-up prices
+    trial = Ledger(inst.ledger_dir).find_trial(doc["trial_id"])
+    assert trial["beyond"]["taken_out"] == beyond["taken_out"] and trial["beyond"]["formula"] == formula.strip()
+    assert trial["beyond"]["lookahead"]["bars_differing"] == 0 and trial["lookahead"]["cutoffs"] and trial["trials"] == 1
+    explored = ok(tools.explore(inst, run, {"code":
+        "def explore(data):\n    r = np.log(data.series('AAA') / data.series('BBB'))\n"
+        f"    return study.screen(data, ta.zscore(r, 20), {PAIR}, beyond={{'e': 'baseline', 'a': ta.zscore(r, 60), "
+        "'b': ta.zscore(r, 5), 'c': data.ref('FEAR')})\n"}))["table"]
+    row = dict(zip(explored["columns"], explored["rows"][0]))
+    assert row["partial_rank_correlation"] == pytest.approx(trial["measurements"]["beyond"]["partial_rank_correlation"], abs=1e-9)
+    assert row["bars"] == beyond["usable_bars"]
+    # the short reply has it without the periods, and the card has it with the formula
+    short = ok(sent(inst, run, beyond=[known], short=True))["measurements"]["beyond"]
+    assert short["taken_out"] == ["baseline", known] and "periods" not in short and short["periods_measured"] == 2
+    told = ok(tools.register_signal(inst, run, {"trial_id": doc["trial_id"], **CARD}))
+    assert told["status"] == "registered" and "beyond" not in json.dumps(told)
+    assert Ledger(inst.ledger_dir).read_signal(told["signal_id"])["measurements"]["beyond"]["formula"] == formula.strip()
+
+
+@needs_sandbox
+def test_beyond_a_signal_that_says_the_same_leaves_nothing(inst, run):
+    doc = ok(sent(inst, run, beyond=["def signal(data):\n    return 3 - ta.zscore(np.log(data.series('AAA') / data.series('BBB')), 20)\n"]))
+    beyond = doc["measurements"]["beyond"]
+    assert beyond["partial_rank_correlation"] is beyond["partial_rank_correlation_range_90"] is None and beyond["usable_bars"] > 300
+
+
+@needs_sandbox
+def test_the_second_formula_goes_through_the_checks_of_the_first(inst, run):
+    peeks = sent(inst, run, beyond=["def signal(data):\n    return data.series('AAA').shift(-1)\n"])
+    assert (peeks["status"], peeks["trials"], peeks["rejection"]["check"]) == ("rejected", 1, "look_ahead")
+    assert peeks["rejection"]["message"].startswith("in the formula of beyond: look-ahead")
+    logged = Ledger(inst.ledger_dir).find_trial(peeks["trial_id"])
+    assert logged["beyond"]["lookahead"]["bars_differing"] > 0 and logged["lookahead"]["bars_differing"] == 0
+    fails = sent(inst, run, beyond=["def signal(data):\n    return data.series('AAA') / nothing\n"])
+    assert (fails["status"], fails["trials"]) == ("error", 1) and fails["error"]["message"].startswith("in the formula of beyond: ")
+    # what the static check refuses never runs, and costs nothing
+    later = sent(inst, run, beyond=[f"def signal(data):\n    return study.outcome(data, {PAIR})\n"])
+    assert (later["status"], later["trials"], later["rejection"]["check"]) == ("rejected", 0, "static")
+    assert later["rejection"]["message"].startswith("in the formula of beyond: ")
+
+
+@pytest.mark.parametrize("beyond, check, said", [
+    ([], "input", "a list of 1 to 3 texts"),
+    ("FEAR", "input", "a list of 1 to 3 texts"),
+    (["baseline"], "input", "names only the baseline"),
+    (["VIX"], "input", "'VIX' is not a signal's id, a series list_universe offers"),
+    ([RATIO % 5, RATIO % 9], "input", "beyond may hold one formula"),
+    (["FEAR", "sig-0001", "sig-0002", "sig-0003"], "input", "at most 3"),
+    (["sig-0999"], "signals", "there is no registered signal sig-0999")])
+def test_what_beyond_refuses_before_anything_runs(inst, run, beyond, check, said):
+    doc = sent(inst, run, beyond=beyond)
+    assert (doc["status"], doc["trials"], doc["rejection"]["check"]) == ("rejected", 0, check) and said in doc["rejection"]["message"]

@@ -130,10 +130,11 @@ def _per_job(ctx: RunContext) -> dict:
 
 def _finder_limits(ctx: RunContext) -> dict:
     """Every limit a finder can meet, from the constants that enforce them."""
+    from .beyond import MAX_BEYOND
     from .exploring import MAX_SIGNALS_READ
     from .records import MAX_REQUESTS
     from .signals import MAX_SOURCE_LENGTH, MAX_SOURCES
-    test = {"max_free_form_values": MAX_FREE_FORM}
+    test = {"max_free_form_values": MAX_FREE_FORM, "max_beyond": MAX_BEYOND}
     if ctx.interval != "5m":
         test.update(max_horizon=ctx.settings["max_horizon"], funds_in_a_group=[MIN_GROUP, MAX_GROUP])
     return {

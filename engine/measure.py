@@ -192,22 +192,26 @@ def session_bootstrap_range(x: np.ndarray, y: np.ndarray, sessions: np.ndarray, 
     return [float(lo), float(hi)]
 
 
-def _weighted_partial_pearson(a: np.ndarray, b: np.ndarray, c: np.ndarray, w: np.ndarray) -> float | None:
-    """Weighted Pearson correlation of a and b after removing a linear fit on [1, c]: matches
-    `partial_spearman` for one control when w holds integer observation counts."""
+def _weighted_partial_pearson(a: np.ndarray, b: np.ndarray, controls: list[np.ndarray], w: np.ndarray) -> float | None:
+    """Weighted Pearson correlation of a and b after removing a linear fit on a constant and the controls: matches
+    `partial_spearman` when w holds integer observation counts. The controls are taken out one after another, each
+    without what the ones before it say already; one that says nothing new is passed over."""
     total = float(w.sum())
     if total < MIN_PAIRS + 1:
         return None
-    da = a - float((w * a).sum()) / total
-    db = b - float((w * b).sum()) / total
-    dc = c - float((w * c).sum()) / total
-    wc = w * dc
-    scc = float((wc * dc).sum())
-    if scc > 1e-9 * total:
-        ea = da - float((wc * da).sum()) / scc * dc
-        eb = db - float((wc * db).sum()) / scc * dc
-    else:
-        ea, eb = da, db
+    ea = a - float((w * a).sum()) / total
+    eb = b - float((w * b).sum()) / total
+    taken = []
+    for c in controls:
+        dc = c - float((w * c).sum()) / total
+        for before, weighted, size in taken:
+            dc = dc - float((weighted * dc).sum()) / size * before
+        wc = w * dc
+        scc = float((wc * dc).sum())
+        if scc > 1e-9 * total:
+            ea = ea - float((wc * ea).sum()) / scc * dc
+            eb = eb - float((wc * eb).sum()) / scc * dc
+            taken.append((dc, wc, scc))
     wa, wb = w * ea, w * eb
     saa, sbb = float((wa * ea).sum()), float((wb * eb).sum())
     if saa < 1e-9 * total or sbb < 1e-9 * total:
@@ -218,10 +222,10 @@ def _weighted_partial_pearson(a: np.ndarray, b: np.ndarray, c: np.ndarray, w: np
     return float(max(-1.0, min(1.0, float((wa * eb).sum()) / denom)))
 
 
-def partial_bootstrap_range(x: np.ndarray, y: np.ndarray, control: np.ndarray, block: int,
+def partial_bootstrap_range(x: np.ndarray, y: np.ndarray, controls: list[np.ndarray], block: int,
                             seed: int = BOOTSTRAP_SEED, samples: int = BOOTSTRAP_SAMPLES,
                             sessions: np.ndarray | None = None) -> list[float] | None:
-    """5th and 95th percentile of the partial rank correlation of x and y given `control` under a
+    """5th and 95th percentile of the partial rank correlation of x and y given the controls under a
     moving-block bootstrap over observations, or over whole sessions when `sessions` is given."""
     n = len(x)
     if n < MIN_PAIRS + 1 or samples < 1:
@@ -237,13 +241,13 @@ def partial_bootstrap_range(x: np.ndarray, y: np.ndarray, control: np.ndarray, b
     blocks = math.ceil(count / block)
     starts = np.random.default_rng(seed).integers(0, count - block + 1, size=(samples, blocks))
     offsets = np.arange(block)
-    rx, ry, rc = _Ranker(x), _Ranker(y), _Ranker(control)
+    rx, ry, rest = _Ranker(x), _Ranker(y), [_Ranker(c) for c in controls]
     values = []
     for row in starts:
         drawn = (row[:, None] + offsets[None, :]).ravel()[:count]
         counts = np.bincount(drawn, minlength=count).astype(np.float64)
         w = counts if position is None else counts[position]
-        r = _weighted_partial_pearson(rx.ranks(w), ry.ranks(w), rc.ranks(w), w)
+        r = _weighted_partial_pearson(rx.ranks(w), ry.ranks(w), [c.ranks(w) for c in rest], w)
         if r is not None:
             values.append(r)
     if not values:
@@ -260,6 +264,14 @@ def independent_windows(sessions: np.ndarray, end_sessions: np.ndarray) -> int:
         count += 1
         i = int(np.searchsorted(sessions, end_sessions[i], side="right"))
     return count
+
+
+def windows_apart(bars: np.ndarray, horizon: int) -> float:
+    """How many outcome windows that do not overlap the bars at these positions give: their number over the horizon,
+    or where there are gaps between them the windows counted as they lie."""
+    if not len(bars) or bars[-1] - bars[0] + 1 == len(bars):
+        return len(bars) / float(horizon)
+    return float(independent_windows(bars, bars + int(horizon) - 1))
 
 
 def partial_spearman(x: np.ndarray, y: np.ndarray, controls: list[np.ndarray]) -> float | None:
@@ -361,7 +373,7 @@ def measure_signal(signal: np.ndarray, outcome: np.ndarray, baseline: np.ndarray
         # strength whatever the sign: a signal at -0.10 beats a baseline at +0.04 by 0.06
         "abs_difference": None if base_rho is None or same_rho is None else abs(same_rho) - abs(base_rho),
         "partial_rank_correlation": partial_rho,
-        "partial_rank_correlation_range_90": partial_bootstrap_range(xs, ys, bs, block, seed, samples),
+        "partial_rank_correlation_range_90": partial_bootstrap_range(xs, ys, [bs], block, seed, samples),
     }
 
     # quintiles of the signal over the usable bars
@@ -455,7 +467,7 @@ def _measure_intraday(signal, outcome, baseline, labels, calendar, horizon, regi
     out["baseline"]["rank_correlation_range_90"] = session_bootstrap_range(
         baseline[common], outcome[common], sessions[common], block, seed, samples)
     out["baseline"]["partial_rank_correlation_range_90"] = partial_bootstrap_range(
-        signal[common], outcome[common], baseline[common], block, seed, samples, sessions=sessions[common])
+        signal[common], outcome[common], [baseline[common]], block, seed, samples, sessions=sessions[common])
     out["baseline"]["usable_sessions"] = len(np.unique(sessions[common]))
     rho = out["rank_correlation"]
     partial_rho = out["baseline"]["partial_rank_correlation"]
@@ -484,3 +496,43 @@ def _measure_intraday(signal, outcome, baseline, labels, calendar, horizon, regi
                                          if _sign(partial_rho) != 0 and _sign(r["partial_rank_correlation"]) == _sign(partial_rho)),
     }
     return out
+
+
+def beyond_periods(rows: list[dict], whole: float | None) -> dict:
+    """The periods of a `beyond` block, and how many have a result and the sign of the whole."""
+    found = [r["partial_rank_correlation"] for r in rows if r["partial_rank_correlation"] is not None]
+    return {"periods": rows, "periods_measured": len(found),
+            "periods_same_sign": sum(1 for r in found if _sign(whole) != 0 and _sign(r) == _sign(whole))}
+
+
+def measure_beyond(signal: np.ndarray, outcome: np.ndarray, controls: list[np.ndarray], labels: list, calendar: bool,
+                   horizon: int | None, seed: int = BOOTSTRAP_SEED, samples: int = BOOTSTRAP_SAMPLES,
+                   sessions: np.ndarray | None = None, end_sessions: np.ndarray | None = None) -> dict:
+    """What `baseline.partial_rank_correlation` is for the baseline alone, for all these controls together, on the
+    bars where everything has a value; period by period too. `sessions`, `end_sessions` as in measure_signal."""
+    usable = np.isfinite(signal) & np.isfinite(outcome) & np.all([np.isfinite(c) for c in controls], axis=0)
+    where = np.flatnonzero(usable)
+
+    def partial(bars: np.ndarray) -> float | None:
+        return partial_spearman(signal[bars], outcome[bars], [c[bars] for c in controls])
+
+    if sessions is None:
+        unit, block, units = np.arange(len(signal)), max(int(horizon), MIN_BLOCK), {}
+        windows = windows_apart(where, horizon)
+    else:
+        unit, spans = sessions, (end_sessions - sessions + 1)[usable]
+        block = max(MIN_BLOCK, int(spans.max()) if len(spans) else 1)
+        units = {"usable_sessions": len(np.unique(sessions[usable]))}
+        windows = independent_windows(sessions[usable], end_sessions[usable])
+    rho = partial(where)
+    periods = np.array(period_labels(labels, calendar)[0], dtype=object)[where]
+    rows = []
+    for p in dict.fromkeys(periods):
+        bars = where[periods == p]
+        rows.append({"period": p, "usable_bars": len(bars),
+                     "partial_rank_correlation": partial(bars) if len(np.unique(unit[bars])) >= MIN_PERIOD_BARS else None})
+    return {"usable_bars": len(where), **units, "independent_observations": windows, "partial_rank_correlation": rho,
+            "partial_rank_correlation_range_90": partial_bootstrap_range(
+                signal[where], outcome[where], [c[where] for c in controls], block, seed, samples,
+                sessions=None if sessions is None else sessions[where]),
+            **beyond_periods(rows, rho)}

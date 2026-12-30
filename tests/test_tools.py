@@ -145,7 +145,7 @@ def test_list_universe_says_what_the_store_is_and_what_is_allowed(cal, run):
                                       "note": r["limits"]["session"]["note"]}
     assert r["limits"]["study"]["comparisons_per_call"] == 2000 and r["limits"]["signals_per_code"] == 10
     assert r["limits"]["register_signal"]["max_sources"] == 20 and "uses up no tool call" in r["counting"]
-    assert r["limits"]["chart"] == {"max_series": 6} and r["limits"]["test_signal"]["max_free_form_values"] == 20
+    assert r["limits"]["chart"] == {"max_series": 6} and r["limits"]["test_signal"]["max_free_form_values"] == 20 and r["limits"]["test_signal"]["max_beyond"] == 3
     assert "sma(s, n)" in r["interface"]["ta"]["averages and lines"] and r["interface"]["imports_allowed"][0] == "numpy"
     # nothing real leaks: no real ticker from the instance's universe, no mapping
     text = json.dumps(doc)

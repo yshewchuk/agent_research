@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from engine import measure
-from engine.measure import (bootstrap_range, measure_signal, partial_bootstrap_range, partial_spearman, quintile,
+from engine.measure import (bootstrap_range, measure_beyond, measure_signal, partial_bootstrap_range, partial_spearman, quintile,
                             rank, session_bootstrap_range, spearman)
 from tests import handcalc
 from tests.synth import day_labels
@@ -212,18 +212,18 @@ def test_partial_bootstrap_range_matches_hand_calculation_and_handles_degenerate
     b = np.round(rng.normal(size=50), 1)                  # ties, to check average ranks
     x = 0.7 * b + rng.normal(size=50)
     y = 0.7 * b + 0.5 * x + rng.normal(size=50)
-    got = partial_bootstrap_range(x, y, b, block=10, seed=42, samples=120)
+    got = partial_bootstrap_range(x, y, [b], block=10, seed=42, samples=120)
     want = handcalc.partial_bootstrap(x.tolist(), y.tolist(), b.tolist(), 10, 42, 120)
     assert got == pytest.approx(want, rel=1e-10) and got[0] < partial_spearman(x, y, [b]) < got[1]
-    assert partial_bootstrap_range(x[:19], y[:19], b[:19], block=10) is None
-    assert partial_bootstrap_range(b, y, b, block=10, seed=42, samples=30) is None        # nothing left after b
+    assert partial_bootstrap_range(x[:19], y[:19], [b[:19]], block=10) is None
+    assert partial_bootstrap_range(b, y, [b], block=10, seed=42, samples=30) is None        # nothing left after b
     # a constant control removes nothing, so the partial range equals the plain range
     flat = np.ones_like(b)
-    assert partial_bootstrap_range(x, y, flat, block=10, seed=42, samples=60) == pytest.approx(
+    assert partial_bootstrap_range(x, y, [flat], block=10, seed=42, samples=60) == pytest.approx(
         bootstrap_range(x, y, block=10, seed=42, samples=60), abs=1e-12)
     # on sessions, every observation its own session matches the daily range; grouped sessions match by hand
     sessions = np.repeat(np.arange(25), 2)
-    got_s = partial_bootstrap_range(x, y, b, block=5, seed=11, samples=50, sessions=sessions)
+    got_s = partial_bootstrap_range(x, y, [b], block=5, seed=11, samples=50, sessions=sessions)
     starts = np.random.default_rng(11).integers(0, 25 - 5 + 1, size=(50, 5))
     drawn = []
     for row in starts:
@@ -231,8 +231,58 @@ def test_partial_bootstrap_range_matches_hand_calculation_and_handles_degenerate
         idx = np.concatenate([np.flatnonzero(sessions == s) for s in picked])
         drawn.append(partial_spearman(x[idx], y[idx], [b[idx]]))
     assert got_s == pytest.approx(list(np.quantile(drawn, [0.05, 0.95])), abs=1e-12)
-    assert partial_bootstrap_range(x, y, flat, block=5, seed=11, samples=50, sessions=sessions) == pytest.approx(
+    assert partial_bootstrap_range(x, y, [flat], block=5, seed=11, samples=50, sessions=sessions) == pytest.approx(
         session_bootstrap_range(x, y, sessions, block=5, seed=11, samples=50), abs=1e-12)
+
+
+# ---------- beyond the baseline and other things ----------
+
+def test_the_range_beyond_several_controls_is_the_plain_calculation_repeated():
+    rng = np.random.default_rng(23)
+    a, b = np.round(rng.normal(size=60), 1), rng.normal(size=60)
+    c = a + 0.2 * rng.normal(size=60)                     # says much of what a says
+    x = 0.7 * a - 0.4 * b + rng.normal(size=60)
+    y = 0.5 * x + 0.7 * a + 0.4 * b + rng.normal(size=60)
+    got = partial_bootstrap_range(x, y, [a, b, c], block=10, seed=4, samples=80)
+    drawn = []
+    for row in np.random.default_rng(4).integers(0, 60 - 10 + 1, size=(80, 6)):
+        i = (row[:, None] + np.arange(10)).ravel()
+        drawn.append(partial_spearman(x[i], y[i], [a[i], b[i], c[i]]))
+    assert got == pytest.approx(list(np.quantile(drawn, [0.05, 0.95])), abs=1e-10)
+    # one that repeats another takes out nothing more, and the signal itself leaves nothing
+    assert partial_bootstrap_range(x, y, [a, a * 3, b, c], block=10, seed=4, samples=80) == pytest.approx(got, abs=1e-10)
+    assert partial_bootstrap_range(x, y, [a, x], block=10, seed=4, samples=80) is None
+
+
+@pytest.mark.parametrize("sessions", [None, np.repeat(np.arange(200), 3)])
+def test_beyond_the_baseline_alone_is_what_the_measurements_have(sessions):
+    rng = np.random.default_rng(6)
+    signal, baseline = rng.normal(size=600), rng.normal(size=600)
+    outcome = 0.3 * signal + 0.5 * baseline + rng.normal(size=600)
+    signal[:7], outcome[-3:], baseline[40:44] = NAN, NAN, NAN
+    labels = [str(d) for d in range(9000, 9600)]
+    spans = {} if sessions is None else {"sessions": sessions, "end_sessions": sessions}
+    m = measure_signal(signal, outcome, baseline, labels, False, 3, seed=5, samples=60, **spans)
+    got = measure_beyond(signal, outcome, [baseline], labels, False, 3, seed=5, samples=60, **spans)
+    for name in ("usable_bars", "usable_sessions", "partial_rank_correlation", "partial_rank_correlation_range_90"):
+        assert got.get(name) == m["baseline"].get(name), name
+    assert [r["partial_rank_correlation"] for r in got["periods"]] == [r["partial_rank_correlation"] for r in m["stability"]["periods"]]
+    assert (got["periods_measured"], got["periods_same_sign"]) == (3, m["stability"]["partial_periods_same_sign"])
+    # with something else beside it: the bars where that has a value, and what is left once both are gone
+    other = np.where(np.arange(600) % 2, signal + rng.normal(size=600), NAN)
+    also = measure_beyond(signal, outcome, [baseline, other], labels, False, 3, seed=5, samples=60, **spans)
+    on = np.isfinite(signal) & np.isfinite(outcome) & np.isfinite(baseline) & np.isfinite(other)
+    assert also["usable_bars"] == on.sum() < got["usable_bars"]
+    assert also["partial_rank_correlation"] == partial_spearman(signal[on], outcome[on], [baseline[on], other[on]])
+    # every second bar has a value: the windows that do not overlap are counted as they lie
+    count, taken = 0, -1
+    for bar in np.flatnonzero(on):
+        first, last = (bar, bar + 2) if sessions is None else (sessions[bar], sessions[bar])
+        if first > taken:
+            count, taken = count + 1, last
+    assert also["independent_observations"] == count and (sessions is not None or count > on.sum() / 3)
+    same = measure_beyond(signal, outcome, [baseline, signal], labels, False, 3, samples=20, **spans)
+    assert same["partial_rank_correlation"] is same["partial_rank_correlation_range_90"] is None and same["periods_measured"] == 0
 
 
 def test_abs_difference_measures_strength_whatever_the_signs():

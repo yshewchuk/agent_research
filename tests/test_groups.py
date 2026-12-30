@@ -370,6 +370,26 @@ def test_duplicates_and_comparison_between_groups_and_not_with_one_fund_signals(
     seen, other = add('def signal(data):\n    return data.frame(symbols=[%s]).pct_change(20)\n' % names(STORE[:6]), GROUP)
     assert seen["same_outcome_signals"] == ["sig-0001"] and seen["partial_rank_correlation"] is not None
     assert other["status"] == "registered" and abs(other["most_similar"]["rank_correlation"]) < 0.5
+    # beyond the first one, whose order is the same but for one fund it does not rank, and beyond a formula
+    def beyond(*named):
+        return tools.test_signal(inst, finder, {"code": SOUND % names(STORE[:7]), "outcome": dict(GROUP, symbols=STORE[:7]), "beyond": list(named)})
+    volume = "def signal(data):\n    return data.frame('volume', symbols=[%s])\n" % names(STORE[:7])
+    for named in ("sig-0001", volume):
+        got = beyond(named)
+        assert got["status"] == "ok" and got["trials"] == 2, got
+        block = got["result"]["measurements"]["beyond"]
+        assert block["usable_bars"] > 0 and block["taken_out"][0] == "baseline"
+        left = block["partial_rank_correlation"]                      # the same order: next to nothing is left
+        assert left is None or abs(left) < 0.05 < abs(got["result"]["measurements"]["baseline"]["partial_rank_correlation"])
+    for named, check, said in ((single["signal_id"], "signals", "gives one value a day"), ("sig-0001:F1", "signals", "gives one value a day")):
+        refused = beyond(named)
+        assert refused["rejection"]["check"] == check and said in refused["rejection"]["message"], refused
+    # one fund of a group signal, for an outcome of one fund
+    t = tools.test_signal(inst, finder, {"code": 'def signal(data):\n    return data.series("F2").pct_change(9)\n', "outcome": one,
+                                         "beyond": ["sig-0001:F2"]})
+    assert t["status"] == "ok" and t["result"]["measurements"]["beyond"]["taken_out"] == ["baseline", "sig-0001:F2"]
+    whole = tools.test_signal(inst, finder, {"code": 'def signal(data):\n    return data.series("F2")\n', "outcome": one, "beyond": ["sig-0001"]})
+    assert whole["rejection"]["check"] == "signals" and "name one of its funds, such as sig-0001:" in whole["rejection"]["message"]
     # beside group signals, a second claim is still looked for among one-fund signals alone
     t = tools.test_signal(inst, finder, {"code": 'def signal(data):\n    return data.series("F2", "volume")\n',
                                          "outcome": dict(one, claim="payoff")})

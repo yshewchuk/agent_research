@@ -11,7 +11,7 @@ import pandas as pd
 import pytest
 
 from engine import measure, outcomes, tools
-from engine.groups import daily_correlations, group_baselines, group_outcomes, measure_group, remainder
+from engine.groups import daily_correlations, group_baselines, group_outcomes, measure_beyond, measure_group, remainder
 from engine.runs import end_run, start_run
 from engine.sandbox import later, lockdown, study, ta
 from engine.sandbox.market import MarketData
@@ -70,6 +70,18 @@ def test_the_figures_of_a_group_are_those_of_test_signal_to_the_last_bit():
         plain = study.screen(D, values[name].where(both), {**GROUP, "horizon": h}).iloc[0]            # on the same days and funds
         assert (row["rank_correlation"], row["days"]) == (plain["rank_correlation"], plain["days"])
     spec = outcomes.parse_outcome(GROUP, D.symbols)
+    # `beyond` of test_signal, which always takes the baseline out too, against `beyond` here
+    slow = CLOSE.rolling(60).std()
+    both = study.screen(D, X, GROUP, beyond={"engine": "baseline", "other": slow}).iloc[0]
+    value, other = (v[list(spec.symbols)].to_numpy() for v in (X, slow))
+    simple = list(group_baselines(M, spec).values())
+    tested = measure_beyond(value, group_outcomes(M, spec), [*simple, other], M.labels(), M.calendar, spec, samples=50)
+    assert tested["partial_rank_correlation"] == pytest.approx(both["partial_rank_correlation"], abs=1e-12)
+    assert tested["usable_bars"] == both["days"] and tested["partial_rank_correlation_range_90"][0] < both["partial_rank_correlation"]
+    whole, alone = (measured(X, 5), measure_beyond(value, group_outcomes(M, spec), simple, M.labels(), M.calendar, spec, samples=1000))
+    assert all(alone[k] == whole["baseline"][k] for k in ("usable_bars", "partial_rank_correlation", "partial_rank_correlation_range_90"))
+    assert [r["partial_rank_correlation"] for r in alone["periods"] if r["usable_bars"]] == [
+        r["partial_rank_correlation"] for r in whole["stability"]["periods"] if r["usable_bars"]]
     assert np.array_equal(later.group_values(M, len(M), spec.symbols, 5), group_outcomes(M, spec), equal_nan=True)
 
 

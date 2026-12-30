@@ -49,7 +49,7 @@ from .sandbox import fills
 
 ADDED = ("claim", "high_low", "delay", "path", "smallest_effect")      # what this module adds to the measurements
 # shown to four significant figures (the last three from engine/sizes.py; size_and_cost on earlier cards)
-SHORTENED = (*ADDED, "move_size", "trading_cost", "size_and_cost")
+SHORTENED = (*ADDED, "beyond", "move_size", "trading_cost", "size_and_cost")
 TAIL = 0.05                      # the share of bars in each tail, and of days left out as the best
 DELAYS = (0, 1, 2, 5)            # bars, counted from the next open after the signal's bar
 MOST = 0.5                       # an entry fewer than this share of the bars can make has no result
@@ -388,6 +388,8 @@ def in_short(measurements: dict) -> dict:
         out["delay"] = {"entered": [some(row, "opens_waited", "by_hand", claimed) for row in later["entered"]],
                         **some(later, "needs_fast_action")}
     known = m["registered"]
+    if "beyond" in m:
+        out["beyond"] = {k: v for k, v in m["beyond"].items() if k != "periods"}
     out["registered"] = {**some(known, "compared", "partial_rank_correlation", "could_not_recompute"),
                          "rank_correlations": known["rank_correlations"][:NEAREST]}
     if broken := m["coverage"]["signal_non_finite"]:

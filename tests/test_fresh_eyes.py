@@ -107,6 +107,7 @@ def whole_session(agent: Agent, probe: str, trial: str, ref: str) -> None:
     call("explore", code=f"def explore(data):\n    return {{'x': data.ref('{ref}').mean()}}\n")
     call("chart", series=[{"ref": ref}])
     call("test_signal", code=f"def signal(data):\n    return data.ref('{ref}')\n", outcome=OUTCOME)
+    call("test_signal", code=MOMENTUM, outcome=OUTCOME, beyond=[probe])
     call("register_signal", trial_id=trial, title="t", predicts="p", reason="r")
     call("correct_signal", signal_id=probe, correction="c")
     first = agent.register(MOMENTUM, OUTCOME)                      # what an earlier session registered, to the letter
@@ -195,9 +196,9 @@ def test_the_same_on_five_minute_bars_and_for_a_group(request, market, store, co
     agent.call("search_ledger")
     copy = agent.register(code, outcome)["result"]
     agent.call("search_ledger")
-    agent.call("search_ledger", id=copy["signal_id"])
+    shown = agent.call("search_ledger", id=copy["signal_id"])["result"]["item"]
     assert not [word for word in (WORD, original, earlier.run) if any(word in reply for reply in agent.replies)]
-    assert copy["status"] == "registered" and copy["measurements"]["registered"]["compared"] == 0
+    assert copy["status"] == "registered" and shown["measurements"]["registered"]["compared"] == 0
     card = Ledger(inst.ledger_dir).read_signal(copy["signal_id"])
     assert (card["status"], card["duplicate_of"], card["fresh_eyes"]["copy_of_earlier"]) == ("duplicate", original, original)
     assert card["measurements"]["registered"]["compared"] == 1
