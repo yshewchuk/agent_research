@@ -167,7 +167,7 @@ def test_review_rejection_unfinished_and_gates(calibration_instance, capsys):
     text = page(inst, capsys, "r")
     for part in ("history", "Uses the future", "one\ntwo", "2–3, 6–7", "Reads ahead", "code_review",
                  "Holdout released**  no", "evaluations/ev-0001.json", "reports/evaluations/ev-0001-a.txt",
-                 "account_fit · fail", "1.235", "45", "clean", "Evaluation**  not recorded",
+                 "account_fit · fault", "1.235", "45", "clean", "Evaluation**  not recorded",
                  "--evaluation ev-0001", "--evaluation ev-0002"):
         assert part in text
 

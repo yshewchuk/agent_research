@@ -9,6 +9,7 @@ from .config import ConfigError, Instance
 from .evaluation import EVALUATION_FILE, _config as _evaluation_config
 from .gates.claims import DESCRIBED, FALLING, LOWER_RISK, STEADY, claim_of, figure_lines
 from .gates.core import GATES, TESTED
+from .gates.findings import read as found_in
 from .gates.risk import lines as risk_lines
 from .gates.tested import read_verdict, state as bar_state
 from .ledger import LedgerError, _check_id, _run_of_trial, read_ledger
@@ -561,6 +562,8 @@ def _evaluator(page, run, results):
         verdict, category = read_verdict(ev)
         page.field("Verdict", verdict)
         page.field("Failure category", category)
+        found = found_in(ev)
+        page.field("Weaknesses", ", ".join(found.words) or "none")
         if ev.get("claim"):
             page.field("Claim", DESCRIBED.get(ev["claim"], ev["claim"]))
         if ev.get("web_source"):
@@ -586,12 +589,13 @@ def _evaluator(page, run, results):
             page.field("Gates", "none run" if gates == [] else None)
         for gate in gates or []:
             final = verdict == TESTED and gate["name"] == GATES[-1]          # evidence, not a pass or a fail
-            state = TESTED if final else {True: "pass", False: "fail", None: "not run"}[gate["passed"]]
+            faults = {check for where, check in found.faults if where == gate["name"]}
+            state = TESTED if final else {True: "every check held", False: "fault" if faults else "weaknesses", None: "not run"}[gate["passed"]]
             page.section(f"Gate {gate['gate']} · {gate['name']} · {state}", level=5)
             if gate.get("numbers"):
                 page.data(gate["numbers"])
             for check in gate.get("checks", []):
-                passed = {True: "pass", False: "fail", None: "reported"}[check.get("passed")]
+                passed = {True: "held", False: "fault" if check["name"] in faults else "weakness", None: "reported"}[check.get("passed")]
                 page.field(check["name"], (final and bar_state(check)) or passed)
                 if check.get("rule"):
                     page.line("  " + check["rule"])
@@ -614,10 +618,10 @@ def _release_setting(page, inst):
         return
     page.field("agent_may_release_holdout", "true" if allowed else "false")
     if allowed:
-        page.line("After a clean review and five passing gates, the evaluator can spend the one-use holdout.")
+        page.line("After a clean review, and if gates 1 to 5 find neither a fault nor a weakness, the evaluator can spend the one-use holdout.")
     else:
-        page.line("After a clean review and five passing gates, the evaluator stops with "
-                  "`holdout_not_released`. The owner can still release the holdout.")
+        page.line("After a clean review, and if gates 1 to 5 find no fault, the evaluator stops with "
+                  "`holdout_not_released`. The owner can still order the final test.")
 
 
 def _next(page, inst, run, ids, held=None, rule=None):

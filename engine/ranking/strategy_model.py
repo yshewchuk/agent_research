@@ -4,7 +4,8 @@
 
 This is the formula of the signals' expected strength (strength.py). A sum is a yearly result times its years.
 
-    development sum   the average over the settings on record, not the best one
+    development sum   the weakest of what the checks on development data showed: as built, at the dearer costs, filled one
+                      bar late, and the median of its nearby settings
     w                 how much a year on development counts beside an unseen one
     picked            the best of many lucky tries looks good by luck: a share of that, by the tries on record
     unseen sum        the final test, once its release is recorded, and the paper account, each year at full weight

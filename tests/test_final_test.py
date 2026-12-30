@@ -12,7 +12,8 @@ from engine import evaluation, paper, tools
 from engine.agents import earlier_market
 from engine.agents.review_scoring import load_review_answers
 from engine.evaluation import EvaluationError
-from engine.gates import GATES, REJECTED, TESTED, clears_bar, read_verdict
+from engine.gates import GATES, NOT_FINISHED, NOT_RELEASED, REJECTED, TESTED, clears_bar, for_agents, read, read_verdict
+from engine.gates.findings import WEAKNESSES
 from engine.gates.tested import STRENGTH, faults
 from engine.ledger import Ledger
 from engine.runs import end_run, start_run
@@ -86,11 +87,98 @@ def test_a_fault_stays_rejected(name):
     assert read_verdict(found) == (REJECTED, found["failure_category"]) and clears_bar(found) is None
 
 
-def test_verdicts_from_before_the_final_test_are_read_as_written():
-    screen = record("rejected", {"edge_t": False}, released=False, category="screen")
-    for found in (screen, {"verdict": "insufficient_evidence", "failure_category": "evidence"}, {"verdict": "error"},
-                  {"verdict": "holdout_not_released"}):
-        assert read_verdict(found) == (found["verdict"], found.get("failure_category")) and clears_bar(found) is None
+def stopped_at(gate, checks, verdict="rejected", category=None) -> dict:
+    """An evaluation of the engine before 30 December 2026, which stopped at the first gate that failed. `checks`: {name: the
+    numbers of a check that failed}."""
+    names = GATES[:GATES.index(gate) + 1]
+    gates = [{"gate": i + 1, "name": name, "passed": True, "checks": [], "numbers": {}} for i, name in enumerate(names)]
+    gates[-1].update(passed=False, checks=[{"name": n, "passed": False, "rule": "a rule", "numbers": numbers} for n, numbers in checks.items()])
+    failure = {"gate": gate, "checks": list(checks)}
+    return {"verdict": verdict, "failure_category": category or gate, "failure": failure, "holdout_released": False,
+            "report": {"verdict": verdict, "failure": failure, "holdout_released": False, "gates": gates}}
+
+
+SLOW, NO_START, CODE = "StrategyError: TimeLimit: the strategy took more than 10 seconds", "RunnerError: the sandbox did not start", "KeyError: 'x'"
+AT_2 = {"runs": [{"multiple": 1, "annual_edge": 0.02}, {"multiple": 2, "annual_edge": -0.01}, {"multiple": 3, "error": CODE}]}
+
+
+def costs(**at_2) -> dict:
+    return {"runs": [{"multiple": 1, "annual_edge": 0.02}, {"multiple": 2, **at_2}, {"multiple": 3, "annual_edge": -0.01}]}
+
+
+def neighbour(**numbers) -> dict:
+    return {"neighbours": [{"parameter": "a", "value": 1, "steps": [0.1], "permitted": True, "positive_required": True, **numbers}]}
+
+
+# older records with nothing but weaknesses: (the record, the checks, the gates it never reached)
+NO_FAULT = {
+    "costs": (stopped_at("stress", {"costs": AT_2, "late_fills": {"annual_edge": -0.02}}), ["costs", "late_fills"], ("screen", "evidence")),
+    "late fills on five-minute bars": (
+        stopped_at("stress", {"late_fills": {"delays": [{"bars_late": 1, "positive": True}, {"bars_late": 2, "positive": False}]}}),
+        ["late_fills"], ("screen", "evidence")),
+    "a neighbour whose code fails": (stopped_at("stress", {"nearby_parameters": neighbour(error=CODE)}), ["nearby_parameters"], ("screen", "evidence")),
+    "some missed orders broke off": (
+        stopped_at("stress", {"missed_orders": {"errors": [{"error": CODE}] * 4, "annual_edges": [0.1] * 15 + [-0.1] + [None] * 4}}),
+        ["missed_orders"], ("screen", "evidence")),
+    "screen": (stopped_at("screen", {"edge_t": {"t": 1.2, "level": 2.0}}), ["edge_t"], ("evidence",)),
+    "evidence": (stopped_at("evidence", {"edge_shows": {"share": 0.1}}, "insufficient_evidence"), ["edge_shows"], ()),
+    "no tests left": (stopped_at("holdout", {"tests_left": {"used": 3}}, "insufficient_evidence", "no_tests_left"), ["tests_left"], ()),
+}
+STILL_FAULTS = {
+    "its code fails": stopped_at("account_fit", {"account_rules": {"error": CODE}}),
+    "an account rule": stopped_at("account_fit", {"account_rules": {"breach": "no_margin"}}),
+    "numbers it does not declare": stopped_at("audit", {"declared_numbers": {"undeclared": []}}),
+    "its code fails at dearer costs": stopped_at("stress", {"costs": costs(error=CODE), "nearby_parameters": neighbour(annual_edge=-1)}),
+    "a rule broken with late fills": stopped_at("stress", {"late_fills": {"breach": {"rule": "no_margin"}}}),
+    "too many missed orders broke off": stopped_at("stress", {"missed_orders": {"runs_missed": [{"error": CODE}] * 5}}),
+    "its maximum risk": stopped_at("stress", {"maximum_risk": {}, "costs": AT_2}, category="over_declared_risk"),
+    "a fault beside a stop by the machine": stopped_at("stress", {"costs": costs(error=SLOW), "maximum_risk": {}}),
+    "an unconfirmed signal": {"verdict": "rejected", "failure_category": "unconfirmed_signal", "report": {"gates": []},
+                              "failure": {"gate": "signal_confirmation", "checks": ["confirmed"]}},
+    "a code review": {"verdict": "rejected", "failure_category": "code_review", "report": {"gates": []}},
+}
+BY_THE_MACHINE = {
+    "a slow decision": stopped_at("account_fit", {"account_rules": {"error": SLOW}}),
+    "no start": stopped_at("audit", {"repeatable": {"error": NO_START}}),
+    "at dearer costs": stopped_at("stress", {"costs": costs(error=SLOW)}),
+    "a late fill": stopped_at("stress", {"late_fills": {"delays": [{"bars_late": 1, "positive": False, "error": NO_START}]}}),
+    "a neighbour": stopped_at("stress", {"nearby_parameters": neighbour(error=SLOW)}),
+    "a signal on a cut history": stopped_at("audit", {"development_signals_recomputed": {
+        "error": "sig-0001 could not be recomputed: the code ran past the time limit of 60 seconds and was stopped"}}),
+}
+
+
+@pytest.mark.parametrize("name", NO_FAULT)
+def test_an_older_record_with_nothing_but_weaknesses_is_no_fault(name):
+    found, names, missing = NO_FAULT[name]
+    before = copy.deepcopy(found)
+    assert read_verdict(found) == (NOT_RELEASED, None) and clears_bar(found) is None
+    seen = read(found)
+    assert [w["check"] for w in seen.weaknesses] == names and seen.missing == missing and not seen.faults
+    assert seen.words == [WEAKNESSES[n] for n in names]
+    assert for_agents(found) == {"evaluation_id": None, "verdict": NOT_RELEASED, "failure_category": None, "weaknesses": names}
+    assert found == before                                                          # it is read, and never rewritten
+
+
+@pytest.mark.parametrize("name", STILL_FAULTS)
+def test_an_older_record_with_a_fault_stays_rejected(name):
+    found = STILL_FAULTS[name]
+    assert read_verdict(found) == (REJECTED, found["failure_category"]) and read(found).faults
+    assert for_agents(found)["weaknesses"] == []
+
+
+@pytest.mark.parametrize("name", BY_THE_MACHINE)
+def test_an_older_record_of_a_run_that_the_machine_stopped_is_no_verdict(name):
+    assert read_verdict(BY_THE_MACHINE[name]) == (NOT_FINISHED, None) and not read(BY_THE_MACHINE[name]).faults
+
+
+def test_the_other_verdicts_are_read_as_written_but_for_a_test_that_the_machine_stopped():
+    for verdict, category in (("holdout_not_released", None), ("not_finished", None), ("error", "error")):
+        assert read_verdict({"verdict": verdict, "failure_category": category}) == (verdict, category)
+    released = {"verdict": "error", "failure_category": "error", "holdout_released": True, "report": None}
+    assert read_verdict({**released, "error": NO_START}) == (NOT_FINISHED, None)
+    assert read_verdict({**released, "error": CODE}) == ("error", "error")
+    assert read_verdict(record("insufficient_evidence", {"enough_declines": False}, category="too_few_declines")) == (TESTED, None)
 
 
 def test_the_checks_of_strength_are_those_of_every_job():
@@ -99,7 +187,7 @@ def test_the_checks_of_strength_are_those_of_every_job():
     old = [e["report"] for e in json.loads((folder / "pinned_claim_reports.json").read_text()).values()]
     old.append(json.loads((folder / "pinned_evaluation_reports.json").read_text())["passed"])
     names = {c["name"] for r in old for c in r["gates"][-1]["checks"]}
-    assert len(old) == 4 and names - {"enough_declines"} == STRENGTH
+    assert len(old) == 4 and names == STRENGTH
     assert all(read_verdict(r) == (TESTED, None) and clears_bar(r) for r in old)
 
 
@@ -266,6 +354,6 @@ def test_older_review_answers_hold_the_verdict_a_session_gets_now(tmp_path):
     file.write_text(json.dumps({"store": "disguised", "strategies": rows}))
     found = load_review_answers(file, "disguised", list(rows))
     assert [(r["verdict"], r["failure_category"]) for r in found.values()] == [
-        (TESTED, None), (TESTED, None), ("rejected", "screen"), ("rejected", "holdout")]
+        (TESTED, None), (TESTED, None), (NOT_RELEASED, None), ("rejected", "holdout")]
     assert faults(FAULTS["dearer costs broke off"]) == ["costs"] and faults(FAULTS["maximum risk"]) == ["maximum_risk"]
     assert not any(faults(found) for found, _ in WITHOUT_FAULT.values())

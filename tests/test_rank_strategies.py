@@ -50,16 +50,23 @@ def figures(edge=0.04, t=3.0, change=-0.2, fall=0.2):
             "declines": {"beyond_mix": 10 * edge, "beyond_mix_t": t, "days_in_declines": 0.2}}
 
 
-def evaluation(spec, *, near=(), dear=None, tries=20, passed=True, sealed=None, **found):
-    """As the evaluator records one that stopped before the final test. `sealed`: what a final test would leave in it."""
-    neighbours = [{"parameter": "a", "value": v, "permitted": True, "annual_edge": e, "t": 1.0} for v, e in enumerate(near)]
+def evaluation(spec, *, near=(), dear=None, late=None, tries=20, failed=None, sealed=None, **found):
+    """As the evaluator records one without a final test. `failed`: {gate: {check: its numbers}}; `sealed`: what a final test
+    would leave in it."""
+    neighbours = [{"parameter": "a", "value": v, "permitted": True, **({"error": "KeyError: 'x'"} if e is None else {"annual_edge": e, "t": 1.0})}
+                  for v, e in enumerate(near)]
     gates = [{"gate": i, "name": name, "passed": True, "checks": [], "numbers": {}}
              for i, name in enumerate(("account_fit", "audit", "stress", "screen", "evidence"), 1)]
     gates[1]["numbers"] = {"bars": int(YEARS * 252), "average_weights": {"BBB": 0.5}, "edge": {"annual_edge": 0.04, "t": 3.0, "returns": 2519}}
     gates[2]["checks"] = [{"name": "costs", "passed": True, "numbers": {"runs": [
         {"multiple": 1, "annual_edge": 0.04}, *([] if dear is None else [{"multiple": 2, "annual_edge": dear}])]}},
         {"name": "nearby_parameters", "passed": True, "numbers": {"neighbours": [*neighbours, {"parameter": "a", "value": 99, "permitted": False}]}}]
-    gates[4]["passed"] = passed
+    if late is not None:
+        gates[2]["checks"].append({"name": "late_fills", "passed": True, "numbers": {"annual_edge": late}})
+    for gate in gates:
+        for name, numbers in (failed or {}).get(gate["name"], {}).items():
+            gate["passed"] = False
+            gate["checks"] = [c for c in gate["checks"] if c["name"] != name] + [{"name": name, "passed": False, "numbers": numbers}]
     out = {"strategy_id": spec["strategy_id"], "checksum": spec["checksum"], "claim": spec.get("claim", "return"),
            "verdict": "holdout_not_released", "holdout_released": False, "failure_category": None,
            "holdout": {"last_day": str(HOLDOUT), "bars": 504}, "subject": {"trials": {"total": tries}},
@@ -115,7 +122,7 @@ def text(world, **options):
 
 
 def made(sid="str-0001", claim=RETURN, edge=0.04, noise=0.1, years=YEARS, tries=1, unseen=(0.0, 0.0), strength=0.0, signals=(), **more):
-    return Strategy({"strategy_id": sid, "title": sid}, claim, {"return": Side(noise, (years, edge), paper=unseen)}, edge, 1, tries,
+    return Strategy({"strategy_id": sid, "title": sid}, claim, {"return": Side(noise, (years, edge), paper=unseen)}, edge, {"as built": edge}, 0, tries,
                     strength={"return": strength}, signals=frozenset(signals), **more)
 
 
@@ -168,8 +175,7 @@ def test_a_final_test_in_the_older_form_counts_and_says_what_it_showed(world):
     assert "Final test: +5.0 a year beyond the fixed mix, over 3.0 years." in out
     assert "Final test: -6.0 a year beyond the fixed mix, over 3.0 years." in out
     assert out.count("Its swings beside the mix's are worth +0.0 (counted as 0 where an older record does not hold them).") == 3
-    apart = out.split("Passed on development, but not ranked:\n")[1]
-    assert apart.startswith(f"  {broken}: its final test was opened, but its older record does not hold the figure for this job")
+    assert broken not in out and "Not listed: 1 with a fault." in out          # the rule that it broke in its final test
     assert "The final tests of 1 of the listed strategies are not opened." in out
 
 
@@ -240,11 +246,16 @@ def test_a_newer_record_gives_the_figures_it_gave(world):
     rest = [line.strip() for line in text(world, cards_only=True).splitlines() if not line.strip().startswith("Final test:")]
     place = next(i for i, line in enumerate(rest) if line.startswith("1.  "))
     assert rest[place:place + 4] == [
-        "1.  +3.0 a year (range +1.3 to +4.7)  str-0001  | made up", "From development +1.4, picked -0.4, its signals +0.0, final test +2.0.",
-        "Years: 10.0 on development, final test 2.0 years, paper none.",
-        "Development: +3.0 a year as the average of 3 settings, +4.0 as submitted, +1.0 at twice the costs. Its swings beside the mix's are worth +0.8."]
+        "1.  +2.4 a year (range +0.7 to +4.1)  str-0001  | made up", "From development +0.8, picked -0.4, its signals +0.0, final test +2.0.",
+        "Years: 10.0 on development, final test 2.0 years, paper none.", "Weaknesses: none."]
+    assert rest[place + 4] == (
+        "Development: +1.0 a year at the dearer costs, the weakest result; +4.0 as built, +2.5 the median of 2 nearby settings. Not known: filled "
+        "one bar late. Its swings beside the mix's are worth +0.8.")
     row = strategy_list(world.inst, cards_only=True).jobs[RETURN][0]
-    assert (row.expected.expected, row.expected.error) == pytest.approx((0.02999674855150288, 0.010466827019111597), rel=1e-14)
+    # as it was with the average of the three settings, +3.0, less what the 2 points between them count for
+    was, years = 0.02999674855150288, Settings().development_year * YEARS
+    assert row.expected.expected == pytest.approx(was - 0.02 * years / (years + 2 + Settings().caution), rel=1e-12)
+    assert row.expected.error == pytest.approx(0.010466827019111597, rel=1e-14)
     assert "Final test: +5.0 a year beyond the fixed mix, over 2.0 years; its swings there were worth +5.5." in text(world, cards_only=True)
 
 
@@ -375,14 +386,110 @@ def test_smaller_swings_are_worth_what_the_evaluator_would_give_up_for_them():
     assert worth(-0.2, 0.08, 4.0) < worth(-0.2, 0.08, 2.0)       # the more return counts, the less calm is worth
 
 
-def test_the_average_of_the_settings_counts_and_not_the_best(world):
+@pytest.mark.parametrize("weak, words", [
+    (dict(near=(0.03, 0.03), dear=0.03, late=0.05, edge=0.02), "as built"), (dict(near=(0.05, 0.03), dear=0.02, late=0.03), "at the dearer costs"),
+    (dict(near=(0.05, 0.03), dear=0.03, late=0.02), "filled one bar late"), (dict(near=(0.09, 0.02, 0.01), dear=0.03, late=0.05), "the median of 3 nearby settings"),
+    # of an even number the average of the two in the middle; a setting whose run broke off stands at the bottom
+    (dict(near=(0.09, 0.03, 0.01, 0.0), dear=0.03, late=0.05), "the median of 4 nearby settings"),
+    (dict(near=(0.09, 0.02, None), dear=0.03, late=0.05), "the median of 3 nearby settings")])
+def test_the_weakest_of_the_four_development_results_counts(world, weak, words):
+    add(world, title="even", near=(0.03, 0.03, 0.03), dear=0.03, late=0.03, edge=0.03)
+    add(world, HOLD.replace("AAA", "BBB"), title="weaker", **weak)
+    rows = strategy_list(world.inst, cards_only=True).jobs[RETURN]
+    assert [r.strategy.spec["title"] for r in rows] == ["even", "weaker"]
+    assert rows[1].strategy.sides["return"].development == pytest.approx((YEARS, 0.02))
+    assert f"Development: +2.0 a year {words}, the weakest result; " in text(world, cards_only=True)
+
+
+def test_the_weakest_result_is_that_of_the_whole_job():
+    """For lower risk the return and the swings of one version stay together: the weakest is judged by their sum."""
+    def side(name, rows):
+        return {"gates": {"audit": {"numbers": {"bars": 2520}}, "stress": {"checks": [{"name": name, "numbers": rows}]}}, "figures": figures(),
+                "bars_per_year": 252, "dear": 2}
+    spec = {"strategy_id": "str-0001", "claim": LOWER_RISK}
+    calm = {"multiple": 2, "return_difference": 0.03, "downside_change": -0.4}   # less return than as built, and far smaller swings
+    wild = {"multiple": 2, "return_difference": 0.04, "downside_change": 0.1}    # as much return, and larger swings
+    built = read(spec, side("costs", {"runs": []}), 2.0)
+    assert read(spec, side("costs", {"runs": [calm]}), 2.0).sides == built.sides
+    s = read(spec, side("costs", {"runs": [wild]}), 2.0)
+    assert s.sides["risk"].development == pytest.approx((YEARS, worth(0.1, 0.08, 2.0))) and s.sides["risk"].development[1] < 0
+    assert s.sides["return"].development[1] == pytest.approx(built.sides["return"].development[1]) and set(s.versions) == {"as built", "at the dearer costs"}
+    # on five-minute bars the first of the delays is the run one bar late
+    late = read(spec, side("late_fills", {"delays": [{"bars_late": 1, **wild}, {"bars_late": 2, **wild, "downside_change": 0.9}]}), 2.0)
+    assert late.versions["filled one bar late"] == pytest.approx(s.versions["at the dearer costs"])
+
+
+def test_what_is_not_on_record_is_named(world):
     add(world, title="alone")
-    add(world, HOLD.replace("AAA", "BBB"), title="spike", near=(0.0, 0.01, -0.01), dear=0.01)
     out = text(world, cards_only=True)
-    assert out.index("| alone") < out.index("| spike")
-    assert "Development: +1.0 a year as the average of 4 settings, +4.0 as submitted, +1.0 at twice the costs" in out
-    assert "Development: +4.0 a year; only one setting is on record, not known at twice the costs" in out
+    assert "Development: +4.0 a year as built. Not known: at the dearer costs, filled one bar late, median of its nearby settings." in out
     assert "40 orders a year, 5.0 times the account traded" in out
+
+
+WEAK = {"stress": {"costs": {"runs": [{"multiple": 1, "annual_edge": 0.04}, {"multiple": 2, "annual_edge": -0.01, "positive": False}]}},
+        "evidence": {"edge_shows": {"share": 0.1}}}
+
+
+def test_every_strategy_without_a_fault_is_ranked_and_its_weaknesses_are_named(world):
+    add(world, title="spotless", dear=0.03)
+    add(world, HOLD.replace("AAA", "BBB"), title="weak", failed=WEAK)
+    add(world, HOLD.replace("AAA", "CCC"), title="short", dear=0.03, failed={"evidence": WEAK["evidence"]})
+    add(world, HOLD + "# breaks a rule\n", title="broken", failed={"account_fit": {"account_rules": {"breach": "no_margin"}}})
+    found = strategy_list(world.inst, cards_only=True)
+    rows = {r.strategy.spec["title"]: r for r in found.jobs[RETURN]}
+    # unseen years too short to show an edge take nothing off; dearer costs that eat it do, through the weakest result
+    assert list(rows) == ["spotless", "short", "weak"] and rows["short"].expected == rows["spotless"].expected
+    assert found.faults == 1 and found.waiting == 0
+    out = "\n".join(report(found))
+    assert "3 without a fault, 3 with near-copies counted once" in out and "Not listed: 1 with a fault." in out and "| broken" not in out
+    assert out.count("Weaknesses: none.") == 1
+    assert "Weaknesses: dearer costs, unseen years too short to show it." in out and "Weaknesses: unseen years too short to show it." in out
+
+
+def rewritten(world, sid, **changes):
+    done = world.ledger.evaluations(sid)[-1]
+    done.pop("evaluation_id"), done.pop("recorded")
+    world.ledger.write_evaluation({**done, **changes})
+
+
+def test_an_older_evaluation_that_stopped_at_a_weakness_is_ranked_with_what_it_has(world):
+    sid = add(world, failed=WEAK)
+    done = world.ledger.evaluations(sid)[-1]
+    gates = done["report"]["gates"][:3]                          # it stopped at the stress, and never came to the screen
+    failure = {"gate": "stress", "checks": ["costs"]}
+    rewritten(world, sid, verdict="rejected", failure_category="stress", failure=failure, report={"gates": gates, "verdict": "rejected", "failure": failure})
+    out = text(world, cards_only=True)
+    assert "Weaknesses: dearer costs." in out and "Development: -1.0 a year at the dearer costs, the weakest result; +4.0 as built." in out
+    assert ("An older evaluation stopped before how clear its result is and what the unseen years can show, so more may count against it. A new one "
+            f"adds that, and ends a paper account that follows it: research evaluate --strategy {sid} --no-holdout") in out
+    # one that stopped at the audit holds nothing of the stress runs: the settings of the developer's backtest stand in
+    fixed = {"name": "benchmarks", "passed": False, "numbers": {"annual_edge": -0.01}}
+    rewritten(world, sid, verdict="rejected", failure_category="audit", report={"gates": [gates[0], {**gates[1], "passed": False, "checks": [fixed]}]})
+    out = text(world, cards_only=True)
+    assert "Weaknesses: no better than its fixed mix." in out and "stopped before dearer costs, late fills and nearby settings, how clear" in out
+
+
+def test_a_run_that_the_machine_stopped_gives_no_place_and_no_result(world):
+    slow = {"error": "StrategyError: TimeLimit: the strategy took more than 10 seconds"}
+    stopped = add(world, title="stopped", failed={"account_fit": {"account_rules": slow}})
+    sid = add(world, HOLD.replace("AAA", "BBB"), title="in its final test")
+    rewritten(world, stopped, verdict="rejected", failure_category="account_fit")          # as an older engine wrote it
+    release(world, sid)
+    rewritten(world, sid, verdict="not_finished", holdout_released=True)
+    out = text(world, cards_only=True)
+    assert (f"Without a fault, but not ranked:\n  {stopped}: the machine stopped its evaluation, so evaluate it again: research evaluate "
+            f"--strategy {stopped} --no-holdout") in out
+    assert "   1.  +" in out and "final test opened, but the machine stopped it, paper none" in out
+
+
+def test_a_family_without_a_test_left_is_a_weakness_that_the_list_names(world):
+    last = {"gate": 6, "name": "holdout", "passed": False, "checks": [{"name": "tests_left", "passed": False, "numbers": {"used": 3}}], "numbers": {}}
+    for old, code in ((True, HOLD), (False, HOLD.replace("AAA", "BBB"))):
+        sid = add(world, code)
+        report_ = world.ledger.evaluations(sid)[-1]["report"]
+        kept = {"verdict": "insufficient_evidence", "failure_category": "no_tests_left"} if old else {"weaknesses": [{"check": "tests_left"}]}
+        rewritten(world, sid, **kept, report={**report_, "gates": [*report_["gates"][:-1], last]})
+    assert text(world, cards_only=True).count("Weaknesses: no final tests left in its family.") == 2
 
 
 def test_strong_signals_raise_the_start_and_near_copies_among_them_count_once(world):
@@ -412,7 +519,11 @@ def test_every_job_is_read_from_a_real_evaluation(claim):
     spec = {"strategy_id": "str-0001", "claim": claim, "checksum": "x", "development": {"full_period": {"annualised_volatility": 0.12}}}
     s = read(spec, side, 2.0)
     assert set(s.sides) == ({"return", "risk"} if claim in (RETURN, LOWER_RISK) else {"return"})
-    assert s.settings > 3 and s.dear is not None and s.dear < s.submitted and 0 < s.fall < 1
+    assert s.settings > 3 and 0 < s.fall < 1
+    built, dear, late, near = (s.versions[k] for k in ("as built", "at the dearer costs", "filled one bar late", "median of its nearby settings"))
+    assert dear < built and len({built, dear, late, near}) == 4
+    assert sum(side.development[1] for side in s.sides.values()) == pytest.approx(
+        min(s.versions.values()) + (s.sides["risk"].development[1] if claim == RETURN else 0))
     assert s.sides["return"].development[0] == pytest.approx(cap / 252) and s.sides["return"].noise > 0
     assert "holdout" not in side["gates"] and "holdout" not in json.dumps(side["figures"])
     if "holdout" in done.figures:
@@ -524,7 +635,7 @@ def test_lower_risk_without_a_growth_to_work_out_is_named_with_the_reason(world,
     done["figures"]["development" if where == "development" else "holdout"].update(change)
     world.ledger.write_evaluation(done)
     out = text(world, cards_only=True)
-    assert "Passed on development, but not ranked:\n  str-0001: " in out and why in out and "   1.  " not in out
+    assert "Without a fault, but not ranked:\n  str-0001: " in out and why in out and "   1.  " not in out
     assert ("in its final test" in out) == (where == "test")
 
 
@@ -546,7 +657,7 @@ def test_near_copies_stand_together_and_count_once(world):
     assert together_.strategy.sides["return"].development == pytest.approx((YEARS, 0.04)) and together_.strategy.tries == 300
     assert sum(r.share for r in rows) == pytest.approx(1)
     out = "\n".join(report(found))
-    assert "3 that passed the checks on development data, 2 with near-copies counted once" in out
+    assert "3 without a fault, 2 with near-copies counted once" in out
     assert "Counted once with its near-copies, by their average: str-0002." in out
     assert re.search(r"Share of the money, were it split by expected result: \d+%", out) and "They are not advice" in out
 
@@ -598,7 +709,7 @@ def test_only_the_order_is_to_be_trusted_until_unseen_years_bear_the_figures_out
     assert trusted(empty, Settings())[0] > ENOUGH and not figures_count(trusted(empty, Settings()))
 
     def head(strategies):
-        more = dict(unranked={}, others=0, failed={}, replayed=True, paper_out={}, new_days=True)
+        more = dict(unranked={}, faults=0, waiting=0, failed={}, replayed=True, paper_out={}, new_days=True)
         return "\n".join(report(listed("curated", strategies, Settings(), {}, **more)))
     assert "ONLY THE ORDER IS TO BE TRUSTED" in head([made()]) and "Nothing unseen has been counted yet" in head([made()])
     assert "hold" in head(right[:3]) and "ONLY THE ORDER" in head(right[:3])
@@ -607,13 +718,13 @@ def test_only_the_order_is_to_be_trusted_until_unseen_years_bear_the_figures_out
 
 
 def test_what_is_not_listed_is_named(world):
-    add(world, passed=False)
-    assert text(world) == "No strategy of the curated store has passed the checks on development data; 1 did not."
+    add(world, failed={"audit": {"repeatable": {}}})
+    assert text(world) == "No strategy of the curated store can be ranked: 1 with a fault."
     add(world, HOLD.replace("AAA", "BBB"), t=None)
     world.strategy(HOLD.replace("AAA", "CCC"), verdict=None)     # never evaluated
     out = text(world, cards_only=True)
     assert "str-0002: its record lacks the figures its job is measured by" in out or "str-0002: a figure of the evaluation is missing" in out
-    assert "Not listed: 2 more, which did not pass the checks on development data." in out
+    assert "Not listed: 1 with a fault, 1 without an evaluation." in out
 
 
 def test_the_command_writes_nothing(world, capsys):
@@ -637,7 +748,7 @@ def test_nothing_an_agent_can_reach_names_the_list():
 # ---------- the check on a benchmark ----------
 
 def benchmark(folder, markets=6, sessions=3, **bench):
-    """A finished developer benchmark as its files look: what came later follows the average of the settings."""
+    """A finished developer benchmark as its files look: what came later follows the weaker of the two settings."""
     cells = {}
     for m in range(markets):
         rows = []
@@ -656,7 +767,7 @@ def benchmark(folder, markets=6, sessions=3, **bench):
                 "PARAMS = {}")[0]["strategy_id"]
             shutil.rmtree(place / ".git")
             rows.append({"label": f"{i:02d}", "instance": "/gone/run-1", "scored": True, "strategies": [
-                {"strategy_id": sid, "gates_passed": i < 3, "unseen_measure": edge + near}]})
+                {"strategy_id": sid, "gates_passed": i < 3, "unseen_measure": min(edge, near)}]})
         cells[f"m{m}"] = {"runs": rows}
     cells["m0"]["runs"] += [{"label": "07", "scored": True, "strategies": []}, {"label": "08", "scored": False},
                             {"label": "09", "scored": True, "strategies": [{"strategy_id": "str-0001", "unseen_measure": 1.0}]}]
@@ -670,14 +781,14 @@ def test_the_check_ranks_what_the_sessions_knew_and_leaves_the_folder_alone(tmp_
     found = check(folder)
     assert len(found.cases) == 18 and found.left_out == {"the records of the session are gone": 1}
     one = next(c for c in found.cases if c.market == "m1" and c.passed and c.scores["the evidence check alone"] == 0.1)
-    s = Strategy({"strategy_id": "x"}, RETURN, {"return": Side(0.05 / 3 * math.sqrt(10), (10, (0.05 + 0.016) / 2)), "risk": Side(
-        0.08 * math.sqrt(0.8) / 2 * -math.log(0.8) / 4 * math.sqrt(10), (10, worth(-0.2, 0.08, 2)))}, 0.05, 2, 7)
+    s = Strategy({"strategy_id": "x"}, RETURN, {"return": Side(0.05 / 3 * math.sqrt(10), (10, 0.016)), "risk": Side(
+        0.08 * math.sqrt(0.8) / 2 * -math.log(0.8) / 4 * math.sqrt(10), (10, worth(-0.2, 0.08, 2)))}, 0.05, {}, 1, 7)
     s.strength = {"return": strategy_check.signal_strengths([card(1)])["sig-0001"][2]}
     # the setting that broke a rule is no setting, and the signals of the market give the start
     assert one.scores["this list"] == pytest.approx(expect(s, Settings()).expected) and one.scores["the development result alone"] == 0.05
     out = "\n".join(check_text(found))
-    assert "18 strategies of 6 markets" in out and "All that were handed in: 18 strategies, 6 markets" in out
-    assert "Those that passed the checks on development data, as in the list: 12 strategies, 6 markets" in out
+    assert "18 strategies of 6 markets" in out and "All without a fault, as in the list: 18 strategies, 6 markets" in out
+    assert "Those that held every check on development data: 12 strategies, 6 markets" in out
     assert "This list is better than the evidence check alone" in out and "Lower risk" not in out
     assert before == {f: f.read_bytes() for f in folder.rglob("*") if f.is_file()}
 

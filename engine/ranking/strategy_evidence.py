@@ -1,5 +1,9 @@
-"""What the record says of each strategy: its development result over all settings on record, its final test where that was
-opened, and its paper account.
+"""What the record says of each strategy: its development result, its weaknesses, its final test where that was opened, and
+its paper account.
+
+THE DEVELOPMENT RESULT is the weakest of up to four, the same for every strategy: as built, at the dearer costs, filled one
+bar late, and the median of its nearby settings. An older evaluation can lack some of them: then it is the weakest of
+those on record, and `missing` says so.
 
 THE SEALED YEARS. The days after a strategy's cap are held back for its final test. They are read here in one place only,
 `final_test`, and only once the ledger holds the release of that very strategy's test. Until then `development_side`
@@ -29,8 +33,12 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from ..gates import FALLING, GATES, LOWER_RISK, RETURN, STEADY, claim_of
+from ..evaluation import NO_TESTS
+from ..gates import FALLING, GATES, LOWER_RISK, NOT_FINISHED, RETURN, STEADY, Reading, claim_of
+from ..gates import read as findings
 from ..gates.declines import decline_days
+from ..gates.findings import NO_TESTS_LEFT
+from ..gates.tested import faults, read_verdict
 from ..ledger import Ledger
 from ..paper import FAIR_MIX, Account
 from ..paper_page import growth
@@ -40,6 +48,7 @@ from .strategy_model import RANGE, worth
 YEAR = 252
 NONE = (0.0, 0.0)                # no years, no result
 RISK_APART = (RETURN, LOWER_RISK)                # jobs whose measure leaves the risk out
+BUILT, DEAR, LATE, NEAR = "as built", "at the dearer costs", "filled one bar late", "median of its nearby settings"
 
 
 @dataclass(frozen=True)
@@ -61,9 +70,11 @@ class Strategy:
     claim: str
     sides: dict[str, Side]       # "return", and "risk" where it is judged apart
     submitted: float             # the development result of the settings that were handed in
-    settings: int                # how many settings `development` is the average of
+    versions: dict[str, float]   # what `development` is the weakest of: BUILT, DEAR, LATE and NEAR, where they are on record
+    settings: int                # how many nearby settings are on record
     tries: float
-    dear: float | None = None    # the development result at twice the costs
+    weaknesses: list[str] = field(default_factory=list)           # in a few words each
+    missing: tuple[str, ...] = ()                                 # the gates that an older evaluation never reached
     fall: float | None = None    # the worst on every day that may be read
     day: float | None = None
     orders: float | None = None  # a year
@@ -90,7 +101,20 @@ def development_side(evaluation: Mapping) -> dict:
     gates = [g for g in (evaluation.get("report") or {}).get("gates") or [] if g["name"] in GATES[:-1]]
     return {"gates": {g["name"]: g for g in gates}, "figures": (evaluation.get("figures") or {}).get("development"),
             "tries": ((evaluation.get("subject") or {}).get("trials") or {}).get("total"),
-            "bars_per_year": (evaluation.get("thresholds") or {}).get("bars_per_year", YEAR)}
+            "bars_per_year": (evaluation.get("thresholds") or {}).get("bars_per_year", YEAR),
+            "dear": ((evaluation.get("thresholds") or {}).get("stress") or {}).get("cost_pass_multiple", 2)}
+
+
+def development_findings(evaluation: Mapping) -> Reading:
+    """The faults and weaknesses of the days up to the cap. The last gate is not looked at, but where the record says beside
+    it that the family had no test left, for then none was run."""
+    report = evaluation.get("report") or {}
+    if not report.get("gates"):                                  # turned down before any gate ran
+        return findings(evaluation)
+    none_left = evaluation.get("failure_category") == NO_TESTS or any(w["check"] == NO_TESTS_LEFT for w in evaluation.get("weaknesses") or [])
+    gates = [g for g in report["gates"] if g["name"] != GATES[-1] or none_left]
+    return findings({"claim": claim_of(evaluation), "thresholds": evaluation.get("thresholds"),
+                     "report": {"gates": gates, "settings": report.get("settings")}})
 
 
 def final_test(ledger: Ledger, spec: Mapping, evaluation: Mapping) -> dict | None:
@@ -100,9 +124,12 @@ def final_test(ledger: Ledger, spec: Mapping, evaluation: Mapping) -> dict | Non
     if (release is None or release.get("strategy_id") != spec["strategy_id"]
             or evaluation.get("checksum") != spec["checksum"]):
         return None
+    if found := faults(evaluation):
+        return {"figures": None, "bars": None, "faults": found}
     gate = next((g for g in (evaluation.get("report") or {}).get("gates") or [] if g["name"] == GATES[-1]), {})
     figures = _older_test(claim_of(spec), gate) if evaluation.get("figures") is None else evaluation["figures"].get("holdout")
-    return {"figures": figures, "bars": (gate.get("numbers") or {}).get("bars")}
+    return {"figures": figures, "bars": (gate.get("numbers") or {}).get("bars"), "faults": [],
+            "stopped": read_verdict(evaluation)[0] == NOT_FINISHED}
 
 
 def _older_test(claim: str, gate: Mapping) -> dict:
@@ -130,10 +157,6 @@ def new_days_are_safe(rows: Sequence[Mapping], last_day) -> bool:
 
 
 # ---------- figures of an evaluation ----------
-
-def passed_development(side: Mapping) -> bool:
-    return all((side["gates"].get(name) or {}).get("passed") is True for name in GATES[:-1])
-
 
 def _over(value, t) -> float:
     """The standard error behind a value and its t."""
@@ -179,9 +202,10 @@ def _risk(found: Mapping, mix_return: float, weight: float) -> tuple[float, floa
 
 
 def _at_settings(claim: str, rows: Sequence[Mapping], years: float, volatility: float | None,
-                 mix_return: float) -> list[tuple[float, float | None]]:
-    """(result, change of the swings or None) of each row of the stress checks that ran. For lower risk they record the
-    difference in yearly return alone, which is set on the mix of the submitted settings, whose own mix is much the same."""
+                 mix_return: float) -> list[tuple[float, float | None] | None]:
+    """(result, change of the swings or None) of each row of the stress checks, and None for a run that broke off. For lower
+    risk they record the difference in yearly return alone, which is set on the mix of the submitted settings, whose own
+    mix is much the same."""
     out = []
     for row in rows:
         if claim == STEADY and row.get("over_mix") is not None and row.get("over_plain") is not None:
@@ -192,7 +216,18 @@ def _at_settings(claim: str, rows: Sequence[Mapping], years: float, volatility: 
             out.append((growth_over(mix_return + row["return_difference"], mix_return), row.get("downside_change")))
         elif claim == RETURN and row.get("annual_edge") is not None:
             out.append((row["annual_edge"], None))
+        else:
+            out.append(None)
     return out
+
+
+def _median(found: Sequence[tuple[float, float] | None], known: Sequence[tuple[float, float]]) -> tuple[float, float]:
+    """The (return, risk) in the middle, by their sum; of an even number the average of the two in the middle. A setting that
+    broke off earned nothing at best, and is put no higher than the weakest that is known."""
+    lowest = min([(0.0, 0.0), *(x for x in found if x is not None), *known], key=sum)
+    row = sorted((lowest if x is None else x for x in found), key=sum)
+    middle = row[(len(row) - 1) // 2:len(row) // 2 + 1]
+    return tuple(statistics.fmean(part) for part in zip(*middle))
 
 
 def _near_backtest(claim: str, development: Mapping, base: float) -> list[tuple[float, float | None]]:
@@ -210,6 +245,12 @@ def _near_backtest(claim: str, development: Mapping, base: float) -> list[tuple[
 def _checks(side: Mapping, name: str, rows: str) -> list[dict]:
     checks = (side["gates"].get("stress") or {}).get("checks") or []
     return [r for c in checks if c["name"] == name for r in (c.get("numbers") or {}).get(rows) or []]
+
+
+def _late(side: Mapping) -> list[Mapping]:
+    """The run filled one bar late: the check's own figures, or on five-minute bars the first of its delays."""
+    found = [c.get("numbers") or {} for c in (side["gates"].get("stress") or {}).get("checks") or [] if c["name"] == "late_fills"]
+    return [row for numbers in found for row in numbers.get("delays", [numbers])][:1]
 
 
 def tries_of(spec: Mapping) -> int:
@@ -233,18 +274,34 @@ def read(spec: dict, side: Mapping, weight: float) -> Strategy:
         volatility = full.get("annualised_volatility")
         base, error = _main(claim, found, years, volatility)
         mix_return = (found.get("fixed_mix") or {}).get("yearly_return") or 0.0
-        rows = [r for r in _checks(side, "nearby_parameters", "neighbours") if r.get("permitted")]
-        near = _at_settings(claim, rows, years, volatility, mix_return) if side["gates"] else _near_backtest(claim, development, base)
-        sides = {"return": Side(error * math.sqrt(years), (years, statistics.fmean([base, *(r for r, _ in near)])))}
+        calm, off = _risk(found, mix_return, weight) if claim in RISK_APART else NONE
+
+        def at(rows):
+            """(return, risk) of each run. One that kept no figure of its swings has those of the strategy as built."""
+            return [x and (x[0], calm if x[1] is None else worth(x[1], mix_return, weight)) for x in rows]
+
+        def stressed(rows):
+            return at(_at_settings(claim, rows, years, volatility, mix_return))
+
+        near = [r for r in _checks(side, "nearby_parameters", "neighbours") if r.get("permitted")]
+        near = stressed(near) if "stress" in side["gates"] else at(_near_backtest(claim, development, base))
+        versions = {BUILT: (base, calm)}
+        for name, rows in ((DEAR, stressed(r for r in _checks(side, "costs", "runs") if r.get("multiple") == side.get("dear", 2))),
+                           (LATE, stressed(_late(side)))):
+            if rows and rows[0] is not None:
+                versions[name] = rows[0]
+        if near:
+            versions[NEAR] = _median(near, list(versions.values()))
+        weakest = min(versions.values(), key=sum)
+        sides = {"return": Side(error * math.sqrt(years), (years, weakest[0]))}
         if claim in RISK_APART:
-            calm, error = _risk(found, mix_return, weight)
-            others = [worth(change, mix_return, weight) for _, change in near if change is not None]
-            sides["risk"] = Side(error * math.sqrt(years), (years, statistics.fmean([calm, *others])))
-        dear = _at_settings(claim, [r for r in _checks(side, "costs", "runs") if r.get("multiple") == 2], years, volatility, mix_return)
+            sides["risk"] = Side(off * math.sqrt(years), (years, weakest[1]))
     except (KeyError, TypeError, IndexError, ZeroDivisionError) as e:
         raise ValueError("its record lacks the figures its job is measured by") from e
-    return Strategy(spec, claim, sides, base, 1 + len(near), side.get("tries") or tries_of(spec), dear[0][0] if dear else None,
-                    (found.get("strategy") or {}).get("worst_fall", full.get("max_drawdown")),
+    # what the swings are worth is the same in every version of a return strategy, and said apart
+    shown = {name: sum(x) if claim == LOWER_RISK else x[0] for name, x in versions.items()}
+    return Strategy(spec, claim, sides, base, shown, len(near), side.get("tries") or tries_of(spec),
+                    fall=(found.get("strategy") or {}).get("worst_fall", full.get("max_drawdown")),
                     orders=None if full.get("orders") is None else full["orders"] / years,
                     turnover=None if full.get("turnover") is None else full["turnover"] / years, older=older)
 
@@ -256,7 +313,7 @@ def add_test(s: Strategy, side: Mapping, test: Mapping | None, weight: float) ->
     s.test = "opened"
     found, bars = test["figures"], test["bars"]
     if not found or not bars:
-        s.test = "opened, without a result"
+        s.test = "opened, but the machine stopped it" if test.get("stopped") else "opened, without a result"
         return
     years, development = bars / side["bars_per_year"], side["figures"] or {}
     if s.claim == FALLING:
@@ -352,8 +409,10 @@ def as_one(members: Sequence[Strategy]) -> Strategy:
             (middle(y for y, _ in have), _joined(*have)[1]) if (have := [st for x in some if (st := getattr(x, part))[0] > 0]) else NONE
             for part in ("development", "test", "paper")))
     first, opened = members[0], [m for m in members if m.test != "not opened"]
-    return Strategy(first.spec, first.claim, sides, middle(m.submitted for m in members), sum(m.settings for m in members),
-                    max(m.tries for m in members), middle(m.dear for m in members),
+    versions = {name: middle(m.versions.get(name) for m in members) for name in (BUILT, DEAR, LATE, NEAR) if any(name in m.versions for m in members)}
+    return Strategy(first.spec, first.claim, sides, middle(m.submitted for m in members), versions, sum(m.settings for m in members),
+                    max(m.tries for m in members), list(dict.fromkeys(w for m in members for w in m.weaknesses)),
+                    tuple(dict.fromkeys(g for m in members for g in m.missing)),
                     max((m.fall for m in members if m.fall is not None), default=None),
                     min((m.day for m in members if m.day is not None), default=None),
                     middle(m.orders for m in members), middle(m.turnover for m in members),

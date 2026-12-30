@@ -118,12 +118,16 @@ class EvaluationError(Exception):
     """The evaluation was refused or could not be prepared; nothing was released."""
 
 
+class EvaluationNotFinished(EvaluationError):
+    """The machine stopped a run of gates 1 to 5 twice. Nothing was recorded or released, so it can be run again."""
+
+
 # ---------- settings ----------
 
-def evaluation_config(inst: Instance) -> tuple[dict, object, bytes]:
+def evaluation_config(inst: Instance, store: str | None = None) -> tuple[dict, object, bytes]:
     """(the thresholds in force, holdout_last_day or None, the file's bytes) from the
     instance's config/evaluation.yaml. The file is required: the thresholds are frozen there."""
-    settings, last, raw, _ = _config(inst)
+    settings, last, raw, _ = _config(inst, store)
     return settings, last, raw
 
 
@@ -777,7 +781,7 @@ def evaluate_strategy(inst: Instance, strategy_id: str, *, release: bool = True,
         for sid in codes:
             dev_signals.update(twice(partial(_signal_values, runner, {sid: codes[sid]}, dev_data, tag, **ranked)))
     except NotFinished as e:
-        raise EvaluationError(str(e)) from None
+        raise EvaluationNotFinished(str(e)) from None
     except ValueError as e:
         raise EvaluationError(f"{e}; the strategy cannot be run on its development data") from None
     stand_ins = read_stand_ins(code)
@@ -917,7 +921,7 @@ def evaluate_strategy(inst: Instance, strategy_id: str, *, release: bool = True,
         if isinstance(exc, CannotJudge) and state["released"] is None:
             raise EvaluationError(f"the claim {claim_of(spec)} of {strategy_id} cannot be judged: {exc}") from None
         if state["released"] is None and (isinstance(exc, NotFinished) or stopped(exc) is not None):
-            raise EvaluationError(str(exc if isinstance(exc, NotFinished) else NotFinished(stopped(exc)))) from None
+            raise EvaluationNotFinished(str(exc if isinstance(exc, NotFinished) else NotFinished(stopped(exc)))) from None
         if state["released"] is not None:
             # the holdout is spent: what happened is recorded, then the error goes on
             record.update(verdict=ERROR, failure_category=ERROR, failure=None, report=None, thresholds=settings,

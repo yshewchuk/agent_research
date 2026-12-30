@@ -7,7 +7,8 @@ against those later days. Two simple orders stand beside it: the development res
 share alone. Nothing in the folder is changed, and no strategy is run again.
 
 What such a record cannot test: there are no final tests and no paper accounts in it, a strategy's other settings are
-known by their plain returns only (strategy_evidence), and near-copies are not looked for. What came later is in the
+known by their plain returns only (strategy_evidence), its results at dearer costs and filled late are not known, and
+near-copies are not looked for. What came later is in the
 measure of the job alone, so for the return job the part of the list that prices the risk can only cost it order here.
 """
 from __future__ import annotations
@@ -22,6 +23,7 @@ from pathlib import Path
 import numpy as np
 
 from ..gates import CLAIMS, LOWER_RISK
+from ..gates.findings import WEAKNESSES
 from ..ledger import Ledger
 from .evidence import entry, near_copies, not_beyond, results
 from .model import RETURN as RETURNS
@@ -118,6 +120,9 @@ def _session(folder: Path, setup: str, market: str, row: Mapping, settings: Sett
         if spec is None or truth is None:
             yield "nothing is known of what came later"
             continue
+        if any(name not in WEAKNESSES for name in (scored.get("gates_failure") or {}).get("checks") or []):
+            yield "the checks found a fault, so the list would not hold them"
+            continue
         outlook = (spec.get("development") or {}).get("outlook") or {}
         try:
             s = read(spec, {"gates": {}, "figures": outlook.get("figures"), "bars_per_year": YEAR}, settings.return_weight)
@@ -206,8 +211,8 @@ def check_text(found: Checked) -> Iterator[str]:
             continue
         yield ""
         yield JOBS[claim]
-        for words, some in (("All that were handed in", mine),
-                            ("Those that passed the checks on development data, as in the list", [c for c in mine if c.passed])):
+        for words, some in (("All without a fault, as in the list", mine),
+                            ("Those that held every check on development data", [c for c in mine if c.passed])):
             markets = len({c.market for c in some})
             yield f"  {words}: {len(some)} strategies, {markets} markets"
             if len(some) < LEAST or markets < LEAST_MARKETS:
