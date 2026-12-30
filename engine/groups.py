@@ -145,27 +145,34 @@ def mirrored(spec: GroupSpec, inverse_of: dict[str, str]) -> list[tuple[str, str
 
 # ---------- against other group signals ----------
 
-def similarity(values: np.ndarray, funds: tuple[str, ...], other: np.ndarray,
-               other_funds: tuple[str, ...]) -> tuple[int, float | None, dict]:
-    """(funds in common, mean daily rank correlation of the two signals across them, the days they share).
+def _on_shared_funds(values: np.ndarray, funds: tuple[str, ...], other: np.ndarray,
+                     other_funds: tuple[str, ...]) -> tuple[np.ndarray, np.ndarray]:
+    """The two signals on the funds both rank, a column each, in the first one's order."""
+    shared = [f for f in funds if f in other_funds]
+    return values[:, [funds.index(f) for f in shared]], other[:, [other_funds.index(f) for f in shared]]
+
+
+def similarity(values: np.ndarray, funds: tuple[str, ...], other: np.ndarray, other_funds: tuple[str, ...]) -> tuple[int, float | None]:
+    """(funds in common, mean daily rank correlation of the two signals across them).
 
     Two groups are compared when they share at least half of the smaller one; otherwise there is
     no correlation. The same formula on a group with a fund added or dropped is then the same
     signal, and on mostly other funds it is a new question with evidence of its own. Half of the
     smallest group is three funds, the fewest whose order says more than a sign."""
-    shared = [f for f in funds if f in other_funds]
-    mine, its = values[:, [funds.index(f) for f in shared]], other[:, [other_funds.index(f) for f in shared]]
-    days = shared_bars(*(np.isfinite(v).sum(axis=1) >= MIN_PAIRS for v in (mine, its)))
-    if 2 * len(shared) < min(len(funds), len(other_funds)):
-        return len(shared), None, days
-    return len(shared), _mean(daily_correlations(mine, its, least=MIN_PAIRS)), days
+    mine, its = _on_shared_funds(values, funds, other, other_funds)
+    shared = mine.shape[1]
+    if 2 * shared < min(len(funds), len(other_funds)):
+        return shared, None
+    return shared, _mean(daily_correlations(mine, its, least=MIN_PAIRS))
 
 
 def compared(values: np.ndarray, spec: GroupSpec, registered: list[dict]) -> list[dict]:
     """The registered group signals with their similarity to this one, most similar first."""
     each = []
     for r in registered:
-        shared, rho, days = similarity(values, spec.symbols, r["values"], r["group"])
+        both = values, spec.symbols, r["values"], r["group"]
+        shared, rho = similarity(*both)
+        days = shared_bars(*(np.isfinite(v).sum(axis=1) >= MIN_PAIRS for v in _on_shared_funds(*both)))
         each.append({"signal_id": r["signal_id"], "title": r.get("title"), "rank_correlation": rho, **days,
                      "same_outcome": r.get("outcome_key") == spec.key(), "shared_funds": shared})
     each.sort(key=lambda e: (e["rank_correlation"] is None, -abs(e["rank_correlation"] or 0.0)))

@@ -7,7 +7,7 @@ are Spearman rank correlations: the Pearson correlation of average ranks (ties s
 of the ranks they span).
 
 usable bars            bars where the signal and the outcome are both finite; N of them
-independent obs.       N / horizon (outcomes of neighbouring bars overlap when horizon > 1)
+independent obs.       the outcome windows of those bars that do not overlap: about N / horizon without gaps
 rank correlation       between signal and outcome over the usable bars
   90% range            moving-block bootstrap over the usable bars in time order, block length
                        L = max(horizon, 10): draw ceil(N / L) block starts uniformly from
