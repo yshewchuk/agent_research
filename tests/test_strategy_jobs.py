@@ -200,7 +200,6 @@ def test_only_earning_in_the_declines_by_choice_and_keeping_it_passes():
 def test_too_few_declines_are_counted_apart_in_development_and_in_the_test():
     market = bumpy(falls=3)
     found = falling_of(-market, -0.2 * market, market)
-    assert not found.enough(holdout=False) and found.enough(holdout=True)
     assert "enough_declines" in failed(found.rules(2.0)) and "enough_declines" not in failed(found.rules(1.28, holdout=True))
     calm = falling_of(np.zeros(500), np.zeros(500), np.full(500, 0.0003))                    # never fell
     assert calm.numbers["declines"] == 0 and not calm.stands() and calm.evidence(1764, 1.28)["share"] == 0

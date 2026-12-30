@@ -172,6 +172,20 @@ def test_review_rejection_unfinished_and_gates(calibration_instance, capsys):
         assert part in text
 
 
+def test_an_evaluation_names_its_weaknesses_and_tells_them_from_a_fault(calibration_instance, capsys):
+    inst = calibration_instance
+    ledger = Ledger(inst.ledger_dir)
+    run(ledger, "r", "evaluator", submissions=["a"], reviews={"a": {"finding": "clean"}})
+    held, weak = (dict(gate=n, name=name, passed=ok, numbers={}, checks=[dict(name=check, passed=ok, numbers={})])
+                  for n, name, check, ok in ((1, "account_fit", "account_rules", True), (3, "stress", "missed_orders", False)))
+    ledger.write_evaluation(dict(run="r", strategy_id="a", verdict="holdout_not_released", holdout_released=False,
+                                 failure_category=None, report={"gates": [held, weak]}))
+    text = page(inst, capsys, "r")
+    for part in ("Weaknesses**  missed orders", "account_fit · every check held", "stress · weaknesses"):
+        assert part in text
+    assert " · fault" not in text
+
+
 def test_top_summary_before_the_run(calibration_instance, capsys):
     inst = calibration_instance
     ledger = Ledger(inst.ledger_dir)

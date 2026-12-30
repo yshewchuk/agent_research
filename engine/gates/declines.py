@@ -126,9 +126,6 @@ class Declines:
         return {k: v if math.isfinite(v) else None for k, v in values.items()} | {
             "returns": len(self.strategy), "block_bars": self.block}
 
-    def enough(self, holdout: bool) -> bool:
-        return self.numbers["declines"] >= self._least(holdout)
-
     def _least(self, holdout: bool) -> int:
         return self.settings["falling_markets"]["min_declines_in_test" if holdout else "min_declines"]
 

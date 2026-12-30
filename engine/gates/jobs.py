@@ -112,9 +112,6 @@ class Judge:
         holds, _size, numbers = self.reading(found)
         return {"passed": holds, "rule": ASKED[self.claim][0], **numbers}
 
-    def too_few_declines(self, found, holdout: bool = False) -> bool:
-        return self.claim == FALLING and not found.enough(holdout)
-
     def evidence(self, found, holdout_bars: int, bar: float, discount: float) -> dict:
         """The claim's part of gate 5. `discount`: the part of `bar` that a web source takes off."""
         if isinstance(found, Comparison):

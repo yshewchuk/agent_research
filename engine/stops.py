@@ -38,8 +38,9 @@ class Stopped:
 
 
 def is_limit(error: Mapping | None) -> bool:
-    """Whether the error of a sandbox job is a stop by the machine."""
-    return (error or {}).get("type") in LIMITS
+    """Whether the error of a sandbox job is a stop by the machine. An error that the submitted code raised names its line,
+    whatever the code called it."""
+    return (error or {}).get("type") in LIMITS and error.get("line") is None
 
 
 def stopped(exc: BaseException) -> str | None:

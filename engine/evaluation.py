@@ -433,7 +433,7 @@ def _signal_values(runner: Runner, codes: dict[str, str], data: JobData, tag: st
 class SignalFailed(ValueError):
     """A signal's job did not give its values. `stopped` says so where it was the machine (engine/stops.py)."""
 
-    def __init__(self, message: str, error: dict | None):
+    def __init__(self, message: str, error: dict | None = None):
         super().__init__(message)
         self.stopped = message if is_limit(error) else None
 

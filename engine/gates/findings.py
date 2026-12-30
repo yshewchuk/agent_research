@@ -147,7 +147,7 @@ def read(evaluation: Mapping) -> Reading:
     gates, settings = report.get("gates") or [], _settings(report, evaluation)
     claim = evaluation.get("claim") or next((c for c in CLAIMS if c in (report.get("settings") or {})), RETURN)
     faults, weaknesses, stopped = [], [], []
-    failed = [(gate, check) for gate in gates for check in gate["checks"] if check.get("passed") is False]
+    failed = [(gate, check) for gate in gates for check in gate.get("checks") or [] if check.get("passed") is False]
     for gate, check in failed:
         side = _side(check, claim, settings)
         if side == FAULT:
