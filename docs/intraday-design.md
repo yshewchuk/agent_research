@@ -76,6 +76,21 @@ The result: the evidence check asks for a share of 0.25 here and not 0.20, and n
 **Not built:** the other three claims, a declared maximum risk, the comparison with the plain volatility rule, and
 the ranking of strategies. Each needs measures of its own on five-minute bars.
 
+## Decided after slice 4: paper trading
+
+A five-minute strategy that passed gates 1 to 5 can be [followed on paper](paper-trading.md#five-minute-strategies),
+with the account the daily track has (`engine/paper.py`, `engine/paper_intraday.py`). Four choices:
+
+- **Followed only.** The approved page lists trades for the next open. On this track a day's bars arrive after its
+  close, so there is never such a trade to list.
+- **Recorded orders stand.** When a price is corrected later, the shares ordered stay as recorded, at the corrected
+  price, as on daily bars. The simulator takes them by the bar of their decision.
+- **A day must be whole.** The newest session is recorded when every fund that traded the session before has a bar in
+  its last half hour. Otherwise the account waits. Once a later session is there, a fund's gap is taken as such,
+  as on daily bars. A session with no bar of any fund is never taken as such: it stops the account.
+- **Recorded in time** means written before the next session opened. The orders of a day cannot be written down before
+  they are filled, and the page says so.
+
 ## Built in slice 2: finder tools
 
 The owner's decisions (2026-12-22) replace parts of this proposal: any five-minute

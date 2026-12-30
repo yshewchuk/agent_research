@@ -282,6 +282,8 @@ class Simulation:
     total_cost: float | None = None
     # daily bars: after each bar's close, the whole shares ordered for the next open
     orders: list[dict[str, int]] = field(default_factory=list)
+    # five-minute bars: by the bar of the decision, the whole shares it ordered
+    ordered_at: dict[int, dict[str, int]] = field(default_factory=dict)
 
 
 class RuleBreach(ValueError):
@@ -572,7 +574,8 @@ def _forward_marks(market: MarketData, cols: list[int], start: int, stop: int) -
 def _simulate_intraday(inputs: Inputs, source: DecisionSource, *, starting_cash: float,
                        start: int, stop: int, schedule: Schedule, placement_bars: int,
                        enforce_flat: bool,
-                       limit: int | None, miss: Callable[[int, str, int], bool] | None) -> Simulation:
+                       limit: int | None, miss: Callable[[int, str, int], bool] | None,
+                       placed: Mapping[int, Mapping[str, int]] | None = None) -> Simulation:
     market = inputs.market
     funds = inputs.tradeable
     n_bars = stop - start
@@ -631,6 +634,7 @@ def _simulate_intraday(inputs: Inputs, source: DecisionSource, *, starting_cash:
     unfilled: list[Unfilled] = []
     ended_with_holdings: list[pd.Timestamp] = []
     flat_breaches: list[FlatBreach] = []
+    ordered_at: dict[int, dict[str, int]] = {}
 
     i = 0
     ev_pos = 0
@@ -739,24 +743,29 @@ def _simulate_intraday(inputs: Inputs, source: DecisionSource, *, starting_cash:
                     weight[funds[j]] = w
             holdings = Holdings(shares.copy(), float(cash), eq_f, weight, _trades=trades.now)
             targets = _targets(bar, source.decide(bar, holdings), inputs, shares)
-            if targets is not None:
+            stands = None if placed is None else placed.get(bar)
+            if targets is not None or stands is not None:
                 session_last = bar + int(to_close[bar])
                 fills_at = fill_bar(bar, session_last, placement_bars)
                 for j, fund in enumerate(funds):
                     if fund in in_flight:
                         continue
                     held = cur_shares[j]
-                    w = targets.get(fund, 0.0)
-                    if w == 0.0:
-                        target = 0
+                    if stands is not None:
+                        qty = max(stands.get(fund, 0), -held)
                     else:
-                        mark = marks[i, j]
-                        if not (mark > 0.0 and math.isfinite(mark)):
-                            continue
-                        target = int(_decimal(w) * equity_dec // _decimal(mark))
-                    qty = target - held
+                        w = targets.get(fund, 0.0)
+                        if w == 0.0:
+                            target = 0
+                        else:
+                            mark = marks[i, j]
+                            if not (mark > 0.0 and math.isfinite(mark)):
+                                continue
+                            target = int(_decimal(w) * equity_dec // _decimal(mark))
+                        qty = target - held
                     if qty == 0:
                         continue
+                    ordered_at.setdefault(bar, {})[fund] = qty
                     if schedule.flat and fills_at > session_last:        # it would wait for the next session
                         if session_last < stop:
                             close_time = pd.Timestamp(int(keys[session_last]), unit="m")
@@ -826,6 +835,7 @@ def _simulate_intraday(inputs: Inputs, source: DecisionSource, *, starting_cash:
         sessions_with_holdings=holdings_index,
         flat_breaches=flat_breaches,
         total_cost=total_cost,
+        ordered_at=ordered_at,
     )
 
 
@@ -852,7 +862,9 @@ def simulate(inputs: Inputs, source: DecisionSource, *, starting_cash: float,
       `placement_bars` defaults to 1 (whole five-minute bars between decision and fill bar's open;
       0 is the ideal next-bar open). `fill_delay` must stay 0. Orders are sized at the decision
       and kept through the delay (adjusted for splits); `max_orders_per_week` limits fills per
-      rolling five sessions; idle cash earns interest once per session.
+      rolling five sessions; idle cash earns interest once per session. `placed` gives the orders of
+      an account already running by the bar of their decision (`Simulation.ordered_at` of the
+      earlier run), and they stand as on daily bars.
       With `enforce_flat=True`, a broken promise to end flat raises at that close.
       By default the simulation records breaches and continues for stress analysis.
 
@@ -880,14 +892,13 @@ def simulate(inputs: Inputs, source: DecisionSource, *, starting_cash: float,
             raise ValueError("five-minute simulations require a schedule")
         if fill_delay != 0:
             raise ValueError("use placement_bars instead of fill_delay on five-minute simulations")
-        if placed is not None:
-            raise ValueError("placed applies only to daily simulations")
         delay = DEFAULT_PLACEMENT_BARS if placement_bars is None else placement_bars
         if type(delay) is not int or delay < 0:
             raise ValueError("placement_bars must be a non-negative integer")
         parsed = parse_schedule(schedule, flat=flat)
         return _simulate_intraday(inputs, source, starting_cash=starting_cash, start=start, stop=stop,
-                                  schedule=parsed, placement_bars=delay, enforce_flat=enforce_flat, limit=limit, miss=miss)
+                                  schedule=parsed, placement_bars=delay, enforce_flat=enforce_flat, limit=limit, miss=miss,
+                                  placed=placed)
 
     if schedule is not None:
         raise ValueError("schedule applies only to five-minute simulations")
