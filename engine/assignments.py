@@ -235,7 +235,12 @@ def _offered(inst: Instance, s: AssignmentSet) -> set[str]:
             root, cap, last = "curated", blocks["finder_cap"], blocks["signal_test_end"]
         else:
             root, (last, days), held = s.store, store_cap(inst, storage, s.store), settings["finder_unseen_bars"]
-            cap = finder_cap(storage, s.store, last, days, held) if held else last
+            try:
+                cap = finder_cap(storage, s.store, last, days, held) if held else last
+            except RunError:
+                if s.role == "finder":
+                    raise
+                cap = last                           # as `start_run` does: the others start without the held-back days
     except RunError:
         return kinds                                 # nothing downloaded or built yet: no session could start
     cap, last = (str(day) if root == "curated" else day for day in (cap, last))
