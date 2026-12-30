@@ -183,8 +183,9 @@ def assert_outlook_matches(outlook: dict, record: dict) -> None:
     assert (ev["threshold"], ev["edge_share"], ev["min_position_changes"]) == (
         thresholds["threshold"], thresholds["edge_share"], thresholds["min_position_changes"])
 
-    expected = {"holdout_not_released": "holdout", "insufficient_evidence": "insufficient_evidence"}[record["verdict"]]
-    assert outlook["expected_result"]["result"] == expected
+    assert record["verdict"] == "holdout_not_released"              # no fault; the outlook still words weaknesses the older way
+    weak = [w["check"] for w in record["weaknesses"] if w["gate"] in ("screen", "evidence")]
+    assert outlook["expected_result"]["result"] == ("insufficient_evidence" if weak else "holdout"), weak
 
 
 # ---------- the outlook equals the evaluator's numbers ----------
@@ -249,7 +250,7 @@ def test_the_outlook_equals_what_the_evaluator_reports_for_the_strategy_submitte
 
     doc, done, record = seen["short_holdout"]
     outlook = doc["result"]["outlook"]
-    assert record["verdict"] == "insufficient_evidence"
+    assert record["verdict"] == "holdout_not_released" and {w["gate"] for w in record["weaknesses"]} == {"evidence"}
     assert_outlook_matches(outlook, record)
     assert outlook["evidence"]["holdout_bars"] == 60
     needed = outlook["evidence"]["holdout_bars_needed"]
@@ -290,8 +291,8 @@ def test_the_outlook_of_the_lower_risk_claim_equals_what_the_evaluator_reports(i
     assert (ev["share"], ev["holdout_bar"], ev["block_bars"]) == tuple(
         shows["numbers"][k] for k in ("share", "bar", "block_bars"))
     assert ev["expected_position_changes"] == changes["numbers"]["expected"]
-    expected = {"holdout_not_released": "holdout", "insufficient_evidence": "insufficient_evidence"}
-    assert outlook["expected_result"]["result"] == expected[record["verdict"]]
+    weak = [w["check"] for w in record["weaknesses"] if w["gate"] == "evidence"]
+    assert outlook["expected_result"]["result"] == ("insufficient_evidence" if weak else "holdout")
     # the owner's pages and the text report say which claim was judged, with the figures behind it
     capsys.readouterr()
     assert main(["handoff", "--instance", str(inst.path), "--run", rid]) == 0
@@ -318,13 +319,12 @@ def test_the_outlook_of_the_other_claims_equals_what_the_evaluator_reports(inst,
     assert {k: v for k, v in outlook["figures"].items() if k != "note"} == record["figures"]["development"]
     found = record["figures"]["development"]["steady" if claim == "steady_growth" else "declines"]
     assert g["audit"]["numbers"][claim] == found
-    if "screen" in g:
-        for check in g["screen"]["checks"]:
-            shown = outlook["screen"]["rules"][check["name"]]
-            assert shown["passed"] == check["passed"] and {k: v for k, v in shown.items() if k not in ("passed", "rule")} == check["numbers"]
-    elif g[next(reversed(g))]["checks"][0]["name"] == "enough_declines":         # too few declines: neither stress nor screen
-        assert record["verdict"] == outlook["expected_result"]["result"] == "insufficient_evidence"
-        assert record["failure_category"] == "too_few_declines" and "falls of" in outlook["expected_result"]["text"]
+    for check in g["screen"]["checks"]:
+        shown = outlook["screen"]["rules"][check["name"]]
+        assert shown["passed"] == check["passed"] and {k: v for k, v in shown.items() if k not in ("passed", "rule")} == check["numbers"]
+    if "enough_declines" in [w["check"] for w in record["weaknesses"]]:
+        assert record["verdict"] == "holdout_not_released" and record["failure_category"] is None
+        assert outlook["expected_result"]["result"] == "insufficient_evidence" and "falls of" in outlook["expected_result"]["text"]
     # maximum risk: the same figures, and the kinds of the funds are for the owner alone
     risk, whole = outlook["maximum_risk"], record["maximum_risk"]["development"]
     assert all(risk[k] == whole[k] for k in ("highest", "usual", "average", "return_per_highest", "highest_day"))
@@ -441,8 +441,8 @@ def test_a_family_with_no_tests_left_is_told_so(inst):
                                        "holdout_bar_next_test": outlook["evidence"]["holdout_bar"]}
     assert outlook["expected_result"]["result"] == "no_tests_left"
     assert outlook["expected_result"]["text"].startswith("Parked as insufficient evidence, with no test left")
-    assert record["verdict"] == "insufficient_evidence" and record["failure_category"] == "no_tests_left"
-    assert not record["holdout_released"] and record["failure"] == {"gate": "holdout", "checks": ["tests_left"]}
+    assert record["verdict"] == "holdout_not_released" and record["failure"] is None and not record["holdout_released"]
+    assert "tests_left" in [w["check"] for w in record["weaknesses"]]
     assert Ledger(inst.ledger_dir).prior_holdout_runs({"signals": ["sig-0001"], "checksum": "x"}) == 1
 
 

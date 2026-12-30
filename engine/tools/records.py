@@ -93,9 +93,9 @@ def _strategy_headline(spec: dict) -> dict | None:
 
 
 def _verdicts(ctx: RunContext, strategy_id: str) -> list[dict]:
-    """What a developer may see of a strategy's evaluations: the verdict and the failure
-    category of each, never a number from the report. Of a final test it says that there was one, and never how it
-    went (engine/gates/tested.py)."""
+    """What a developer may see of a strategy's evaluations: the verdict, the failure category and the names of the
+    weaknesses found on development bars, never a number from the report. Of a final test it says that there was one, and
+    never how it went (engine/gates/tested.py)."""
     if "evaluations" not in ctx.cache:
         ctx.cache["evaluations"] = ctx.ledger.evaluations()
     return [for_agents(e) for e in ctx.cache["evaluations"] if e.get("strategy_id") == strategy_id]
@@ -285,6 +285,7 @@ def _row(kind: str, item: dict, columns: list[str], built_on: dict[str, list[str
     if item.get("evaluations"):
         cells["evaluations"] = _in_a_cell([
             f"{e['evaluation_id']} {e['verdict']}" + (f" ({e['failure_category']})" if e["failure_category"] else "")
+            + (f" (weak: {', '.join(e['weaknesses'])})" if e["weaknesses"] else "")
             for e in item["evaluations"]])
     row = []
     for column in columns:

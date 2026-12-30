@@ -2,38 +2,46 @@
 
     uv run python -m tests.study_rank_strategies defaults [--records N] [--seed S]
     uv run python -m tests.study_rank_strategies bench OUT [--markets N] [--sessions N] [--seed S]
+    uv run python -m tests.study_rank_strategies weakest OUT [--markets N] [--sessions N] [--seed S] [--claim CLAIM]
 
 `defaults` makes records of strategies whose truth is known and tries each setting on them. The records differ in how
 many signals are real, how strong they are and how much is left of an effect after development, and no setting is fitted to
 one of them. `bench` makes a small finished developer benchmark from simulated developers, for `rank --check OUT`.
+`weakest` sends the strategies of simulated developers through gates 1 to 5 and sets two lists against what came later: that of
+before 30 December 2026, with the strategies that passed every check by the average of their settings, and today's, with all
+that have no fault by the weakest of their development results.
 No model is called and no instance is read.
 """
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import itertools
 import json
 import os
 import shutil
 import time
+from collections.abc import Iterator
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import numpy as np
 
 from engine.agents.developer_market import (DEV_BARS, FINDER_BARS, HOLDOUT_BARS, MAX_ORDERS_PER_WEEK, STARTING_CASH, market_plan)
-from engine.gates import FALLING, LOWER_RISK, NOT_RELEASED, RETURN, STEADY
+from engine.gates import CLAIMS, FALLING, LOWER_RISK, NOT_RELEASED, RETURN, STEADY, Subject, evaluate, stopping_at_the_first
 from engine.gates.claims import compare
 from engine.gates.jobs import Judge
 from engine.gates.outlook import development_edge, evidence, holdout_bar
 from engine.ledger import Ledger
 from engine.measure import measure_signal
 from engine.outcomes import OutcomeSpec, baseline_values, outcome_values
-from engine.ranking.strategy_check import order_agrees
-from engine.ranking.strategy_model import RANGE, Settings, lucky_best
+from engine.ranking.strategies import add_support, expect
+from engine.ranking.strategy_check import order_agrees, signal_strengths
+from engine.ranking.strategy_evidence import NONE, RISK_APART, _at_settings, _checks, _risk, development_findings, development_side, read
+from engine.ranking.strategy_model import RANGE, Settings, lucky_best, worth
 from engine.sim.accounting import RuleBreach, simulate
 from engine.sim.stats import stats
-from tests.study_developer_bench import _BandSource, _eval_source_unseen, _norm_dev, _SmoothRiskSource, build_env
+from tests.study_developer_bench import CONSTRAINTS, _BandSource, _eval_source_unseen, _norm_dev, _SmoothRiskSource, build_env
 
 BEST = np.vectorize(lucky_best)
 # share of signals that are real, the yearly t of a real one, what is left of it after development
@@ -66,20 +74,22 @@ def record(rng, real: float, size: float, left: float, count: int = 40) -> dict[
     row = np.arange(n)
     result, true = results[row, best], carried[row, best] * truth * left
     near = value[row[:, None], rng.integers(0, 60, (n, 6))]                          # settings near the submitted one
-    average = (result[:, None] + (0.8 * (result[:, None]) + 0.2 * near).sum(1, keepdims=True)).ravel() / 7
+    near = 0.8 * result[:, None] + 0.2 * near
+    average = (result + near.sum(1)) / 7
+    weakest = np.minimum(result, np.median(near, axis=1))
     strength = (0.5 * finder * seen - 1 + 3 * held) / (0.5 * finder + 3 + 4)         # as the signals' ranking has it
     unseen = rng.choice([0.0, 0.0, 0.0, 0.5, 4.0], n)
     came = true + rng.normal(size=n) / np.sqrt(np.maximum(unseen, 1e-9))
     use = np.flatnonzero(result * np.sqrt(years) > 2)[:count]
-    out = dict(years=years, result=result, average=average, tries=tries, strength=strength, unseen=unseen,
+    out = dict(years=years, result=result, average=average, weakest=weakest, tries=tries, strength=strength, unseen=unseen,
                came=np.where(unseen > 0, came, 0.0), true=true)
     return {name: x[use] for name, x in out.items()}
 
 
-def forecast(r: dict, s: Settings) -> tuple[np.ndarray, np.ndarray]:
+def forecast(r: dict, s: Settings, by: str = "weakest") -> tuple[np.ndarray, np.ndarray]:
     w = s.development_year
     below = w * r["years"] + r["unseen"] + s.caution
-    above = (w * r["years"] * r["average"] - w * s.picked * BEST(r["tries"]) * np.sqrt(r["years"]) + r["unseen"] * r["came"]
+    above = (w * r["years"] * r[by] - w * s.picked * BEST(r["tries"]) * np.sqrt(r["years"]) + r["unseen"] * r["came"]
              + s.caution * s.support * np.maximum(r["strength"], 0))
     return above / below, 1 / np.sqrt(below)
 
@@ -90,10 +100,10 @@ def order_of(score: np.ndarray, truth: np.ndarray) -> float:
     return order_agrees(score, truth) if np.ptp(truth) else np.nan
 
 
-def judged(records: list[dict], s: Settings) -> dict[str, float]:
+def judged(records: list[dict], s: Settings, by: str = "weakest") -> dict[str, float]:
     order, off, lean, inside = [], [], [], []
     for r in records:
-        e, half = forecast(r, s)
+        e, half = forecast(r, s, by)
         order.append(order_of(e, r["true"]))
         off.append(((e - r["true"]) ** 2).mean())
         lean.append((e - r["true"]).mean())
@@ -116,6 +126,7 @@ def defaults(count: int, seed: int) -> None:
         print(f"  {name:24s} " + "  ".join(f"{k} {v:+.3f}" for k, v in judged(of, s).items()))
 
     line("the defaults", base)
+    print("  by the average of the settings, as until 30 December 2026: " + "  ".join(f"{k} {v:+.3f}" for k, v in judged(everything, base, "average").items()))
     for name, values in (("development_year", (0.25, 0.5, 1.0)), ("caution", (3, 5, 10, 20)), ("picked", (0.0, 0.25, 0.5, 1.0)),
                          ("support", (0.0, 0.25, 0.5, 0.75))):
         for v in values:
@@ -165,11 +176,13 @@ def _backtest(env, make, claim: str, shows: bool = False) -> dict | None:
         "figures": figures, "evidence": {"share": share}}}}
 
 
-def _developer(env, rng) -> dict | None:
-    """One session: versions of a strategy with settings drawn at random, the one with the best t handed in for its job."""
+def _developer(env, rng, claim: str | None = None, gates: bool = False) -> dict | None:
+    """One session: versions of a strategy with settings drawn at random, the one with the best t handed in for its job.
+    `claim`: the job, drawn at random by default. `gates`: with an evaluation of gates 1 to 5 that varies its settings."""
     returns = [k for k, v in env.signal_map.items() if v.kind == "forward_return"]
     swings = [k for k, v in env.signal_map.items() if v.kind != "forward_return"]
-    claim = str(rng.choice([RETURN, LOWER_RISK, STEADY, FALLING], p=[0.45, 0.25, 0.2, 0.1]))
+    drawn = str(rng.choice([RETURN, LOWER_RISK, STEADY, FALLING], p=[0.45, 0.25, 0.2, 0.1]))
+    claim = claim or drawn
     used = swings[:1] if claim == LOWER_RISK else [str(k) for k in rng.permutation(returns)[:rng.integers(1, len(returns) + 1)]]
     z = sum(np.copysign(1.0, env.signal_map[k].early_corr) * _norm_dev(env.sig_arrays[k]) for k in used)
 
@@ -186,6 +199,9 @@ def _developer(env, rng) -> dict | None:
             best = {**found, "p": p}
     if best is None:
         return None
+    if gates:
+        return {"claim": claim, "signals": sorted(used), "tries": tries, "development": best["development"], "evaluation": _evaluation(
+            env, claim, maker, best["p"], tries), "later": float(_eval_source_unseen(env, maker(best["p"]), claim)["measure"])}
     best.update(_backtest(env, maker(best["p"]), claim, shows=True))
     best["development"]["nearby_parameters"] = [
         {"parameter": "ab"[k], "value": q[k], "stats": near["development"]["full_period"]}
@@ -227,8 +243,10 @@ def _market(job: tuple[Path, str, str, int, int]) -> str:
                 "seen_through": DEV_BARS, "signals": found["signals"], "params": {}, "run": run, "checksum": f"{seed:032d}{i:032d}",
                 "development": json.loads(json.dumps(found["development"], default=float)),
                 "trials": {"run": {"trials": found["tries"]}, "signals": {k: {"trials": 5} for k in found["signals"]}}}, "PARAMS = {}")[0]["strategy_id"]
-            rows[-1]["strategies"].append({"strategy_id": sid, "claim": found["claim"], "gates_verdict": found["later"]["gates_verdict"],
-                                           "gates_passed": found["later"]["gates_verdict"] == NOT_RELEASED, "unseen_measure": float(found["later"]["measure"])})
+            later = found["later"]
+            rows[-1]["strategies"].append({"strategy_id": sid, "claim": found["claim"], "gates_verdict": later["gates_verdict"],
+                                           "gates_passed": later["gates_verdict"] == NOT_RELEASED, "gates_faults": later["gates_faults"],
+                                           "unseen_measure": float(later["measure"])})
         shutil.rmtree(folder / ".git")
     # in place only once it is whole
     (trial / "rows.json.part").write_text(json.dumps({"settings": settings, "runs": rows}))
@@ -248,6 +266,127 @@ def bench(out: Path, markets: int, sessions: int, seed: int, workers: int) -> No
     (out / "scorecard.json").write_text(json.dumps({"bench": {"suite": "developer", "reserved": False, "finished": "made up"}, "cells": {"made-up": cells}}))
 
 
+# ---------- the list by the weakest result, against the list as it was ----------
+
+def _evaluation(env, claim: str, maker, p: tuple[float, float], tries: int) -> dict:
+    """What an evaluation without a final test records. Few missed-order seeds: the list does not read their results."""
+    settings = {**env.settings, "stress": {**env.settings["stress"], "missed_order_seeds": 5, "resampling_samples": 100}}
+    done = evaluate(Subject(make_source=lambda params, market: maker((params["a"], params["b"]))(), declared={"a": p[0], "b": p[1]}, claim=claim, trials=tries),
+                    env.dev_inputs, release_holdout=None, settings=settings, constraints=CONSTRAINTS, starting_cash=STARTING_CASH,
+                    holdout_bars=HOLDOUT_BARS, benchmark_fund=env.benchmark_fund, for_report=False)
+    return json.loads(json.dumps({"claim": claim, "verdict": done.verdict, "report": done.as_dict(), "figures": done.figures, "thresholds": done.settings,
+                                  "subject": {"trials": {"total": tries}}}, default=float))
+
+
+def by_the_average(s, side: dict, weight: float):
+    """The strategy as the list read it until 30 December 2026: by the average of the submitted and the nearby settings."""
+    found, years = side["figures"], s.sides["return"].development[0]
+    full, mix_return = s.spec["development"]["full_period"], found["fixed_mix"]["yearly_return"]
+    rows = [r for r in _checks(side, "nearby_parameters", "neighbours") if r.get("permitted")]
+    near = [x for x in _at_settings(s.claim, rows, years, full["annualised_volatility"], mix_return) if x is not None]
+    average = {"return": np.mean([s.submitted, *(r for r, _ in near)])}
+    if s.claim in RISK_APART:
+        average["risk"] = np.mean([_risk(found, mix_return, weight)[0], *(worth(c, mix_return, weight) for _, c in near if c is not None)])
+    return dataclasses.replace(s, sides={name: dataclasses.replace(x, development=(years, float(average[name])), test=NONE, paper=NONE)
+                                         for name, x in s.sides.items()})
+
+
+def _weakest_market(job: tuple[Path, str, str, int, int, str]) -> str:
+    out, name, situation, seed, sessions, claim = job
+    file, about = out / f"{name}-{claim}.json", {"situation": situation, "seed": seed, "sessions": sessions, "claim": claim}
+    if file.exists():
+        if json.loads(file.read_text())["about"] != about:
+            raise SystemExit(f"{file} was made with other settings: take another folder")
+        return name
+    env, rows = build_env(seed, situation), []
+    strengths = signal_strengths([{**_card(n, spec, env, f"finder-{n}"), "signal_id": f"sig-{n:04d}"} for n, spec in enumerate(env.signal_map.values(), 1)])
+    for i in range(1, sessions + 1):
+        if (found := _developer(env, np.random.default_rng([seed, i, len(situation), 7]), claim, gates=True)) is not None:
+            rows.append({**found, "strengths": strengths})
+    file.with_suffix(".part").write_text(json.dumps({"about": about, "rows": rows}, default=float))
+    os.replace(file.with_suffix(".part"), file)
+    return name
+
+
+def both_lists(file: Path, settings: Settings = Settings()) -> list[dict]:
+    """Every strategy of one market without a fault: its figure in each list, whether the older list held it, and what came later."""
+    kept, out = json.loads(file.read_text()), []
+    for row in kept["rows"]:
+        evaluation, side = row["evaluation"], development_side(row["evaluation"])
+        held = development_findings(evaluation)
+        if held.faults:
+            continue
+        spec = {"strategy_id": "", "claim": row["claim"], "signals": row["signals"], "development": row["development"]}
+        s = read(spec, side, settings.return_weight)
+        add_support(s, {k: tuple(v) for k, v in row["strengths"].items()})
+        before = by_the_average(s, side, settings.return_weight)
+        before.strength = s.strength
+        out.append({"market": file.stem, "situation": kept["about"]["situation"], "later": row["later"], "now": expect(s, settings).expected,
+                    "before": expect(before, settings).expected, "passed": stopping_at_the_first(evaluation)[0] == NOT_RELEASED,
+                    "weaknesses": [w["check"] for w in held.weaknesses]})
+    return out
+
+
+FIRST = 10                       # places of a list that are looked at
+
+
+def lists_against_later(rows: list[dict]) -> dict[str, float]:
+    """What the two lists say of strategies whose later result is known."""
+    later, now, before, passed = (np.array([r[k] for r in rows]) for k in ("later", "now", "before", "passed"))
+    out = {"order now": order_agrees(now, later), "order before, had it held all": order_agrees(before, later)}
+    if passed.sum() > 2:
+        out |= {"order now, those that passed": order_agrees(now[passed], later[passed]), "order before, those that passed": order_agrees(before[passed], later[passed])}
+    top_now, top_before = np.argsort(-now, kind="stable")[:FIRST], np.flatnonzero(passed)[np.argsort(-before[passed], kind="stable")[:FIRST]]
+    for name, top in (("now", top_now), ("before", top_before)):
+        out |= {f"first {FIRST} {name}, later": later[top].mean() if len(top) else np.nan, f"first {FIRST} {name}, worthless": (later[top] <= 0).mean() if len(top) else np.nan}
+    return out
+
+
+def weakest(out: Path, markets: int, sessions: int, seed: int, workers: int, claim: str) -> None:
+    """Takes up where an earlier call for the same folder stopped."""
+    out.mkdir(parents=True, exist_ok=True)
+    plan, clock = market_plan(seed, markets), time.monotonic()
+    jobs = [(out, f"{name}-{seed}", situation, key, sessions, claim) for name, situation, key in plan]
+    if workers == 1:
+        for i, job in enumerate(jobs, 1):
+            print(f"{_weakest_market(job)}: {i} of {len(jobs)} markets, {time.monotonic() - clock:.0f} s", flush=True)
+    else:
+        with ProcessPoolExecutor(max_workers=workers) as pool:
+            for i, name in enumerate(pool.map(_weakest_market, jobs), 1):
+                print(f"{name}: {i} of {len(jobs)} markets, {time.monotonic() - clock:.0f} s", flush=True)
+    print("\n".join(comparison([rows for f in sorted(out.glob(f"m*-{claim}.json")) if (rows := both_lists(f))], claim)))
+
+
+def comparison(by_market: list[list[dict]], claim: str) -> Iterator[str]:
+    """The two lists against each other; `by_market` holds the rows of `both_lists` for each market that has some."""
+    if not by_market:
+        yield f"{claim}: no strategy without a fault on any market, so there is nothing to compare."
+        return
+
+    def between(draws: list[float]) -> str:
+        some = [d for d in draws if np.isfinite(d)]
+        return f"({np.quantile(some, 0.05):+.3f} to {np.quantile(some, 0.95):+.3f})" if some else "(no range: not defined in any draw)"
+
+    rows = [r for some in by_market for r in some]
+    found, rng = lists_against_later(rows), np.random.default_rng(0)
+    draws = [lists_against_later([r for i in rng.integers(len(by_market), size=len(by_market)) for r in by_market[i]]) for _ in range(1000)]
+    later, passed = np.array([r["later"] for r in rows]), np.array([r["passed"] for r in rows])
+    yield (f"{claim}: {len(rows)} strategies without a fault on {len(by_market)} markets, {(later <= 0).sum()} of them worthless "
+           f"(nothing or less in 5,000 later days). {passed.sum()} passed every check, {(later[passed] <= 0).sum()} of those worthless.")
+    yield "90% ranges in brackets, from drawing whole markets again"
+    for name, value in found.items():
+        yield f"  {name:36s} {value:+.3f} {between([d[name] for d in draws if name in d])}"
+    pairs = [("order now", "order before, had it held all"), ("order now, those that passed", "order before, those that passed"),
+             *((f"first {FIRST} now, {what}", f"first {FIRST} before, {what}") for what in ("later", "worthless"))]
+    for a, b in pairs:
+        if a in found and b in found:
+            yield f"  {a} less {b}: {found[a] - found[b]:+.3f} {between([d[a] - d[b] for d in draws if a in d and b in d])}"
+    for check in sorted({w for r in rows for w in r["weaknesses"]}):
+        with_it = np.array([check in r["weaknesses"] for r in rows])
+        yield (f"  weakness {check:20s} {with_it.sum():4d} strategies, later {later[with_it].mean():+.3f} a year on average; the others "
+               + (f"{later[~with_it].mean():+.3f}" if (~with_it).any() else "-"))
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="part", required=True)
@@ -260,9 +399,18 @@ def main() -> None:
     b.add_argument("--sessions", type=int, default=2, help="for each market")
     b.add_argument("--seed", type=int, default=0)
     b.add_argument("--workers", type=int, default=2)
+    w = sub.add_parser("weakest")
+    w.add_argument("out", type=Path)
+    w.add_argument("--markets", type=int, default=2, help="for each of the five situations")
+    w.add_argument("--sessions", type=int, default=3, help="for each market")
+    w.add_argument("--seed", type=int, default=0)
+    w.add_argument("--workers", type=int, default=1)
+    w.add_argument("--claim", choices=CLAIMS, default=RETURN)
     args = p.parse_args()
     if args.part == "defaults":
         defaults(args.records, args.seed)
+    elif args.part == "weakest":
+        weakest(args.out, args.markets, args.sessions, args.seed, args.workers, args.claim)
     else:
         bench(args.out, args.markets, args.sessions, args.seed, args.workers)
 

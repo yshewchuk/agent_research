@@ -3,7 +3,8 @@ import math
 import numpy as np
 import pytest
 
-from engine.gates.calibration import rough_guide_check
+from engine.gates import Subject, cut_inputs, evaluate
+from engine.gates.calibration import known_good, rough_guide_check
 from engine.gates.edge import (Edge, FixedMixSource, evidence_share, holding_period, length_needed, max_drawdowns,
                                resample_rows, t_statistic, t_statistics)
 from engine.sim.accounting import build_inputs, simulate
@@ -22,6 +23,34 @@ def test_overlapping_block_means_worked_by_hand():
     # n = 4, b = 2, mean 2.5. Window means 1.5, 2.5, 3.5. Variance 4*2/(3*2) * (1 + 0 + 1) = 8/3.
     x = np.array([1.0, 2.0, 3.0, 4.0])
     assert t_statistic(x, 2) == pytest.approx(2.5 / math.sqrt(8 / 3 / 4))
+
+
+def test_a_final_test_says_how_much_it_held_in_funds_that_development_never_held():
+    """The mix of the final test has development's average weights, so it holds cash for a fund that is new in the test."""
+    inputs, subject = known_good(1512, seed=3)
+    cap = len(inputs.market) - 504
+    new_in_test = {}
+
+    def wider(params, market):
+        plain = subject.make_source(params, market)
+
+        class Source:
+            def decide(self, bar, holdings):
+                found = plain.decide(bar, holdings)
+                return found if bar < cap or found is None else {**found, "BD": 0.1}
+        return Source()
+
+    for name, make in (("as before", subject.make_source), ("wider", wider)):
+        result = evaluate(Subject(make, subject.declared), cut_inputs(inputs, cap), release_holdout=lambda: inputs, holdout_bars=504,
+                          settings={"stress": {"missed_order_seeds": 5, "resampling_samples": 200}, "evidence": {"samples": 500}},
+                          constraints={"long_only": True, "allow_shorting": False, "allow_margin": False, "max_orders_per_week": 20},
+                          starting_cash=100_000)
+        new_in_test[name] = result.gates[-1]["numbers"]
+    run = simulate(inputs, wider(subject.declared, inputs.market), starting_cash=100_000, start=cap)
+    assert new_in_test["as before"]["held_beyond_the_mix"] == 0 and "note" not in new_in_test["as before"]
+    held = float(run.weights["BD"].mean())
+    assert held > 0.01 and new_in_test["wider"]["held_beyond_the_mix"] == pytest.approx(held)
+    assert "never held in development" in new_in_test["wider"]["note"]
 
 
 def test_no_variation_or_too_few_bars_gives_no_t():

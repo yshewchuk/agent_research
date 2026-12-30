@@ -6,7 +6,7 @@
 # seen-through day to this day. Not a threshold: `research evaluate` reads it.
 holdout_last_day:
 
-# Only an owner may opt in. Even then the first five gates must pass before release.
+# Only an owner may opt in. Even then the first five gates must find no fault and no weakness.
 agent_may_release_holdout: false
 
 bars_per_year: 252
@@ -47,9 +47,41 @@ evidence:
 
 holdout:
   # Tests per family: strategies that share a signal. Once a family has used this many holdout
-  # runs, the holdout is not run for another member, and the verdict is insufficient evidence
-  # (no tests left). 3 when absent.
+  # runs, the holdout is not run for another member, whoever asks. 3 when absent.
   max_tests_per_family: 3
+
+# Strategies on five-minute bars (`--store intraday`) have settings of their own, under the same names.
+# Where a name says bars, one session counts as one bar, except in fill_delay_bars. The settings above
+# do not touch them, but for bars_per_year, audit and holdout, which both tracks share.
+# docs/evaluation.md, "Five-minute strategies", says how they were set, on made-up markets.
+intraday:
+  # The last day of their final test: YYYY-MM-DD. Empty: the newest day with five-minute bars.
+  holdout_last_day:
+  edge:
+    min_block_bars: 10
+    holding_period_bars: [1, 126]
+  stress:
+    cost_multiples: [1, 2, 3]
+    cost_pass_multiple: 2
+    fill_delay_bars: [1, 2]        # five-minute bars later than the order would have been filled; each must hold
+    missed_order_probability: 0.1
+    missed_order_seeds: 20
+    missed_order_pass_share: 0.8
+    resampling_samples: 1000
+    nearby_steps: [0.1, 0.2]
+    nearby_positive_steps: [0.1]
+    nearby_median_share: 0.5
+    seed: 0
+  screen:
+    min_t: 2.0
+  evidence:
+    alpha_holdout: 0.10
+    edge_share: 0.25
+    threshold: 0.25                # the daily 0.20 lets more worthless strategies through on this track
+    min_position_changes: 30       # expected sessions with a fill in the final test
+    samples: 2000
+    max_holdout_bars: 12600
+    seed: 0
 
 # A strategy submitted with the claim `lower_risk` (clearly smaller losses for little or no lost
 # return) is judged by these against its fixed mix, on development bars and again in the
@@ -82,7 +114,7 @@ steady_growth:
 falling_markets:
   min_fall: 0.10                   # a decline is a fall of at least this much from a high, from the high to the low
   rise_to_end: 0.20                # it has ended at its low once the fund is back at the high or this far above the low
-  min_declines: 4                  # with fewer in development the verdict is insufficient evidence
+  min_declines: 4                  # with fewer in development the claim cannot be judged
   min_declines_in_test: 3          # and with fewer in the strategy test
   min_share: 0.6                   # more than cash in at least this share of the declines
   min_edge_share: 0.25             # at least this share of what it earned in them is beyond its own fixed mix

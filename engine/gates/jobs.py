@@ -112,9 +112,6 @@ class Judge:
         holds, _size, numbers = self.reading(found)
         return {"passed": holds, "rule": ASKED[self.claim][0], **numbers}
 
-    def too_few_declines(self, found, holdout: bool = False) -> bool:
-        return self.claim == FALLING and not found.enough(holdout)
-
     def evidence(self, found, holdout_bars: int, bar: float, discount: float) -> dict:
         """The claim's part of gate 5. `discount`: the part of `bar` that a web source takes off."""
         if isinstance(found, Comparison):
@@ -130,8 +127,10 @@ class Judge:
 
     def figures(self, comparison: Comparison, run: Simulation, mix: Simulation, inputs: Inputs, block: int) -> dict:
         """Every claim's figures for one account, as plain data. Those of steady growth are None when the plain mix
-        cannot be formed."""
+        cannot be formed. Neither they nor those of falling markets are measured on five-minute bars."""
         found = claims.figures(comparison, block)
+        if run.interval == "5m":
+            return {**found, "steady": None, "declines": None}
         try:
             found["steady"] = self.measure(run, mix, inputs, block, STEADY).numbers
         except CannotJudge:

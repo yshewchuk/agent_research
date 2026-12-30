@@ -41,8 +41,6 @@ from .sandbox.fills import DEFAULT_PLACEMENT_BARS
 from .sessions import EXCHANGE_TZ, schedule
 
 TRACK = "intraday"
-EVALUATOR_REFUSAL = ("Five-minute evaluation is unavailable. The evaluator's gates have not been "
-                     "calibrated on this track. The strategy test remains closed.")
 DEVELOPER_DEFAULTS = {
     "placement_bars": DEFAULT_PLACEMENT_BARS,
     "walk_forward_train_sessions": 756,

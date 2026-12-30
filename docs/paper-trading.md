@@ -1,6 +1,6 @@
 # Paper trading
 
-The owner can follow a strategy on paper once it has passed the first five gates of the [evaluator](evaluation.md), whether or not it has had its final test. The engine records what the strategy would have held and traded, one session at a time. No account places orders.
+The owner can follow any strategy on paper in which the [evaluator](evaluation.md) found no [fault](evaluation.md#faults-and-weaknesses), whatever its weaknesses, and whether or not it has had its final test. The engine records what the strategy would have held and traded, one session at a time. No account places orders.
 
 ```sh
 uv run research paper update    # record the sessions that are missing
@@ -16,7 +16,7 @@ The page goes to `reports/paper/latest.md` in the instance, and to the screen.
 - **The fair benchmark** uses the strategy's average weights in development for every claim, including after a period of forward tracking. Weights measured during the holdout stay with that test.
 - **The usual approved start** is the first session after both the day the specification was fixed (New York time) and the last day of the evaluation's holdout. The account starts in cash. Earlier bars serve as history only.
 - **The settings** (starting cash, costs, account rules, funds) are the instance's on the day the account opens, and it keeps them. The page says so if the instance's have changed since.
-- **Daily bars only.** A five-minute strategy is refused with a message.
+- **Five-minute strategies** can be followed, with the claim `return`. They never get an approved account or a list of trades to place. See [five-minute strategies](#five-minute-strategies).
 - **Buy and hold** reinvests available cash, including dividends, every 21 sessions in whole shares
   with normal costs. New approved and forward accounts record `reinvest_dividends` in `account.json`.
   An older account without the field keeps dividends in cash throughout, including on replay. Its
@@ -35,11 +35,32 @@ uv run research paper unfollow str-0001 --reason "Finished observing this rule"
 
 Use `paper update` and `paper show` as usual. The **Forward tracking** section has no trades to place. It shows separate results and how many sessions were recorded in time. Even before the first observation it gives a planning estimate from development. For `return` this is how long it might take to distinguish the edge from zero. For the other claims it is the share of resampled histories that met the claim's rules. A good record cannot approve a strategy, change a verdict, release a holdout or give a family another test.
 
-The latest evaluation must have passed all five gates through evidence. This covers `holdout_not_released`, a family with `no_tests_left`, and `tested`, whatever the test showed. Falling short at the evidence gate does not qualify, and neither does a fault found in the test, a test with too few declines, or a holdout that was released for an evaluation that never finished.
+The latest evaluation must have found no fault. This covers `holdout_not_released` with any weaknesses and `tested` whatever the test showed. It also covers [older records](evaluation.md#records-from-before-these-rules) that say `rejected` or `insufficient_evidence` for a mere weakness. A fault does not qualify, before the final test or in it. Neither does an evaluation that [the machine stopped](evaluation.md#a-run-stopped-by-the-machine), before the final test or in it, or a holdout that was released for an evaluation that was never recorded.
 
 The first decision is on the first exchange session **after both** the day following began in New York and the evaluation's last holdout day. It starts in cash. Earlier prices are available as history. The engine makes no earlier decisions, computes no earlier account results and takes the comparison weights from the development audit. Forward failures omit raw strategy and signal messages because those can echo earlier data.
 
-Stopping leaves the record as it stands. Starting again opens a fresh account and never fills the gap. A new evaluation or a recorded holdout release also ends an observation. If a later holdout overlaps the period, the page withholds that history. A new period can still start after the latest end date reserved by any evaluation. So a strategy that was followed before its final test can be followed again after it, in a new account that starts in cash after the last day of the test. The earlier observations stay separate.
+Stopping leaves the record as it stands. Starting again opens a fresh account and never fills the gap. A new evaluation, even one that only adds the figures an older one lacks, or a recorded holdout release also ends an observation. If a later holdout overlaps the period, the page withholds that history. A new period can still start after the latest end date reserved by any evaluation. So a strategy that was followed before its final test can be followed again after it, in a new account that starts in cash after the last day of the test. The earlier observations stay separate.
+
+## Five-minute strategies
+
+`paper follow` takes a five-minute strategy that passed gates 1 to 5, or was tested, by the same rules as a daily one. It starts after the decision and after the last day of the final test, in cash. Nothing is added backwards. A new evaluation ends the period. The record is never rewritten.
+
+`research daily` downloads the day's five-minute bars and then takes the account one session forward. If the bars of a session are not there yet, the account waits and says for which day. Bars that stop more than half an hour before the close count as not there yet. Later it catches up in order. A session for which the store has no bar at all, while it holds later ones, stops the account until the download is complete. It is never skipped.
+
+One record holds one session: every decision, order and fill with its New York time, the holdings, cash and equity at the close, and the prices the orders were filled at. Beside the account run:
+
+- the same funds at the same times of day, in the average sizes the evaluation measured in development, without costs;
+- the same account with every fill one bar later;
+- buy and hold, and cash.
+
+The page shows the last session's orders under "after the fact". They were filled hours before, on paper. There is nothing to place.
+
+**What these results leave out.** Read them as what the frozen rules would have done, not as what a person would have earned.
+
+- **Fills.** An order is filled at the open of a five-minute bar, and in full as long as the cash is enough: without it fewer shares are bought, and without a price none. A real order meets the prices inside the bar, and may be filled in part or not at all for other reasons too.
+- **Spreads.** The costs are the assumed ones from `config/costs.yaml`, dearer in the first bars where it says so. Real spreads change with the day, and are widest when prices move most.
+- **A person.** Someone has to see the signal and place each order by hand, at the same minutes every day. The account waits one bar for that (`placement_bars`) and never comes late, mistypes or misses a day. The copy that fills one bar later gives a first idea of what lateness costs.
+- **Time of writing.** A day's bars arrive after its close. So no order is written down before it is filled, unlike those of a daily strategy. A session counts as recorded in time when it was written before the next one opened. That shows the rules were fixed before the day. It does not show that the orders could have been placed.
 
 ## Each day
 
@@ -83,7 +104,7 @@ The instance's ledger is its own private git repository. Approved accounts use `
 | File | What it holds |
 | --- | --- |
 | `account.json` | The start, the funds and the settings the account opened with. |
-| `days/<day>.json` | One session: fills with prices and costs, holdings, cash and equity at the close, the decision and the share orders for the next open, the same account with every fill one session late, the equity of the evaluator's benchmarks, the prices and signal values of the day, the strategy's checksum, a fingerprint of all bars and signal values up to that day, when it was written, and whether that was before the next open (`in_time`). |
+| `days/<day>.json` | One session of daily bars ([five-minute accounts](#five-minute-strategies) hold the same by time of day): fills with prices and costs, holdings, cash and equity at the close, the decision and the share orders for the next open, the same account with every fill one session late, the equity of the evaluator's benchmarks, the prices and signal values of the day, the strategy's checksum, a fingerprint of all bars and signal values up to that day, when it was written, and whether that was before the next open (`in_time`). |
 | `notes/<n>.json` | Data revised under recorded sessions, and what kept a session from being recorded. |
 
 A file is created whole, once, and never written again. A second update at the same time waits for the first, and then finds nothing to add. A killed update leaves whole records or none. If a file is changed afterwards, the ledger's history shows it: the strategy is reported, and nothing more is added to it. That protects against accidents and quiet edits, not against someone who rewrites the git history; push the ledger to a private remote if that matters to you.
@@ -109,7 +130,7 @@ The page's returns include the corrections, and it states their size. The larges
 
 ## What counts as evidence
 
-Every total is given twice: for all sessions, and for those **recorded in time**. A session counts as recorded in time when the trades it rests on were written down before they could be filled, that is, when the record of the session before it was written before its open. Sessions filled in later come out the same, but nobody can show that they were not looked at first. Only the second column is evidence.
+Every total is given twice: for all sessions, and for those **recorded in time**. A session counts as recorded in time when the trades it rests on were written down before they could be filled, that is, when the record of the session before it was written before its open. (On five-minute bars [it means less](#five-minute-strategies).) Sessions filled in later come out the same, but nobody can show that they were not looked at first. Only the second column is evidence.
 
 Even that column says little for a long time. These figures are for made-up strategies (`tests/study_paper.py`). The ratio is a strategy's yearly lead over the fair benchmark divided by the yearly spread of that lead; 1 is very good, and the true ratio is usually well below the measured one.
 

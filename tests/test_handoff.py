@@ -167,9 +167,27 @@ def test_review_rejection_unfinished_and_gates(calibration_instance, capsys):
     text = page(inst, capsys, "r")
     for part in ("history", "Uses the future", "one\ntwo", "2–3, 6–7", "Reads ahead", "code_review",
                  "Holdout released**  no", "evaluations/ev-0001.json", "reports/evaluations/ev-0001-a.txt",
-                 "account_fit · fail", "1.235", "45", "clean", "Evaluation**  not recorded",
+                 "account_fit · fault", "1.235", "45", "clean", "Evaluation**  not recorded",
                  "--evaluation ev-0001", "--evaluation ev-0002"):
         assert part in text
+
+
+def test_an_evaluation_names_its_weaknesses_and_tells_them_from_a_fault(calibration_instance, capsys):
+    inst = calibration_instance
+    ledger = Ledger(inst.ledger_dir)
+    run(ledger, "r", "evaluator", submissions=["a"], reviews={"a": {"finding": "clean"}})
+    held, weak = (dict(gate=n, name=name, passed=ok, numbers={}, checks=[dict(name=check, passed=ok, numbers={})])
+                  for n, name, check, ok in ((1, "account_fit", "account_rules", True), (3, "stress", "missed_orders", False)))
+    account = dict.fromkeys(("yearly_return", "downside_swings", "worst_fall", "worst_months", "most_invested"), 0.1)
+    beside = {"yearly_return_range_90": None, **dict.fromkeys(
+        ("annual_edge", "edge_t", "yearly_return", "return_may_be_given_up", "downside_swings", "downside_t", "over_holding_less"), 0.01)}
+    ledger.write_evaluation(dict(run="r", strategy_id="a", verdict="holdout_not_released", holdout_released=False,
+                                 failure_category=None, report={"gates": [held, weak]},
+                                 figures={"development": {"strategy": account, "fixed_mix": account, "difference": beside}}))
+    text = page(inst, capsys, "r")
+    for part in ("Weaknesses**  missed orders", "account_fit · every check held", "stress · weaknesses"):
+        assert part in text
+    assert " · fault" not in text
 
 
 def test_top_summary_before_the_run(calibration_instance, capsys):

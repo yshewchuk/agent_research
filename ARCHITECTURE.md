@@ -393,7 +393,7 @@ The ledger is a directory in the instance, outside this repository, with its own
 
 The ledger keeps one folder per item: `signals/`, `strategies/`, `declines/`, `evaluations/`, `holdouts/` and `tool_requests/`, each with numbered entries (a holdout release is named by its strategy's checksum), and a signal's or strategy's code beside its record. The owner's answers to tool requests are added in `tool_requests/marks.jsonl`; the requests are never rewritten.
 
-A strategy moves through these states: drafted, submitted, evaluated (rejected, insufficient evidence, or passed), paper trading, small live size, full size, retired.
+A strategy moves through these states: drafted, submitted, evaluated (rejected for a fault, or without one, with its weaknesses on record), paper trading, small live size, full size, retired.
 
 ## Agent runs
 
@@ -498,6 +498,8 @@ How the gates measure, as built (the exact rules and every setting are in `docs/
 With eight years of development data and a two-year holdout, the evidence check asks for a development t-statistic of about 14 at a quarter share and a 70% threshold. That is far above the trial-adjusted bar for any realistic trial count, so on the fast track it is the evidence check that decides whether a holdout is run, and the trial adjustment mostly decides between rejected and parked.
 
 Decided on 2026-12-21 (see Evidence by stage; not yet built): gate 4 becomes a fixed screen with no trial count, gate 5 keeps its calculation with a low floor in place of the 70% threshold, and gate 6 runs on the strategy-test block, at most three times per family of strategies sharing a signal.
+
+Decided and built on 2026-12-30: the gates before the final test are no longer pass or fail. Only a fault, such as later data, a broken account rule or code that fails, stops a strategy. Everything else the gates find is a weakness: all of gates 1 to 5 are worked out, the record lists the weaknesses, and they count in the strategy's rank. Every strategy without a fault can be followed on paper, and the owner may order its final test ([faults and weaknesses](docs/evaluation.md#faults-and-weaknesses)). Where the text above says that a strategy stops at a gate or that the verdict is insufficient evidence, this takes its place.
 
 Thresholds are set during calibration in step 2 and then frozen.
 

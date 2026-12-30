@@ -17,7 +17,7 @@ from functools import partial
 import numpy as np
 import pandas as pd
 
-from engine.gates import Evaluation, Subject, cut_inputs, evaluate, resolve_settings
+from engine.gates import Evaluation, Subject, cut_inputs, evaluate, resolve_settings, stopping_at_the_first
 from engine.gates.calibration import TargetSource
 from engine.gates.claims import LOWER_RISK, Comparison, _measure, _passes, _share_passing, _shrunk
 from engine.gates.outlook import z_upper
@@ -359,7 +359,8 @@ def evaluated(subject: Subject, inputs: Inputs, cap: int, settings=None) -> Eval
 def stopped_at(kind: str, seed: int) -> str:
     """The gate that stopped it; the holdout where its result there does not clear the bar."""
     done = evaluated(*simulated(kind, seed))
-    return done.failure["gate"] if done.failure else "-" if done.gates[-1]["numbers"]["clears_bar"] else "holdout"
+    failure = stopping_at_the_first({"report": done.as_dict()})[1]
+    return failure["gate"] if failure else "-" if done.gates[-1]["numbers"]["clears_bar"] else "holdout"
 
 
 def full(args) -> None:

@@ -277,7 +277,7 @@ def test_the_length_that_would_be_enough_is_searched_with_the_deduction_of_each_
         looked.clear()
         if kind is None:
             some = edge.Edge(np.array([0.01, 0.0, 0.02]), 10, 252)
-            flat = SimpleNamespace(fills=[], equity=[1.0])
+            flat = SimpleNamespace(interval="1d", fills=[], equity=[1.0])
             return evidence(some, flat, bars, 0, settings, quick_search="quick" in claim, discount=d)["edge_shows"]
         found = object.__new__(kind)
         for name, value in {"settings": settings, "block": 10, "months": SimpleNamespace(block=3)}.items():

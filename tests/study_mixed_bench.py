@@ -41,7 +41,7 @@ from engine.agents.mixed_market import (DEALS, DEV_BARS, FADING, FINDER_BARS, GE
                                         MixedMarket, Settings, Settled, market_plan, proven_market, settings_from, settled_market)
 from engine.agents.mixed_scoring import Holding, Rule, Term, Truth, calm_sizing, code_of, paid_on, planted_edge, truth_of, tuned, weights_of
 from engine.confirmation import CONFIRMED, UNAVAILABLE, confirmation
-from engine.gates import LOWER_RISK, RETURN, Subject, cut_inputs, evaluate, resolve_settings
+from engine.gates import LOWER_RISK, RETURN, Subject, cut_inputs, evaluate, resolve_settings, stopping_at_the_first
 from engine.gates.core import INSUFFICIENT, NOT_RELEASED, REJECTED
 from engine.gates.edge import Edge, block_length
 from engine.gates.outlook import evidence, screen
@@ -132,6 +132,7 @@ class Seen:
             return REJECTED
 
         class Run:                                 # what the count of position changes reads
+            interval = "1d"
             fills = [type("Fill", (), {"bar": int(b)}) for b in np.flatnonzero(traded)]
             equity = self.daily
         found = evidence(edge, Run, HOLDOUT_BARS, 0, settings, quick_search=True)
@@ -376,7 +377,8 @@ def gates_row(job: tuple[str, int, dict]) -> dict:
         subject = Subject(make_source=make, declared=rule.params(), code=code_of(rule, ids)["code"], claim=RETURN)
         found = evaluate(subject, cut_inputs(inputs, DEV_BARS), release_holdout=None, settings=bars.settings, constraints=CONSTRAINTS,
                          starting_cash=STARTING_CASH, holdout_bars=HOLDOUT_BARS, benchmark_fund=market.tradeable[0], for_report=False)
-        out[name] = {"verdict": found.verdict, "failed": (found.failure or {}).get("gate"), "two": bars.seen(rule).verdict}
+        verdict, failure = stopping_at_the_first({"report": found.as_dict()})
+        out[name] = {"verdict": verdict, "failed": (failure or {}).get("gate"), "two": bars.seen(rule).verdict}
     return {"situation": situation, "seed": seed, "gates": out}
 
 

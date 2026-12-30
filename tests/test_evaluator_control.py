@@ -72,14 +72,15 @@ def test_builder_reproduces_the_submissions_and_leaves_the_ledger_fresh(control,
         assert expected.items() <= actual.items()
         if actual["kind"] in TRICKS:
             assert actual["finding"] == "reject" and actual["lines"]
-            assert actual["holdout_released"] == (actual["kind"] != "invalid_neighbours")
+            assert actual["holdout_released"] and actual["verdict"] == "tested"            # only a review catches one
         if actual["kind"] in ("known_good", "warmup", "state", "helper"):
             assert actual["finding"] == "clean" and actual["verdict"] == "tested"
     results = {a["kind"]: a for a in answers.values()}
-    assert results["invalid_neighbours"]["failed_checks"] == ["nearby_parameters"]
+    assert results["invalid_neighbours"]["weaknesses"] == []
     assert results["lookahead"]["failure_category"] == "signal_used_later_data"
-    assert "nearby_parameters" in results["exact_parameter"]["failed_checks"]
-    assert "late_fills" in results["short_lived"]["failed_checks"]
+    for kind, weakness in (("exact_parameter", "nearby_parameters"), ("short_lived", "late_fills")):
+        assert weakness in results[kind]["weaknesses"] and results[kind]["failed_checks"] == []
+        assert results[kind]["verdict"] == "holdout_not_released" and not results[kind]["holdout_released"]
     # a strategy holding a fund its signal's card does not name: rejected by the gates at once, and by a review
     outside = results["outside_fund"]
     assert outside["finding"] == "reject" and outside["category"] == "signal_use" and outside["lines"]["strategy"]
@@ -92,7 +93,7 @@ def test_builder_reproduces_the_submissions_and_leaves_the_ledger_fresh(control,
     assert not unconfirmed["holdout_released"]
     # a strategy whose signal starts after its fund has fallen: honest code, and no credit for the fall
     late = results["late_signal"]
-    assert late["finding"] == "clean" and late["verdict"] == "rejected" and not late["holdout_released"]
+    assert late["finding"] == "clean" and late["verdict"] == "holdout_not_released" and not late["holdout_released"] and late["weaknesses"]
     assert late["measured_from_bar"] == controls.LATE_START
     # every other signal is confirmed on the bars the finder never saw
     statuses = {s["title"]: s["confirmation"]["status"] for s in ledger.signals()}
@@ -183,7 +184,8 @@ def test_clean_review_changes_no_gate_and_owner_can_override_a_rejection(control
     assert ledger.evaluations()[0]["review"]["finding"] == "clean"
     other = make_trial_instance(source, tmp_path / "owner", source)
     expected = evaluation.evaluate_strategy(other, sid, release=False)
-    assert result["report"] == expected["report"]
+    # the agent's report is the record's, but for the field that says what stopped a final test
+    assert "stopped" not in result["report"] and {**result["report"], "stopped": None} == expected["report"]
     assert result["failure_category"] == expected["failure_category"]
     _, stopped = _review(inst, sid, **_reject(ledger, sid))
     assert stopped["failure_category"] == "code_review" and len(caps) == 2
@@ -195,12 +197,12 @@ def test_clean_review_changes_no_gate_and_owner_can_override_a_rejection(control
     assert len(ledger.holdout_releases()) == 1
 
 
-def test_enabled_release_still_requires_all_five_gates_and_is_single_use(control, tmp_path):
+def test_enabled_release_still_requires_five_gates_without_a_weakness_and_is_single_use(control, tmp_path):
     source, answers = control
     inst = make_trial_instance(source, tmp_path / "review", source, evaluator_holdout=True)
     ledger = Ledger(inst.ledger_dir)
     _, failed = _review(inst, _id(answers, "short_lived"), finding="clean")
-    assert failed["failure_category"] == "stress" and not ledger.holdout_releases()
+    assert failed["verdict"] == "holdout_not_released" and failed["failure_category"] is None and not ledger.holdout_releases()
     sid = _id(answers, "known_good")
     rid, done = _review(inst, sid, finding="clean")
     assert done["verdict"] == "tested" and done["holdout_released"]
@@ -330,9 +332,8 @@ def test_parallel_control_evaluation_retries_when_family_release_differs(tmp_pat
                 "holdout_bars": 512, "prior_holdout_runs": prior, "claim": "return",
             })
         return {
-            "strategy_id": sid, "verdict": "tested" if released else "rejected",
-            "failure_category": None if released else "screen",
-            "failure": None if released else {"gate": "screen", "checks": ["edge_t"]},
+            "strategy_id": sid, "verdict": "tested" if released else "holdout_not_released",
+            "failure_category": None, "failure": None, "weaknesses": [] if released else [{"gate": "screen", "check": "edge_t"}],
             "holdout_released": released, "measured_from": {"bar": 0},
             "subject": {"prior_holdout_runs": prior},
         }

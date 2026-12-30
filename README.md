@@ -95,7 +95,7 @@ dividends, and `list_universe`, `explore`, `chart`, `test_signal`, `register_sig
 signal-test block (to the day before `intraday.strategy_test_start`; 2021 and 2022) and given
 its confirmation; the finder is not told. Measurements resample whole sessions. A
 [developer on five-minute bars](#a-developer-on-five-minute-bars) sees both blocks and can
-submit strategies. The evaluator stays closed on this track pending calibration. See
+submit strategies. The evaluator takes them through [the same checks](docs/evaluation.md#five-minute-strategies) as daily ones. See
 [docs/measurements.md](docs/measurements.md#five-minute-bars) and the
 [intraday design](docs/intraday-design.md).
 
@@ -133,7 +133,7 @@ read its terms and turned it on. See [docs/series.md](docs/series.md).
 | `research install-hook [--repo PATH]` | Install `check-repo` as a git pre-commit hook. |
 | `research setup-runner [--dir PATH] [--user NAME] [--python PATH] [--copy-from-engine]` | As root: build the runtime and the system user that submitted code runs as. Safe to repeat. Only for a runtime [installed by hand](#runner-setup): by default the engine prepares its own. |
 | `research check-runner` | Report the runner's isolation layers, then prove them with hostile probes. Exit 1 if any probe gets through. |
-| `research run start --role finder\|developer\|evaluator --store curated\|disguised\|noise\|intraday [--assignment FILE]` | Create a run with one capped working copy. Prints the run id. `intraday`: five-minute bars for finders and developers. |
+| `research run start --role finder\|developer\|evaluator --store curated\|disguised\|noise\|intraday [--assignment FILE]` | Create a run with one capped working copy. Prints the run id. `intraday`: five-minute bars. |
 | `research run end RUN` | Delete the run's working copy and close its record. |
 | `research run list` | List runs. |
 | `research run looked RUN` | Which funds, fields and outcomes the run's code read, call by call summed up. For the owner. For strategies it knows less: only the funds whose names stand written out in the code, no fields, and nothing of a name the code puts together while it runs. |
@@ -147,11 +147,11 @@ read its terms and turned it on. See [docs/series.md](docs/series.md).
 | `research recheck-signals --store STORE [--signal ID] [--record]` | Judge signals registered under an earlier confirmation rule by the [rule in force](docs/measurements.md#re-checking-earlier-signals). Prints what would change. `--record` adds the outcome beside each card, and it then decides which signals a strategy may read. |
 | `research signals rank --store S [--top N] [--kind K] [--cards-only]` | List registered signals by [the strength expected of them](docs/ranking.md), with the chance that each is real, the reasons, near-copies counted once, what each adds, and a check of both figures. Owner only and read-only. |
 | `research signals new-days` | Measure every registered daily signal [on days after it was registered](docs/ranking.md#new-days) and after `new_days_from` in `config/data.yaml`; refuses to run without that date. Keeps one summary row a signal. Owner only. |
-| `research strategies rank [--store S] [--cards-only] [--check FOLDER]` | List strategies that passed on development data by [what is expected of them from here](docs/ranking-strategies.md), one list for each job, near-copies counted once. A final test is read only once its release is recorded. `--check` tests the order on a finished developer benchmark. Owner only and read-only. |
+| `research strategies rank [--store S] [--cards-only] [--check FOLDER]` | List every strategy without a [fault](docs/evaluation.md#faults-and-weaknesses) by [what is expected of them from here](docs/ranking-strategies.md), one list for each job, with its weaknesses, near-copies counted once. A final test is read only once its release is recorded. `--check` tests the order on a finished developer benchmark. Owner only and read-only. |
 | `research luck-trial [--part checks\|sets] [--check NAME] [--cases N]` | [Try checks on made-up signals and strategies](docs/luck-trial.md) of known truth: does a check tell real from lucky, and does it add to what is known already? Reads no instance. |
 | `research strategies similar [--store STORE]` or `research signals similar --since YYYY-MM-DD [--store STORE]` | [Group similar submissions](docs/evaluation.md#similar-submissions) on development data and show the tests left in each recorded family. Owner only and read-only. |
 | `research trace --evaluation EV_ID [--number PATH]` or `research trace --strategy STRATEGY_ID` | Check the links in the ledger and write the page under `reports/traces/`. A strategy uses its latest evaluation if it has one. |
-| `research paper follow STRATEGY_ID --reason TEXT` or `research paper unfollow STRATEGY_ID --reason TEXT` | Start or stop observing a strategy that passed the development gates, whether or not it has had its [final test](docs/evaluation.md#the-final-test-is-evidence). Its results stay separate from approved accounts. |
+| `research paper follow STRATEGY_ID --reason TEXT` or `research paper unfollow STRATEGY_ID --reason TEXT` | Start or stop observing a strategy without a [fault](docs/evaluation.md#faults-and-weaknesses), whether or not it has had its [final test](docs/evaluation.md#the-final-test-is-evidence). Its results stay separate from approved accounts. |
 | `research paper update` | Record each missing session for approved and followed strategies. Downloads nothing ([docs/paper-trading.md](docs/paper-trading.md)). |
 | `research paper show` | The page for the next open: trades, holdings, the result so far and what needs attention. Written to `reports/paper/latest.md`. |
 | `research agent intraday-market --market planted\|noise\|developer --out DIR [--seed S]` | Create a throwaway five-minute instance with private answers. The developer market includes two confirmed cards. Starts no agent. |
@@ -311,11 +311,14 @@ The owner can evaluate any frozen strategy whose holdout is unused, regardless o
 
 ```sh
 uv run research evaluate --strategy str-0001 --no-holdout   # gates 1 to 5 only, nothing released
-uv run research evaluate --strategy str-0001                # and the holdout, once, if gates 1 to 5 pass
+uv run research evaluate --strategy str-0001                # and the holdout, once, if gates 1 to 5 find nothing
+uv run research evaluate --strategy str-0001 --final-test   # the same, even if they find weaknesses
 uv run research calibrate-evaluator --store disguised --n 200
 ```
 
-The thresholds and `holdout_last_day` come from `config/evaluation.yaml`. Gate 4 is a screen at a fixed development t-statistic (`screen.min_t`, 2.0) that no trial count enters; the evidence check's floor is `evidence.threshold` (0.20); and strategies using a signal or any of its [near-copies](docs/evaluation.md#which-strategies-share-tests) share at most `holdout.max_tests_per_family` (3) holdout runs, after which a member's verdict is insufficient evidence (`no_tests_left`). Each of these takes the template's value when absent; an older file's `trials.alpha` is ignored, and its own `evidence.threshold` stays in force until the owner changes it. A strategy submitted with the claim `lower_risk`, clearly smaller losses for little or no lost return, is judged by the settings under `lower_risk` instead of the edge ([the rule and how often it passes](docs/evaluation.md#the-lower-risk-claim)). Two more claims have their own sections: `steady_growth`, beating cash dependably ([rule](docs/evaluation.md#the-steady-growth-claim)), which needs the funds of `steady_growth.plain_mix`, and `falling_markets`, earning while the benchmark fund falls ([rule](docs/evaluation.md#the-falling-markets-claim)). Every report gives the [maximum risk](docs/evaluation.md#maximum-risk); give each of your funds a kind under `maximum_risk.kind_of_fund`, or a cautious figure is used for it. The holdout release is committed to the ledger before any holdout bar is loaded, and a strategy whose holdout was released cannot be evaluated again. Each evaluation is recorded as `evaluations/ev-NNNN.json` in the ledger with a text report under `reports/evaluations/`; `search_ledger` shows a developer only the verdicts and failure categories. A final test without a fault has the verdict `tested`, whatever its result, and [counts as evidence](docs/evaluation.md#the-final-test-is-evidence); no agent learns how it went. [docs/evaluation.md](docs/evaluation.md) has the details.
+Gates 1 to 5 sort what they find into [faults and weaknesses](docs/evaluation.md#faults-and-weaknesses). Only a fault keeps a strategy out. A weakness counts in its rank.
+
+The thresholds and `holdout_last_day` come from `config/evaluation.yaml`. Gate 4 is a screen at a fixed development t-statistic (`screen.min_t`, 2.0) that no trial count enters; the evidence check's floor is `evidence.threshold` (0.20); and strategies using a signal or any of its [near-copies](docs/evaluation.md#which-strategies-share-tests) share at most `holdout.max_tests_per_family` (3) holdout runs, after which no member gets another. Each of these takes the template's value when absent; an older file's `trials.alpha` is ignored, and its own `evidence.threshold` stays in force until the owner changes it. A strategy submitted with the claim `lower_risk`, clearly smaller losses for little or no lost return, is judged by the settings under `lower_risk` instead of the edge ([the rule and how often it passes](docs/evaluation.md#the-lower-risk-claim)). Two more claims have their own sections: `steady_growth`, beating cash dependably ([rule](docs/evaluation.md#the-steady-growth-claim)), which needs the funds of `steady_growth.plain_mix`, and `falling_markets`, earning while the benchmark fund falls ([rule](docs/evaluation.md#the-falling-markets-claim)). Every report gives the [maximum risk](docs/evaluation.md#maximum-risk); give each of your funds a kind under `maximum_risk.kind_of_fund`, or a cautious figure is used for it. The holdout release is committed to the ledger before any holdout bar is loaded, and a strategy whose holdout was released cannot be evaluated again. Each evaluation is recorded as `evaluations/ev-NNNN.json` in the ledger with a text report under `reports/evaluations/`; `search_ledger` shows a developer only the verdicts, the failure categories and the names of the weaknesses. A final test without a fault has the verdict `tested`, whatever its result, and [counts as evidence](docs/evaluation.md#the-final-test-is-evidence); no agent learns how it went. [docs/evaluation.md](docs/evaluation.md) has the details.
 
 ## Running an agent
 
@@ -385,7 +388,8 @@ For an agent run, set the developer model and use
 `uv run research agent run --role developer --store intraday --assignment developer_intraday_open.md`.
 Use `research handoff --latest --role developer` and `research trace --strategy ID` to review the record.
 See [five-minute developer tools](docs/intraday-simulator.md#developer-tools) for strategy declarations,
-session windows, the benchmark and the stress results. Evaluation on this track is still closed.
+session windows, the benchmark and the stress results. `research evaluate` and the evaluator take a submission
+through [the checks](docs/evaluation.md#five-minute-strategies).
 
 ### The tool server
 
@@ -488,7 +492,7 @@ Use one instance and store throughout. Set `RESEARCH_INSTANCE` and the shell var
    uv run research tool-requests mark REQUEST_ID --as planned --note "..."
    ```
 
-Use `handoff --run RUN_ID` to select a particular run. To follow one number, add `--number report.gates.screen.checks.edge_t.numbers.t` to the trace command for an evaluation that reached the screen. Gate and check names can also be given as zero-based positions, as in `report.gates.3.checks.0.numbers.t`. A missing path prints the available paths.
+Use `handoff --run RUN_ID` to select a particular run. To follow one number, add `--number report.gates.screen.checks.edge_t.numbers.t` to the trace command for its evaluation. Gate and check names can also be given as zero-based positions, as in `report.gates.3.checks.0.numbers.t`. A missing path prints the available paths.
 
 ## Tests and checks
 

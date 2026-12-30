@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pandas as pd
 import pytest
 
-from engine.agents import ROLE_TOOLS, AgentError
+from engine.agents import ROLE_TOOLS, AgentError, text_prefix
 from engine.agents.scoring import _intraday_tickers, load_answers
 from engine.agents.toolserver import tool_definitions
 from engine.cli import main
@@ -46,14 +46,9 @@ def test_daily_tools_are_unchanged_and_the_long_search_is_shared():
     assert long_search("finder_intraday.md") == long_search("finder.md")
 
 
-@pytest.mark.parametrize("command", ["run", "trial"])
-def test_evaluator_refused_before_model_or_copy(research_instance, tmp_path, capsys, command):
-    out = tmp_path / "out"
-    options = ["--assignment", "unused.md"] if command == "run" else ["--out", str(out)]
-    assert main(["agent", command, "--instance", str(research_instance.path), "--store", "intraday",
-                 "--role", "evaluator", *options]) == 2
-    assert "not been calibrated" in capsys.readouterr().err
-    assert not out.exists() and not Ledger(research_instance.ledger_dir).runs()
+def test_the_evaluator_has_one_set_of_texts_and_the_others_have_their_own():
+    assert [text_prefix(role, "intraday") for role in ("finder", "developer", "evaluator")] == [
+        "finder_intraday", "developer_intraday", "evaluator"]
 
 
 def test_upgrade_supplies_the_track_texts(research_instance, capsys):

@@ -103,7 +103,7 @@ def test_a_finder_run_holds_the_discovery_block_and_nothing_else(inst, run):
     assert ctx.market.label(len(ctx.market) - 1) == "2019-12-31 16:00"
 
 
-def test_developers_see_both_blocks_but_evaluation_stays_closed(inst):
+def test_developers_and_evaluators_see_both_blocks(inst):
     record = start_run(inst, open_storage(inst), "developer", "intraday")
     assert record["cap"] == "2020-12-31" and record["unseen_through"] is None
     ctx = open_run(inst, record["id"])
@@ -111,8 +111,11 @@ def test_developers_see_both_blocks_but_evaluation_stays_closed(inst):
     assert set(bars["date"].astype(str).str[:4]) == {"2019", "2020"}
     assert ctx.market.label(len(ctx.market) - 1) == "2020-12-31 16:00"
     end_run(inst, record["id"])
-    with pytest.raises(RunError, match="not been calibrated"):
-        start_run(inst, open_storage(inst), "evaluator", "intraday")
+    judge = start_run(inst, open_storage(inst), "evaluator", "intraday")
+    assert {k: judge[k] for k in ("cap", "interval", "submissions", "reviews", "evaluations_started")} == {
+        "cap": "2020-12-31", "interval": "5m", "submissions": [], "reviews": {}, "evaluations_started": []}
+    assert judge["measured_with"]["simulator"] and judge["measured_with"]["intraday"]["placement_bars"] == 1
+    end_run(inst, judge["id"])
 
 
 def test_list_universe_says_what_the_bars_are(inst, run):

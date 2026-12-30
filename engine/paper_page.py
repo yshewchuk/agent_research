@@ -14,6 +14,7 @@ from .config import ConfigError, Instance, resolve_instance
 from .curated import load_index
 from .gates import RETURN, claim_of
 from .gates.claims import DESCRIBED
+from .intraday import TRACK
 from .ledger import read_ledger
 from .owner import Page
 from .paper import FAIR_MIX, Account, Outcome, Record, accounts, follow, now, refresh_steps, store_end, update
@@ -29,6 +30,14 @@ WHEN = "after 20:00 New York, or the next morning before the open"
 SHOWN = 8                         # how many changed values of one revision the page lists
 RESULTS = {"strategy": "Strategy", "late": "Every fill one session late", FAIR_MIX: "Fair benchmark (fixed mix)",
            "buy_and_hold": "Buy and hold", "moving_average": "200-day average", "volatility_target": "Volatility target"}
+# of an account on five-minute bars (engine/paper_intraday.py)
+SESSION_RESULTS = {"strategy": "Strategy", "late": "Every fill one bar later", FAIR_MIX: "The same funds at the same times of day, without costs",
+                   "buy_and_hold": "Buy and hold", "cash": "Cash"}
+
+
+def by_session(days: list[dict]) -> bool:
+    """Whether these are the days of an account on five-minute bars."""
+    return bool(days) and days[0].get("interval") == "5m"
 
 
 # ---------- results ----------
@@ -44,7 +53,11 @@ def growth(entries: list[dict], start: float) -> tuple[np.ndarray, np.ndarray]:
 
 def in_time(days: list[dict]) -> np.ndarray:
     """The days whose trades were written down before they could be filled: the record of the session
-    before was written before this session opened. The first day has no trades, only its own record."""
+    before was written before this session opened. The first day has no trades, only its own record.
+    On five-minute bars no trade is written down before it is filled: a day counts when it was written before the next
+    session opened."""
+    if by_session(days):
+        return np.array([d["in_time"] for d in days], dtype=bool)
     return np.array([days[max(i - 1, 0)]["in_time"] for i in range(len(days))], dtype=bool)
 
 
@@ -145,10 +158,11 @@ def _holdings(page: Page, last: dict):
 
 def _result(page: Page, record: Record, start: float, *, forward: bool = False):
     days, kept = record.days, in_time(record.days)
-    every = np.ones(len(days), dtype=bool)
+    every, five = np.ones(len(days), dtype=bool), by_session(days)
+    titles = SESSION_RESULTS if five else RESULTS
     page.section(f"Result since {days[0]['day']}", level=4 if forward else 3)
     entries = {"strategy": days, "late": [d["late"] for d in days],
-               **{name: [d["comparisons"].get(name) for d in days] for name in RESULTS if name not in ("strategy", "late")}}
+               **{name: [d["comparisons"].get(name) for d in days] for name in titles if name not in ("strategy", "late")}}
     both = {name: [result(e, start, k) for k in (every, kept)] for name, e in entries.items()}
 
     def cells(name, what, show):
@@ -156,19 +170,44 @@ def _result(page: Page, record: Record, start: float, *, forward: bool = False):
 
     fills = [[f for d, k in zip(days, keep) if k for f in d["fills"]] for keep in (every, kept)]
     rows = [["Sessions", len(days), int(kept.sum())]]
-    rows += [[f"{title}, return", *cells(name, "return", _percent)] for name, title in RESULTS.items()]
+    rows += [[f"{title}, return", *cells(name, "return", _percent)] for name, title in titles.items()]
     rows += [["Strategy, largest fall", *cells("strategy", "fall", "{:.2%}".format)],
-             ["Fair benchmark, largest fall", *cells(FAIR_MIX, "fall", "{:.2%}".format)],
+             ["The same times of day, largest fall" if five else "Fair benchmark, largest fall", *cells(FAIR_MIX, "fall", "{:.2%}".format)],
              ["Trades", *(len(f) for f in fills)], ["Costs", *(f"${sum(x['cost'] for x in f):,.2f}" for f in fills)]]
     if any(d["adjustment"] for d in days):
         rows.append(["Of the return, corrections of revised data"]
                     + [_percent(float(np.prod(growth(days, start)[1])) - 1)] * 2)
     _table(page, ["", "All sessions", "Recorded in time"], rows)
-    page.line("A session counts as recorded in time when its trades were written down before they could be filled. "
+    page.line(("A session counts as recorded in time when it was written down before the next one opened. Its trades had "
+               "been filled by then, on paper: a day's five-minute bars arrive after its close. " if five else
+               "A session counts as recorded in time when its trades were written down before they could be filled. ")
               + ("These observations cannot approve a strategy." if forward else "Only that column is evidence."))
     if any(n["kind"] == "revision" for n in record.notes):
         page.line("The largest fall is of the equity as recorded, so it can hold a wrong price that was corrected later.")
     return both
+
+
+def _last_session(page: Page, record: Record, start: float):
+    """What a five-minute account did in its newest session: nothing here is still to be done."""
+    last = record.days[-1]
+    page.section(f"On paper on {last['day']}, after the fact", level=4)
+    page.line("Worked out after the close from that day's bars. These are not orders to place.")
+
+    def moment(at):
+        return at[11:] if at[:10] == last["day"] else at
+
+    rows = [[x["fund"], "bought" if x["shares"] > 0 else "sold", f"{abs(x['shares']):,}", moment(x["decided"]), moment(x["time"]),
+             f"${x['price']:,.2f}" if "price" in x else f"not filled ({x['reason'].replace('_', ' ')})"]
+            for x in sorted([*last["fills"], *last["unfilled"]], key=lambda x: (x["time"], x["fund"]))]
+    if rows:
+        _table(page, ["Fund", "Side", "Shares", "Decided, New York time", "Filled", "Price with costs"], rows)
+    else:
+        page.line("It traded nothing.")
+    held = ", ".join(f"{n:,} {fund}" for fund, n in sorted(last["shares"].items()))
+    page.line(f"At the close it held {held or 'cash only'}, in all ${last['equity']:,.2f}.")
+    entries = {"strategy": record.days, **{n: [d["comparisons"].get(n) for d in record.days] for n in (FAIR_MIX, "buy_and_hold", "cash")}}
+    _table(page, ["", "That session"], [[SESSION_RESULTS[name], "did not run" if None in e else _percent(growth(e, start)[0][-1] - 1)]
+                                        for name, e in entries.items()])
 
 
 def _expected(page: Page, evaluation: dict, both: dict, kept: int):
@@ -268,7 +307,7 @@ def _strategy(item: Account, end: date | None, completed: date, at: datetime) ->
     return page.lines[1:]
 
 
-def _forward(item: Account, end: date | None, inst: Instance) -> list:
+def _forward(item: Account, end: date | None, completed: date, inst: Instance) -> list:
     """A separate history, including a time estimate even before the first in-time decision."""
     period, record = item.period, item.record
     sid = item.spec["strategy_id"]
@@ -285,9 +324,15 @@ def _forward(item: Account, end: date | None, inst: Instance) -> list:
                   f"{estimate['needed']:,} sessions recorded in time ({years:.1f} years).")
     else:
         page.line("The development evidence gives no reliable time estimate.")
+    if item.spec["store"] == TRACK:
+        page.line("It trades on five-minute bars, so its days are recorded after their close and never list trades to place."
+                  + ("" if period.ended or (end and end >= completed) else
+                     f" The store's five-minute bars end on {end}, and the last completed session is {completed}: it waits for them."))
     for message in _attention(sid, record, item.start, None if period.ended else end, inst):
         page.line(f"- {message}")
     if record.days:
+        if by_session(record.days):
+            _last_session(page, record, record.account["simulator"]["starting_cash"])
         _result(page, record, record.account["simulator"]["starting_cash"], forward=True)
         _revisions(page, record, level=4)
     else:
@@ -342,7 +387,7 @@ def build(inst: Instance, *, storage: Storage | None = None, clock: Callable[[],
                 page.line(f"- {item.strategy_id} is not shown: {item.text}")
                 continue
             try:
-                page.lines.extend(_forward(item, end, inst))
+                page.lines.extend(_forward(item, store_end(index, item.spec["store"]), completed, inst))
             except Exception:  # a damaged record cannot expose partial results or hide its neighbours
                 page.line(f"- {item.spec['strategy_id']} is not shown: its forward record cannot be read")
     return page
@@ -384,7 +429,7 @@ def cmd_follow(args) -> int:
 def add_parsers(sub, add_instance) -> None:
     p = sub.add_parser("paper", help="paper trading: record what each approved or followed strategy does day by day, and show it")
     modes = p.add_subparsers(dest="paper_command", required=True)
-    for action, description in (("follow", "start observing a strategy that passed gates 1 to 5, without approving it"),
+    for action, description in (("follow", "start observing a strategy without a fault, without approving it"),
                                 ("unfollow", "stop observing a strategy and keep its history")):
         p = modes.add_parser(action, help=description)
         add_instance(p)

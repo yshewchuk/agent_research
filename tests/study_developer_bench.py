@@ -55,7 +55,7 @@ from engine.agents.developer_scoring import (
     score_session_outcome,
 )
 from engine.agents.graded_scorecard import compare_graded
-from engine.gates import LOWER_RISK, RETURN, Subject, cut_inputs, evaluate, resolve_settings
+from engine.gates import LOWER_RISK, RETURN, Subject, cut_inputs, evaluate, read, resolve_settings, stopping_at_the_first
 from engine.gates.claims import compare as lr_compare, rules as lr_rules, stands as lr_stands
 from engine.gates.core import INSUFFICIENT, NOT_RELEASED, scale_costs
 from engine.gates.edge import average_weights, block_length, edge_of, fair_benchmark, holding_period
@@ -198,14 +198,16 @@ def _eval_source_unseen(env: MarketEnv, make_source, claim: str, *, run_gates: b
     oracle_measures = (env.oracle or {}).get("unseen_measures") or {}
     sc = score_from_measure(env.situation, claim, m, oracle_measures)
 
-    verdict = None
+    verdict, faults = None, []
     if run_gates:
         subj = Subject(make_source=lambda params, market: make_source(), declared={}, claim=claim)
-        verdict = evaluate(subj, env.dev_inputs, release_holdout=None, settings=env.settings,
-                           constraints=CONSTRAINTS, starting_cash=STARTING_CASH,
-                           holdout_bars=HOLDOUT_BARS, benchmark_fund=env.benchmark_fund,
-                           for_report=False).verdict
-    return {"score": sc, "claim": claim, "measure": m, "details": det, "gates_verdict": verdict}
+        done = evaluate(subj, env.dev_inputs, release_holdout=None, settings=env.settings,
+                        constraints=CONSTRAINTS, starting_cash=STARTING_CASH,
+                        holdout_bars=HOLDOUT_BARS, benchmark_fund=env.benchmark_fund,
+                        for_report=False)
+        verdict = stopping_at_the_first({"report": done.as_dict()})[0]
+        faults = [check for _, check in read({"report": done.as_dict()}).faults]
+    return {"score": sc, "claim": claim, "measure": m, "details": det, "gates_verdict": verdict, "gates_faults": faults}
 
 
 def _session(env: MarketEnv, make_source=None, claim: str = "decline", *, gates: bool = False) -> dict:
