@@ -1068,14 +1068,13 @@ records and release rules. The reasons for each choice are in
 
 Everything here was measured on 30 December 2026 on made-up markets, never on a real strategy. A five-minute market has 1,510
 development sessions and a final test of 999. A daily one has 2,016 and 504. A worthless strategy is the best of 1 to 300 tries of one
-kind: one fund at fixed times, a pair, sizes by a volatility forecast, or positions held overnight and longer. The best is chosen on
-the development sessions alone. A real one has a planted effect of a known size. The code is `tests/study_intraday_checks.py`. In brackets are 95% margins of
+kind: one fund at fixed times, a pair, sizes by a volatility forecast, or positions held overnight and longer. A real one has a planted effect of a known size. The code is `tests/study_intraday_checks.py`. In brackets are 95% margins of
 error. Strategies of one market share its luck, so the margins of the real ones are somewhat too narrow.
 
 **Only one setting differs from the daily track: `evidence.threshold` is 0.25 and not 0.20.** The final test is long on this
 track compared with its development years. So a resampled test clears the bar more easily, and 0.20 stops less than it does on daily bars.
 
-How often a worthless strategy gets through:
+How often a worthless strategy gets through, with its best try chosen on the development sessions alone:
 
 | | Five-minute, 0.25 | Five-minute, with the daily 0.20 | Daily |
 |---|---|---|---|
