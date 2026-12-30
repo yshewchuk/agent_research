@@ -4,6 +4,7 @@ import hashlib
 import itertools
 import json
 import re
+from dataclasses import replace
 from datetime import date, timedelta
 
 import pytest
@@ -223,6 +224,15 @@ def test_a_block_is_left_out_where_the_instance_does_not_offer_its_data(inst, ca
     said = capsys.readouterr().out
     assert "Left out, because sessions on the curated store are not offered what they need: stock_groups of data (stock_groups)." in said
     assert "  rates" in said and "  stock_groups" not in said
+
+
+def test_where_the_held_back_days_cannot_be_counted_only_finders_are_offered_nothing(inst):
+    whole, s = ("2010-01-04", "2024-12-31"), load_sets(inst)["finders_daily"]
+    with_data(inst, ["treasury", "events"], treasury=whole, events=whole)
+    open_storage(inst).put(MANIFEST_KEY, b'{"days": {}}')
+    for role, offered in (("finder", False), ("developer", True), ("evaluator", True)):
+        kept = for_instance(inst, replace(s, role=role))[0].factors["data"]
+        assert ("rates" in kept, "events" in kept) == (offered, offered) and "option_prices" not in kept, role
 
 
 def test_a_made_up_market_gets_the_same_set_without_the_kinds_of_funds(inst, capsys, quick):
