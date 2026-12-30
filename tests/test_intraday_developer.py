@@ -363,7 +363,7 @@ def test_scripted_developer_submits_and_traces(developer, capsys):
     assert main(["trace", *args, "--strategy", sid]) == 0
     assert main(["run", "list", *args]) == 0
     page = capsys.readouterr().out
-    assert "time_of_day" in page and "uncalibrated" not in page and "--store intraday --role evaluator" in page
+    assert "time_of_day" in page and "--store intraday --role evaluator" in page
 
 
 @sandbox

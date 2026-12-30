@@ -472,7 +472,7 @@ def test_second_run_after_clean_upgrade_reports_nothing(tmp_path, capsys):
                    if not line.startswith("cash_rate_flat_annual:")]
     (p / "config" / "costs.yaml").write_text("\n".join(costs_lines) + "\n", encoding="utf-8")
     eval_text = (p / "config" / "evaluation.yaml").read_text(encoding="utf-8")
-    eval_text = eval_text.replace("threshold: 0.20", "threshold: 0.70") + "\ntrials:\n  alpha: 0.05\n"
+    eval_text = eval_text.replace("threshold: 0.20", "threshold: 0.70", 1) + "\ntrials:\n  alpha: 0.05\n"
     (p / "config" / "evaluation.yaml").write_text(eval_text, encoding="utf-8")
     (p / "roles" / "finder.md").write_text("outdated role\n", encoding="utf-8")
     (p / "assignments" / "finder_open.md").unlink()
