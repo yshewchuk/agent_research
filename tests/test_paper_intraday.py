@@ -259,6 +259,25 @@ def test_revised_bars_leave_the_record_and_its_orders_as_written(world):
     assert abs(step) == pytest.approx(abs(fill["shares"]) * fill["price"] * 0.01, rel=0.01)
 
 
+def test_a_revised_open_that_only_the_late_copy_traded_at_is_noted(world):
+    sid = world.approve(NIGHTS)
+    world.follow(sid)
+    for day in DAYS[:3]:
+        world.evening(day)
+    old = world.followed(sid).days
+    own = {(f["fund"], f["time"]) for f in old[-1]["fills"]}
+    fill = [f for f in old[-1]["late"]["fills"] if (f["fund"], f["time"]) not in own][-1]
+    end = f"{pd.Timestamp(fill['time']) + pd.Timedelta(minutes=5):%Y-%m-%d %H:%M}"
+    five = MARKET[0].copy()
+    row = (five["ticker"] == fill["fund"]) & (pd.to_datetime(five["bar_end"]).dt.strftime("%Y-%m-%d %H:%M") == end)
+    assert row.sum() == 1
+    five.loc[row, "open"] *= 1.01
+    five.loc[row, "high"] = five.loc[row, ["open", "high"]].max(axis=1)
+    world.evening(DAYS[3], five)
+    (note,) = [n for n in world.followed(sid).notes if n["kind"] == "revision"]
+    assert [c["what"] for c in note["changes"]] == [f"{fill['fund']} open of the bar to {end}"]
+
+
 def test_a_broken_promise_to_end_flat_stops_it_before_that_session(world):
     code = DAILY.replace('return {} if state.shares["FABLE-01"] else', 'return None if state.shares["FABLE-01"] else')
     sid = world.approve(code)

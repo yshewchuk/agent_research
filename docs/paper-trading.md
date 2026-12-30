@@ -57,7 +57,7 @@ The page shows the last session's orders under "after the fact". They were fille
 
 **What these results leave out.** Read them as what the frozen rules would have done, not as what a person would have earned.
 
-- **Fills.** Every order is filled in full at the open of a five-minute bar. A real order meets the prices inside the bar, and may be filled in part or not at all.
+- **Fills.** An order is filled at the open of a five-minute bar, and in full as long as the cash is enough: without it fewer shares are bought, and without a price none. A real order meets the prices inside the bar, and may be filled in part or not at all for other reasons too.
 - **Spreads.** The costs are the assumed ones from `config/costs.yaml`, dearer in the first bars where it says so. Real spreads change with the day, and are widest when prices move most.
 - **A person.** Someone has to see the signal and place each order by hand, at the same minutes every day. The account waits one bar for that (`placement_bars`) and never comes late, mistypes or misses a day. The copy that fills one bar later gives a first idea of what lateness costs.
 - **Time of writing.** A day's bars arrive after its close. So no order is written down before it is filled, unlike those of a daily strategy. A session counts as recorded in time when it was written before the next one opened. That shows the rules were fixed before the day. It does not show that the orders could have been placed.

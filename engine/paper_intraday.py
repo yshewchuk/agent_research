@@ -113,7 +113,7 @@ class FiveMinutePaper(_Paper):
                     "unfilled": [{**order(u), "reason": u.reason} for u in simulation.unfilled if first <= u.bar <= last]}
 
         def prices(fund, first, last, bars):
-            """The session's own, and the opens the account traded at."""
+            """The session's own, and the opens the account and its late copy traded at."""
             seen = [np.flatnonzero(np.isfinite(v[fund][first:last + 1])) for v in (opened, closed)]
             splits = [self.inputs.splits[b][fund] for b in range(first, last + 1) if fund in self.inputs.splits.get(b, {})]
             return {"open": _number(opened[fund][first + seen[0][0]]) if len(seen[0]) else None,
@@ -128,7 +128,8 @@ class FiveMinutePaper(_Paper):
         for i in range(self.ran(run)):
             first, last = int(self.starts[i]), int(self.ends[i])
             span, today = slice(first - self.first, last - self.first + 1), entry(run, answers, first, last)
-            traded = {f: sorted({x.bar for x in run.fills if x.fund == f and first <= x.bar <= last}) for f in funds}
+            dealt = [*run.fills, *(late[0].fills if late is not None else ())]       # the late copy trades at opens of its own
+            traded = {f: sorted({x.bar for x in dealt if x.fund == f and first <= x.bar <= last}) for f in funds}
             out.append({
                 "strategy_id": self.spec["strategy_id"], "checksum": self.spec["checksum"], "interval": "5m",
                 "day": m.label(last)[:10], **today,
