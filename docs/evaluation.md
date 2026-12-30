@@ -1041,20 +1041,57 @@ records and release rules. The reasons for each choice are in
   and the final test. In the stress runs such a night is recorded and the run goes on.
 - **The final test** ends on `intraday.holdout_last_day`, or on the newest day with five-minute bars.
   Its length is counted from the exchange's calendar, so no price is read before the release.
-- **Thresholds** come from the section `intraday` of `config/evaluation.yaml`. What it does not hold is
+- **Thresholds** come from the section `intraday` of `config/evaluation.yaml` ([how they were set](#how-the-five-minute-thresholds-were-set)). What it does not hold is
   shared: `bars_per_year`, the audit's tolerance and the tests a signal family gets.
 - **Only the claim `return`** is checked, and no maximum risk is measured. A strategy with another claim or a
   declared maximum risk is refused before anything runs.
 - **Time and memory.** A made-up market of the track's size has 1,510 development sessions and 19 funds. There gates 1 to 5 of
-  one strategy took 361 and 421 seconds with two replays at once, at low priority on a machine of 12 processors with a load of
-  about 12 and 18. They used 623 seconds of processor time, nine tenths of it in the replays of the stress gate, which run side by side
-  (`parallel_simulations`, 4 in the template). The engine used 1.1 GB, and the largest process beside it as much. It has not been
-  measured on a machine at rest: `python -m tests.study_intraday_checks speed --out DIR`.
+  one strategy took 308 seconds with four replays at once (`parallel_simulations`, the template's 4) and 361 and 421 seconds with two.
+  That was at low priority on a busy machine: 12 processors with a load of 12 to 18. They use 10 to 12 minutes of processor time, nine tenths of
+  it in the replays of the stress gate, which run side by side. The engine used 1.1 GB, and the largest process beside it as much.
+  It has not been measured on a machine at rest: `python -m tests.study_intraday_checks speed --out DIR`.
 - **A busy machine can fail a strategy.** The sandbox gives a strategy 10 seconds for one decision (`limits.decision_seconds` in
   `config/runner.yaml`) and 60 seconds to start with its history, which is fixed in the runner. The gates count a breach of either as the
   strategy's fault, on both tracks. Six years of five-minute bars for 19 funds are much more to hand over than daily bars. At low
   priority on an overloaded machine, single decisions passed 10 seconds, and one start for a final test took 69 seconds, a part of it
   under that limit. A final test that fails this way is spent. Run these evaluations, and above all the final test, when little else runs.
+
+### How the five-minute thresholds were set
+
+Everything here was measured on 30 December 2026 on made-up markets, never on a real strategy. A five-minute market has 1,510
+development sessions and a final test of 999. A daily one has 2,016 and 504. A worthless strategy is the best of 1 to 300 tries of one
+kind: one fund at fixed times, a pair, sizes by a volatility forecast, or positions held overnight and longer. A real one has a planted effect of a known size. The code is `tests/study_intraday_checks.py`. In brackets are 95% margins of
+error. Strategies of one market share its luck, so the margins of the real ones are somewhat too narrow.
+
+**Only one setting differs from the daily track: `evidence.threshold` is 0.25 and not 0.20.** The final test is long on this
+track compared with its development years. So a resampled test clears the bar more easily, and 0.20 stops less than it does on daily bars.
+
+How often a worthless strategy gets through:
+
+| | Five-minute, 0.25 | Five-minute, with the daily 0.20 | Daily |
+|---|---|---|---|
+| Gates 1 to 5 | 1 of 600, 0.2% (0.0% to 0.9%) | 16 of 600, 2.7% (1.6% to 4.3%) | 0 of 240 (0.0% to 1.6%) |
+| Gates 1 to 5 and then the final test's bar | 0 of 600 (0.0% to 0.6%) | 0 of 600 (0.0% to 0.6%) | 0 of 240 (0.0% to 1.6%) |
+
+The 16 were ten that hold overnight and six that size by a volatility forecast. No strategy with fixed times or a pair got through.
+Whether or not they passed the gates, 22 of 600 cleared the final bar, 3.7% (2.4% to 5.5%). On daily bars it was 19 of 240, 7.9% (5.1% to 12.0%).
+
+How often a real strategy gets through gates 1 to 5. The size is the yearly edge after costs over its yearly spread.
+The five-minute ones are of the four kinds above, on 24 markets. The daily ones are all of one kind, also on 24:
+
+| Real size | Five-minute, 0.25 | Five-minute, with the daily 0.20 | Daily |
+|---|---|---|---|
+| 0.5 to 1 | 5 of 48, 10% (5% to 22%) | 18 of 48, 38% (25% to 52%) | 0 of 24 (0% to 14%) |
+| 1 to 1.5 | 25 of 48, 52% (38% to 66%) | 41 of 48, 85% (73% to 93%) | 15 of 48, 31% (20% to 45%) |
+| 1.5 to 2 | 24 of 26, 92% (76% to 98%) | 26 of 26 (87% to 100%) | not measured |
+| 2 and more | 58 of 86, 67% (57% to 76%) | 58 of 86, 67% (57% to 76%) | 48 of 48 (93% to 100%) |
+
+The 28 strong ones that were stopped are all pairs. Their edge is steady but small for each trade, and it is gone at twice the costs. That is what
+the stress gate is for. Most of those that got through also cleared the final bar: 22 of 25 in the second row, and all in the last two.
+
+So 0.25 keeps worthless strategies out about as well as the daily track does, and lets at least as many modest real ones through.
+The price is plain: with 0.20 more modest real strategies would pass, and about one worthless strategy in forty.
+A stricter `screen.min_t` does less: with 2.5 and 0.20, 14 of 600 worthless ones still get through.
 
 ## The shared function: `engine.gates.outlook`
 

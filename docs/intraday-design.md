@@ -70,6 +70,9 @@ markets alone, never on a real strategy:
    daily track. Then the share of real ones that pass is reported beside the daily one, with
    margins of error, and what the daily thresholds would have done on this track.
 
+The result: the evidence check asks for a share of 0.25 here and not 0.20, and nothing else differs. The figures are in
+[evaluation.md](evaluation.md#how-the-five-minute-thresholds-were-set).
+
 **Not built:** the other three claims, a declared maximum risk, the comparison with the plain volatility rule, and
 the ranking of strategies. Each needs measures of its own on five-minute bars.
 
