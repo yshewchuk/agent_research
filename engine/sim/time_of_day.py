@@ -154,6 +154,19 @@ def time_of_day(inputs: Inputs, run: Simulation, sizes: Sizes | None = None) -> 
     return Comparison(returns, {**{k: figures[k] for k in shown}, "cost": 0.0}, holding, frame, sizes)
 
 
+def weight_beyond(inputs: Inputs, run: Simulation, sizes: Sizes) -> float:
+    """The average weight at the closes of bars that the run held where the mix of `sizes` has only cash: in a fund, or on
+    sessions of a length, for which `sizes` holds nothing at any time of day."""
+    clock, span = inputs.market.clock, slice(run.start, run.start + len(run.equity))
+    length = (clock["since_open"] + clock["to_close"])[span]
+    beyond = 0.0
+    for fund, weights in run.weights.items():
+        tables = [table[fund] for table in (sizes.inside, sizes.carried) if fund in table]
+        known = np.unique([slot // _WIDTH for table in tables for slot in np.flatnonzero(table)])
+        beyond += float(np.where(np.isin(length, known), 0.0, weights.to_numpy()).mean())
+    return beyond
+
+
 def buy_hold(inputs, fund, start, **options):
     """Request the fund at the first measured decision, retrying until filled.
     Use a trusted source which needs no price history of its own."""
