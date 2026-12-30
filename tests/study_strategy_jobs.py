@@ -20,7 +20,8 @@ from statistics import NormalDist
 import numpy as np
 import pandas as pd
 
-from engine.gates import CLAIMS, FALLING, LOWER_RISK, RETURN, STEADY, Evaluation, Subject, cut_inputs, evaluate, resolve_settings
+from engine.gates import (CLAIMS, FALLING, LOWER_RISK, RETURN, STEADY, Evaluation, Subject, cut_inputs, evaluate, resolve_settings,
+                          stopping_at_the_first)
 from engine.gates import claims, declines, steady
 from engine.gates.calibration import TargetSource
 from engine.gates.edge import resample_rows, t_statistics
@@ -506,7 +507,8 @@ def evaluated(subject: Subject, inputs: Inputs, cap: int, changed=None) -> Evalu
 
 def stopped_at(kind: str, years: int, test_years: int, seed: int) -> str:
     done = evaluated(*simulated(kind, seed, years, test_years))
-    return "-" if done.failure is None else f"{done.failure['gate']}: {done.verdict}"
+    verdict, failure = stopping_at_the_first({"report": done.as_dict()})
+    return "-" if failure is None else f"{failure['gate']}: {verdict}"
 
 
 def full(args) -> None:

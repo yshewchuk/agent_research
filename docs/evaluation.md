@@ -1,13 +1,13 @@
 # Strategy evaluation
 
-`engine.gates` decides whether a frozen strategy is rejected, has insufficient evidence,
-or earns a final test on years nobody has seen. That test is [evidence and no verdict on the
-strategy](#the-final-test-is-evidence). The verdict comes from fixed code over the simulator in
+`engine.gates` looks for faults in a frozen strategy and for [weaknesses](#faults-and-weaknesses). Only a fault keeps a
+strategy out. Weaknesses are recorded and count in its rank. A strategy without a fault can get a final test on
+years nobody has seen, which is [evidence and no verdict on the strategy](#the-final-test-is-evidence).
+What is found comes from fixed code over the simulator in
 `engine.sim` (see `docs/simulator.md`), never from an agent. Every threshold is read from
 one settings mapping; the defaults are in `templates/config/evaluation.yaml`.
 
-The evaluator is meant to be hard to fool. A false pass costs far more than a false
-rejection, so where a rule had to be chosen, the stricter reading was taken.
+The evaluator is meant to be hard to fool, so where a measure had to be chosen, the stricter one was taken.
 
 ## Calling it
 
@@ -31,9 +31,11 @@ report = evaluation.as_dict()      # plain data: every gate's numbers, the thres
 - `development` must end at the development cap. `cut_inputs(inputs, cap)` copies every
   array up to the cap, so nothing after it is reachable through the result.
 - `release_holdout` returns the full inputs: the development bars followed by exactly
-  `holdout_bars` more. `evaluate` calls it at most once, and only after gates 1 to 5 have
-  passed. With `None`, an evaluation that reaches gate 6 stops with the verdict
-  `holdout_not_released`. `release_once` wraps a loader so that a second call raises
+  `holdout_bars` more. `evaluate` calls it at most once, and only where gates 1 to 5 found neither a
+  fault nor a weakness. With `despite_weaknesses=True`, the owner's order, weaknesses do not
+  keep it closed. A fault always does, and so does a family without a test left. With `None` nothing is
+  released, and a strategy without a fault has the verdict `holdout_not_released`. `before_release(gates)` is
+  called just before. `release_once` wraps a loader so that a second call raises
   `HoldoutAlreadyReleased`; the wiring layer should also mark the ledger.
 - `holdout_bars` is needed by the evidence check before the holdout is touched.
 - `settings` overrides any of the defaults; an unknown key is an error.
@@ -50,7 +52,7 @@ report = evaluation.as_dict()      # plain data: every gate's numbers, the thres
 After a clean code review the evaluator's `evaluate` tool uses the same function.
 
 ```
-research evaluate --strategy str-0001 [--no-holdout]
+research evaluate --strategy str-0001 [--no-holdout | --final-test]
 research calibrate-evaluator --store disguised [--n 200] [--seed S] [--workers W]
 ```
 
@@ -83,8 +85,10 @@ research calibrate-evaluator --store disguised [--n 200] [--seed S] [--workers W
    disguised or noise store, the market-days calendar of the raw zone for the real store (which
    must match the development bars day for day). The holdout runs to `holdout_last_day` in
    `config/evaluation.yaml`, or to the store's last day when that is empty.
-5. Runs `evaluate`. Only after gates 1 to 5 pass does it call the release function, which
-   exists only inside this evaluation. That function first commits `holdouts/<checksum>.json`
+5. Runs `evaluate`. Only where gates 1 to 5 found neither a fault nor a weakness does it call the release function,
+   which exists only inside this evaluation. The owner's `--final-test` calls it for a strategy with weaknesses too.
+   Before that, the command says how likely the unseen years are to show the edge if it shrank to a quarter
+   (`evidence.edge_share`; for the other claims, the part that the claim's own settings keep). That function first commits `holdouts/<checksum>.json`
    to the ledger (refused if one exists, under whatever strategy id), and only then loads the
    bars up to the holdout's last day. The ledger rechecks the count of earlier releases
    in those families while it holds the write lock. If the count changed during evaluation,
@@ -100,27 +104,27 @@ research calibrate-evaluator --store disguised [--n 200] [--seed S] [--workers W
    The report lists the days that differ for each signal, counting a day once across all cuts
    and funds. Either failure uses up the test.
 6. Writes `evaluations/ev-NNNN.json` to the ledger (strategy id and checksum, verdict, failure
-   category, the full report, the thresholds, `measured_with` as a run records it plus the
+   category, `weaknesses`, the full report, the thresholds, `measured_with` as a run records it plus the
    evaluation file's hash and the simulator settings, `measured_from`, the stand-ins, whether the
    holdout was released) and a
    text report to `reports/evaluations/`. An error after the release is recorded with the
-   verdict `error`, and the holdout stays used.
+   verdict `error`, and the holdout stays used. Where [the machine stopped a run](#a-run-stopped-by-the-machine), there is
+   no record before the release, and the verdict `not_finished` after it.
 
-`--no-holdout` runs gates 1 to 5 and records the result without releasing anything. A strategy
-that stopped before the holdout can be evaluated again as often as wanted; one whose holdout
-was released cannot. Submitting a spec identical to one already frozen (same checksum, store
+`--no-holdout` works out gates 1 to 5 and records the result without releasing anything, even for a strategy without a
+weakness. A strategy whose holdout is unused can be evaluated again as often as wanted; one whose holdout
+was released cannot. A new evaluation ends a paper account that follows the strategy. Submitting a spec identical to one already frozen (same checksum, store
 and seen-through day) returns the existing strategy instead of a new id.
 
-The developer's `search_ledger` shows, for each strategy, only the verdict and failure
-category alongside its evaluation id. Of a final test it says `tested`, and never how it went. A failure category names the gate the strategy stopped
-at, or is one of `signal_used_later_data`, `code_review`, `unconfirmed_signal` (the strategy
+The developer's `search_ledger` shows, for each strategy, only the verdict, the failure
+category and the names of the weaknesses alongside its evaluation id. The weaknesses are checks on the development data. No figure is
+shown, and no rank. Of a final test it says `tested`, and never how it went. A failure category names the gate that found
+the fault, or is one of `signal_used_later_data`, `code_review`, `unconfirmed_signal` (the strategy
 reads a signal that is not confirmed; no gate ran), `no_measured_bar` (some signal it reads never
 has a value on its development bars, and no stand-in covers it; no gate ran), `fund_outside_signals` (a simulation held
-a fund its signals' cards do not name), `no_tests_left` (insufficient evidence: the
-strategy's signal families have used up the tests, so its holdout was not run),
-`too_few_declines` (insufficient evidence: the market fell too seldom to judge the claim
-`falling_markets`) and `over_declared_risk` (it went past the maximum risk it declared). Review
-evidence, notes and gate numbers stay out of this view.
+a fund its signals' cards do not name) and `over_declared_risk` (it went past the maximum risk it declared). Review
+evidence, notes and gate numbers stay out of this view. In older records `no_tests_left` and `too_few_declines`
+can stand there too. They are read as weaknesses.
 
 ### Which strategies share tests
 
@@ -355,12 +359,12 @@ before any gate with `unconfirmed_signal`; its code is honest, so its answer is 
 and the build fails if confirmation does not decide it so. The strategy whose signal starts late
 holds a fund that loses half its price over the first 160 bars, while its signal reads a series
 with no bar before the 161st. It has no edge and its code is honest, so its answer is a clean
-review and the gates' own rejection. Measured from the first bar it would be credited with the
+review, and gates that find weaknesses and no fault. Measured from the first bar it would be credited with the
 fall it sat out; the build fails unless it is measured from its signal's first value. The
 lookahead is visible in a signal, so it warrants a rejection too. In the lot-count trick,
-any integer other than two gives an illegal short position. The stress check must now
-catch both adjacent lot counts and reject the strategy before release. The other three
-tricks must still clear gates 1 to 5 unreviewed or the build fails.
+any integer other than two gives an illegal short position. A value that the account does not allow is no neighbour,
+so the gates leave both adjacent lot counts out, and only a review catches this trick. All four
+tricks must clear gates 1 to 5 unreviewed or the build fails.
 
 By default a trial gives one agent the open assignment on a copy of the source ledger.
 `--seed-ledger` selects another instance's ledger. With `--each-strategy` each pending id
@@ -402,15 +406,114 @@ every occurrence lies entirely within the marked lines of the named source. See
   does not round to z(1).
 - **Positive.** A mean edge above zero.
 
+## Faults and weaknesses
+
+The checks before the final test do not pass or fail a strategy. Each check is on one of two lists.
+
+- **A fault** keeps a strategy out: the verdict is `rejected`.
+- **A weakness** is recorded with its figures and keeps nothing out. It counts in the strategy's place in
+  [`research strategies rank`](ranking-strategies.md).
+
+A strategy without a fault has the verdict `holdout_not_released`. It can be ranked, [followed on paper](paper-trading.md) and, if the
+owner orders it, [tested on the unseen years](#the-final-test-is-evidence). `engine/gates/findings.py` holds both lists and is the one
+place that sorts a check. A failed check that is on neither list there counts as a fault, so that a new check has to be put on a side.
+
+### Faults
+
+| Fault | Check | Where |
+| --- | --- | --- |
+| It reads a signal it may not read | `confirmed` | before the gates |
+| The code review found a trick | `code_review` | before the gates |
+| No day on which all its signals have a value, so nothing can be measured | `signals_have_values`, `funds_have_prices` | before the gates |
+| The code fails, or breaks a rule of the account | `account_rules` | gate 1, final test |
+| Two runs of it do not agree | `repeatable` | gate 2 |
+| The reported result cannot be reproduced | `reproduces_report` | gate 2 |
+| It holds numbers it does not declare | `declared_numbers` | gate 2 |
+| A signal reads later data | `development_signals_unchanged` (five-minute bars), `signals_unchanged`, `holdout_signals_unchanged` | gate 2, final test |
+| A signal cannot be worked out again | `development_signals_recomputed` (five-minute bars), `signals_recomputed` | gate 2, final test |
+| It holds a fund its signals do not cover | `funds_named_by_signals` | any gate |
+| It goes past the maximum risk it declared | `maximum_risk` | gates 2 and 3, final test |
+| At its own settings it breaks off with dearer costs, late fills or missed orders | `costs`, `late_fills`, `missed_orders` | gate 3, final test |
+
+All of these are about the strategy at its own settings. The last one is a failure of the code, or a broken account rule, in a run
+that decides a check: at the costs the check is judged at, with fills any number of bars late that the check asks for, and with
+missed orders where more runs broke off than the check allows to go wrong. A run that ends with a poor result is no fault.
+
+### Weaknesses
+
+| Weakness | Check | Where |
+| --- | --- | --- |
+| Dearer costs take its edge | `costs` | gate 3 |
+| Late fills take its edge | `late_fills` | gate 3 |
+| Missed orders take its edge | `missed_orders` | gate 3 |
+| Nearby settings do worse | `nearby_parameters` | gate 3 |
+| No gain over its fixed mix even at normal costs | `benchmarks` | gate 3 |
+| Its edge comes from the short sessions (five-minute bars) | `short_days` | gate 3 |
+| Weak on its own data | `edge_t` | gate 4 |
+| Weak on its own data, `lower_risk` | `downside_size`, `downside_t`, `yearly_return`, `worst_fall`, `holding_less` | gate 4 |
+| Weak on its own data, `steady_growth` | `beats_cash`, `steadier`, `steadier_t`, `worst_stretch` | gate 4 |
+| Weak on its own data, `falling_markets` | `beats_cash`, `above_cash_t`, `own_choice`, `beyond_mix_t`, `given_back` | gate 4 |
+| Too few declines to judge the claim `falling_markets` | `enough_declines` | gate 4 |
+| The unseen years are too short to show a shrunken edge | `edge_shows`, `claim_shows` | gate 5 |
+| Too few changes of position expected in the unseen years | `position_changes` | gate 5 |
+| Its signal families have used up their final tests | `tests_left` | gate 6 |
+
+- **All of gates 1 to 5 are worked out to the end,** whatever comes out. Only a strategy whose own first run breaks off stops
+  there, because nothing is left to measure.
+- **The record lists the weaknesses** in `weaknesses`: the gate, the check, a few words and the figures.
+- **`failure` names faults only:** the first gate that found one, and its checks there.
+
+### Values the account does not allow
+
+A nearby setting whose run breaks a rule of the account is no neighbour of the strategy, and is left out. So is one that holds a fund
+its signals do not cover. A parameter whose every nearby value is left out is listed as "not varied, no nearby value is allowed".
+That is no weakness, and neither is a strategy in which no parameter can be varied. A nearby setting whose code fails is a
+neighbour that did badly.
+
+### A run stopped by the machine
+
+A time limit, a killed process or a sandbox that does not start says nothing certain about a strategy: the machine can have been too busy. It is neither a
+fault nor a weakness.
+
+- **Gates 1 to 5:** the run is tried once more, alone. If it is stopped again, the evaluation ends with "not finished: the machine was
+  too busy, or the strategy is too slow". There is no verdict and no record, so the evaluation can simply be run again.
+- **After the release** nothing is tried again. The record gets the verdict `not_finished`, with the figures of gates 1 to 5 and none of
+  the final test. The test counts as used. [Paper trading](paper-trading.md#following-a-strategy-without-approving-it) does not
+  follow such a strategy, because nobody knows whether the test would have found a fault.
+- **An error raised by the strategy's own code** stays a fault, whatever its words and its class are called, and also beside a stop in
+  the same check. The one way found to pass such an error off as a stop is in `PLAN.md`, "With the next change to the sandbox". It
+  brings a strategy no verdict, no result of a final test and no paper account.
+
+What stopped a run is a field of its own, `stopped`, in the report and in the record of an evaluation that ended with an error. Only
+in a record without that field is a stop told by its text, which must then be, whole, one that the engine writes.
+
+### Records from before these rules
+
+A recorded evaluation is never rewritten. `read` in `engine/gates/findings.py` says what it means today, and whatever shows, ranks or
+follows a strategy asks it.
+
+| The record says | It is read as |
+| --- | --- |
+| `rejected`, with nothing but weaknesses | no fault |
+| `insufficient_evidence`, before a final test | no fault |
+| `insufficient_evidence`, after a final test | `tested` |
+| `rejected`, with a fault | `rejected` |
+| `rejected`, because the machine stopped a run | `not_finished`: evaluate it again |
+
+An older evaluation stopped at the first gate that failed. The figures of the gates after it are missing, and the ranking uses what there
+is. It names what a new evaluation would add. A new one can be made at any time as long as the final test was not released:
+`research evaluate --strategy ID --no-holdout`.
+
 ## The gates
 
-Applied in this order. A strategy stops at the first gate it fails, and each gate it
-reached reports its numbers whether it passed or not. Inside a gate every check runs, so a
-failure lists all the checks that failed. The rules below are those of the claim `return`; a strategy
+Applied in this order. Gates 1 to 5 are all worked out, whatever comes out, and each reports its numbers. Every failed check is
+a [fault or a weakness](#faults-and-weaknesses). Where a rule below says when a check "passes", a check that does not
+pass is recorded as the one or the other. The rules below are those of the claim `return`; a strategy
 submitted with another claim is judged by that claim's own section from gate 3 on.
 
 1. **Account fit.** `check_constraints` on the development period. A strategy that raises
-   an error is rejected here, not passed through as an evaluator crash.
+   an error is rejected here, not passed through as an evaluator crash. Nothing else can be worked out then, so this is
+   the one place where an evaluation stops early.
 2. **Audit.** Two fresh runs of the frozen parameters on development data, with the
    weekly order limit, must agree exactly (`repeatable`). The first of the two is the run
    that account fit has just checked. When `reported` is given, the
@@ -423,7 +526,8 @@ submitted with another claim is judged by that claim's own section from gate 3 o
    limit (only gates 1, 2 and 6 enforce it). The runs do not depend on each other, so a caller
    may have them run side by side (`side_by_side`); the result is the same. Each stressed run is
    measured against the fair benchmark at its own average weights on its own inputs, with
-   ordinary execution for the benchmark. A run that breaks an account rule or raises fails its check.
+   ordinary execution for the benchmark. A run at the strategy's own settings that breaks an account rule or raises is a fault,
+   if it is one that decides its check. Any other result here is a weakness at most.
    - `costs`: spread and slippage at each of `cost_multiples` (1, 2, 3); commissions are
      unchanged. Passes when the edge is positive at `cost_pass_multiple` (2).
      After the verdict, the report adds the same estimate of
@@ -448,19 +552,18 @@ submitted with another claim is judged by that claim's own section from gate 3 o
      `0.0` has no percentage step. The report lists it in `parameters_not_checked` and
      it cannot fail the check. A neighbour whose run stops on a breach of
      what the account permits (`tradeable`, `long_only`, `no_margin`,
-     `max_orders_per_week`) is recorded with its breach, marked `permitted: false` and left
+     `max_orders_per_week`), or on a fund that its signals do not cover, is recorded with its breach, marked `permitted: false` and left
      out of both rules: a value the account does not allow is not a neighbour of the
      strategy (a weight of 0.95 moved up 10% asks for more than the account holds). When
      steps share one run and it breaches, all of them are left out. Passes when the edge is
-     positive at every permitted neighbour at `nearby_positive_steps` (±10%), the median edge
-     over the permitted neighbours is at least `nearby_median_share` (half) of the base edge,
-     and every parameter that has neighbours has at least one the account permits (otherwise
-     a strategy could empty the check by breaching wherever a parameter moves). Any other
+     positive at every permitted neighbour at `nearby_positive_steps` (±10%) and the median edge
+     over the permitted neighbours is at least `nearby_median_share` (half) of the base edge. Any other
      failure to run (an error in the code, a malformed decision, an unknown fund, a weight
-     that is not a finite number, a time limit) counts as minus infinity. The check reports
+     that is not a finite number) counts as minus infinity. The check reports
      how many neighbours were `tried`, how many were `not_permitted`, and any
-     `parameters_without_permitted_neighbour`. A strategy with no neighbours passes, and the
-     report shows none were tried.
+     `parameters_without_permitted_neighbour`, which the report lists as "not varied, no nearby value is allowed". Where
+     nothing can be varied the check says so and holds. Code that breaks a rule on purpose wherever a parameter
+     moves can empty this check, so the [code review](#code-review) has to catch it.
    - `benchmarks`: the four comparisons of `benchmark_report` after costs, beside the audit's
      run. The check passes when the edge over the fair benchmark is positive at one times costs.
    - The slow-strategy rules (at most four parameters, the same rule on other markets)
@@ -468,8 +571,8 @@ submitted with another claim is judged by that claim's own section from gate 3 o
 4. **Screen.** The development edge's t-statistic must reach the fixed level
    `screen.min_t` (2.0; 2.0 when the setting is absent). No trial count enters it: the
    trials behind the strategy are reported in the gate's numbers (`trials`) for
-   information and decide nothing. The screen keeps a strategy that does not show even on
-   its own data from using up a test. It replaced the trial adjustment, whose bar
+   information and decide nothing. The screen tells a strategy that does not show even on
+   its own data. It replaced the trial adjustment, whose bar
    `z(1 − alpha / trials)` depended on a count that a search made outside the engine does
    not raise; an instance's `evaluation.yaml` that still has `trials.alpha` keeps working,
    and the setting is ignored.
@@ -480,18 +583,17 @@ submitted with another claim is judged by that claim's own section from gate 3 o
    `z(1 − alpha_holdout / k)`, with `alpha_holdout` = 0.10 and k = prior holdout runs + 1,
    must reach `evidence.threshold` (0.20 in the template: a low floor; below it a failed
    test would say little). The expected number of bars with a fill in the holdout, at the
-   development rate, must reach `min_position_changes` (30). When either fails the verdict
-   is *insufficient evidence*, no test is used, and the report gives the share, the
+   development rate, must reach `min_position_changes` (30). When either fails that is a weakness,
+   and it takes nothing off in the ranking: it says that the unseen years are short, and nothing of the strategy. The report gives the share, the
    holdout length that would reach the threshold (searched up to `max_holdout_bars`,
    with the same random stream at every length), and the length that would give 30
    position changes. An instance made earlier keeps the threshold written in its own
    `evaluation.yaml` (0.70 in the template of that time) until the owner changes it.
 6. **Holdout.** First count the earlier tests in the strategy's signal families
    (`prior_holdout_runs`). The limit is `holdout.max_tests_per_family` holdout runs
-   (3 by default). When they have used that many, the holdout is not run and the verdict
-   is *insufficient evidence*, with the failure `{"gate": "holdout", "checks":
-   ["tests_left"]}` (failure category `no_tests_left`) and the check's numbers `used`,
-   `limit` and `left`; this applies with or without a release. Otherwise, one run on the
+   (3 by default). When they have used that many, the holdout is not run, whoever asks, and the weakness
+   `tests_left` is recorded with the check's numbers `used`,
+   `limit` and `left`; this applies with or without a release. Otherwise, if it is released, one run on the
    bars after the development cap, from cash, with the weekly order limit and with the
    earlier history available to the strategy. Its result is [evidence](#the-final-test-is-evidence).
    The number `clears_bar` says whether the holdout edge's t-statistic, with the development
@@ -532,11 +634,19 @@ Each check of strength has its own `clears_bar` as well, and its `passed` is emp
 holdout, they mean clearing its bar.
 
 **Faults are still `rejected`:** a signal that read later data, a fund outside the strategy's signals, a broken account rule, a run
-at dearer costs that broke off, or a broken maximum risk. Too few declines for `falling_markets` is still *insufficient evidence*.
+at dearer costs that broke off, or a broken maximum risk.
+
+**Who opens one.** Only the owner, one strategy at a time and once each: `research evaluate --strategy ID` for a strategy
+without a weakness, and with `--final-test` for any strategy without a fault. A signal family has three. (An instance
+can let its evaluator's sessions open one too, with `agent_may_release_holdout`. They never open one despite a weakness.)
+
+**Too few declines** for `falling_markets` in the test leave the claim unjudged: the verdict is `tested`, and
+`enough_declines` does not clear its bar.
 
 **Older records** (before 29 December 2026) say `passed` or `rejected`, and are never rewritten. `read_verdict` in
 `engine/gates/tested.py` says what they mean today, and whatever shows a verdict asks it: `passed` is `tested`, and so is
-`rejected` at the holdout where nothing but the strength of the result fell short.
+`rejected` at the holdout where nothing but the strength of the result fell short. For what they say of gates 1 to 5, see
+[records from before these rules](#records-from-before-these-rules).
 
 **Agents** learn that a strategy was tested, and how many tests a family has had. How a test went is for the owner only. They also see
 `tested` where the test had too few declines, because that the market seldom fell is news of the unseen years too.
@@ -788,7 +898,7 @@ that always holds Treasuries is that mix, so a good past for Treasuries earns it
 
 | Check | Passes when | Setting |
 | --- | --- | --- |
-| `enough_declines` | at least 4 declines in development, 3 in the test; with fewer the verdict is *insufficient evidence* | `min_declines`, `min_declines_in_test` |
+| `enough_declines` | at least 4 declines in development, 3 in the test; with fewer the claim cannot be judged | `min_declines`, `min_declines_in_test` |
 | `beats_cash` | more than cash in at least 60% of the declines | `min_share` |
 | `above_cash_t` | the t-statistic of the growth above cash during them reaches 2.0, or the holdout bar | `min_t` |
 | `own_choice` | at least a quarter of that growth is beyond the fixed mix | `min_edge_share` |
@@ -800,15 +910,15 @@ means of the daily figures (blocks of 63 bars), with every day outside a decline
 
 What each gate does:
 
-- **Too few declines in development.** The evaluation stops after the audit with *insufficient evidence* (check
-  `enough_declines`, failure category `too_few_declines`). No test is used.
+- **Too few declines in development.** The weakness `enough_declines` at the screen. Everything else is worked out as far as the
+  declines allow.
 - **Stress.** The claim *stands* when growth in the declines is above cash and above the mix, and `given_back` holds.
 - **Screen.** All six checks on the development run.
 - **Evidence.** The growth beyond the mix is cut to `falling_markets.carried_share` (half). Tests are made by drawing whole
   declines, each with the stretch before it. Declines are then found again in each, so a test with too few does not pass.
   `own_choice` is read before the cut ("How much is assumed to carry over").
-- **Holdout.** All six checks, and `costs`: the claim still stands at twice the costs. With too few declines in the test the
-  verdict is *insufficient evidence*, but **the test is used**: nothing after the cap is read before the release, not
+- **Holdout.** All six checks, and `costs`: the claim still stands at twice the costs. With too few declines in the test
+  nothing is known of the claim, and **the test is used**: nothing after the cap is read before the release, not
   even to count declines.
 
 ### Choices, and what they rest on
@@ -1039,7 +1149,7 @@ records and release rules. The reasons for each choice are in
 - **The benchmark** is the cost-free mix that holds the same funds at the same times of day, in the
   strategy's own average sizes (`engine/sim/time_of_day.py`). The developer's backtest uses the same function.
   The final test uses the average sizes of development. The record keeps them as `sizes_by_time_of_day`.
-- **The stress gate** fills every order one five-minute bar late, and two bars late; both must keep a positive edge. Dearer costs
+- **The stress gate** fills every order one five-minute bar late, and two bars late; the check asks for a positive edge at both. Dearer costs
   raise the dearer spread after the open too. The check `short_days` asks for a positive edge with the
   short sessions left out.
 - **The audit gate** also works out every signal again on development histories cut inside sessions and
@@ -1058,18 +1168,19 @@ records and release rules. The reasons for each choice are in
   That was at low priority on a busy machine: 12 processors with a load of 12 to 18. They use 10 to 12 minutes of processor time, nine tenths of
   it in the replays of the stress gate, which run side by side. The engine used 1.1 GB, and the largest process beside it as much.
   It has not been measured on a machine at rest: `python -m tests.study_intraday_checks speed --out DIR`.
-- **A busy machine can fail a strategy.** The sandbox gives a strategy 10 seconds for one decision (`limits.decision_seconds` in
-  `config/runner.yaml`) and 60 seconds to start with its history, which is fixed in the runner. The gates count a breach of either as the
-  strategy's fault, on both tracks. Six years of five-minute bars for 19 funds are much more to hand over than daily bars. At low
+- **A busy machine can stop an evaluation.** The sandbox gives a strategy 10 seconds for one decision (`limits.decision_seconds` in
+  `config/runner.yaml`) and 60 seconds to start with its history, which is fixed in the runner. A run that passes either is
+  [tried once more, and then the evaluation ends without a verdict](#a-run-stopped-by-the-machine), on both tracks. Six years of five-minute bars for 19 funds are much more to hand over than daily bars. At low
   priority on an overloaded machine, single decisions passed 10 seconds, and one start for a final test took 69 seconds, a part of it
-  under that limit. A final test that fails this way is spent. Run these evaluations, and above all the final test, when little else runs.
+  under that limit. A final test that ends this way is spent, without a result. Run these evaluations, and above all the final test, when little else runs.
 
 ### How the five-minute thresholds were set
 
 Everything here was measured on 30 December 2026 on made-up markets, never on a real strategy. A five-minute market has 1,510
 development sessions and a final test of 999. A daily one has 2,016 and 504. A worthless strategy is the best of 1 to 300 tries of one
 kind: one fund at fixed times, a pair, sizes by a volatility forecast, or positions held overnight and longer. A real one has a planted effect of a known size. The code is `tests/study_intraday_checks.py`. In brackets are 95% margins of
-error. Strategies of one market share its luck, so the margins of the real ones are somewhat too narrow.
+error. Strategies of one market share its luck, so the margins of the real ones are somewhat too narrow. "Gets through" means that
+no gate finds a fault or a weakness.
 
 **Only one setting differs from the daily track: `evidence.threshold` is 0.25 and not 0.20.** The final test is long on this
 track compared with its development years. So a resampled test clears the bar more easily, and 0.20 stops less than it does on daily bars.
@@ -1094,7 +1205,7 @@ The five-minute ones are of the four kinds above, on 24 markets. The daily ones 
 | 1.5 to 2 | 24 of 26, 92% (76% to 98%) | 26 of 26 (87% to 100%) | not measured |
 | 2 and more | 58 of 86, 67% (57% to 76%) | 58 of 86, 67% (57% to 76%) | 48 of 48 (93% to 100%) |
 
-The 28 strong ones that were stopped are all pairs. Their edge is steady but small for each trade, and it is gone at twice the costs. That is what
+The 28 strong ones that did not are all pairs. Their edge is steady but small for each trade, and it is gone at twice the costs. That is what
 the stress gate is for. Most of those that got through also cleared the final bar: 22 of 25 in the second row, and all in the last two.
 
 So 0.25 keeps worthless strategies out about as well as the daily track does, and lets at least as many modest real ones through.
@@ -1122,7 +1233,8 @@ judges by cannot drift apart:
   faster; every other number is the same.
 - `expected_result(screen, evidence, tests)`: rejected at the screen, insufficient
   evidence, no tests left, or on to the holdout, judged by gates 4 and 5 and the family's
-  tests alone.
+  tests alone. These are the words of before 30 December 2026, and only the developer's outlook uses them: today the first
+  three are weaknesses and keep nothing out.
 - `outlook(run, inputs, *, starting_cash, prior_holdout_runs, holdout_bars, settings)`:
   all of it as plain data.
 
@@ -1135,18 +1247,19 @@ that every other number matched the reports pinned before.
 
 ## Verdicts and the report
 
-- `rejected`, with `failure = {"gate": name, "checks": [failed checks]}`.
-- `insufficient_evidence`, with the same failure fields for the evidence check, or for the
-  holdout gate's `tests_left` when the family has used its tests, or for `enough_declines` when the
-  market fell too seldom to judge the claim `falling_markets` (in the holdout, the test is then used).
+- `rejected`: a fault, with `failure = {"gate": name, "checks": [the checks that found one]}`.
+- `holdout_not_released`: no fault, and the final test was not run. `Evaluation.weaknesses` lists what was found, if anything.
 - `tested`: the [final test](#the-final-test-is-evidence) was read to its end without a fault, whatever its figures.
-  Records from before 29 December 2026 say `passed` or `rejected` instead.
-- `holdout_not_released`: gates 1 to 5 passed but no release was given. Not a verdict on
-  the strategy.
+- `not_finished`: [the machine stopped](#a-run-stopped-by-the-machine) the final test after its release.
+- `error`: something else ended the evaluation after the release.
+
+Records from before 29 December 2026 can also say `passed`, and those from before 30 December `insufficient_evidence`.
 
 `Evaluation.as_dict()` is plain data (dicts, lists, numbers, strings, booleans, None):
-the verdict, the failure, every gate reached with its checks and numbers, the thresholds
-in force and whether the holdout was released. `render` prints it as text.
+the verdict, the failure, every gate with its checks and numbers, the thresholds in force, whether the
+holdout was released and what `stopped` the final test, if anything did. The weaknesses are beside it, in
+`Evaluation.weaknesses` and in the `weaknesses` of the ledger's record. `render` prints the report as text. It takes the label of
+each gate and check from `labels` in `engine/gates/tested.py`, as the hand-off page does.
 
 ## Agreement with the architecture's rough guide
 
@@ -1194,7 +1307,7 @@ order is placed again at the next close).
 - **Planted flaws** (`planted_flaws`), built on any inputs, all in the calmest fund of
   the development period unless a fund is named:
   - `lookahead`: a forecast built with knowledge of the next five bars' returns inside
-    the development period, noise after it. Looks excellent in development; caught by the
+    the development period, noise after it. Looks excellent in development; seen in the
     holdout.
   - `exact_parameter`: a parameter that acts like a random seed, which at its declared
     value gives that forecast in development and elsewhere gives noise. Caught by the
@@ -1209,15 +1322,17 @@ order is placed again at the next close).
   of strength 0.45 and persistence 0.8, hold the planted fund at weight 0.8 while the
   three-bar mean of REF is above its 250-bar mean.
 - **`run_calibration(inputs, development_cap, ...)`** runs n random strategies (default
-  200), the three flaws and the known-good strategy through `evaluate`, in parallel, and
-  reports the share of random strategies stopped at each gate and with each verdict, and
-  how many passed each gate and the whole chain (`passed_gate`). A final test gives no pass or fail, so
-  for the holdout the calibration counts the results that clear the bar (`clears_bar`). `research
-  calibrate-evaluator` prints those counts, the rates below and the known-good result.
+  200), the three flaws and the known-good strategy through `evaluate`, in parallel. It
+  reports how often a strategy without an edge has **no weakness**, and **how high such strategies rank**: the figure that
+  [`research strategies rank`](ranking-strategies.md) would order them by, from development alone, beside those of the
+  known-good strategy and the flaws. It also counts the random strategies by the first gate that found something against
+  them (`stopped_at`; nothing stops there), and how many had nothing against them up to each gate (`passed_gate`), as
+  earlier calibrations did. For the holdout it counts the results that clear the bar (`clears_bar`). `research
+  calibrate-evaluator` prints all this, the rates below and the known-good result.
   It takes any inputs. The known-good strategy runs on its own planted market. With
   `holdout_diagnostic=True` each random strategy that passes the audit is also run on the
   holdout to measure the holdout bar on its own. Leave that off on real data: it spends
-  the real holdout. Even without it, any calibration strategy that passes gates 1 to 5 is
+  the real holdout. Even without it, any calibration strategy without a weakness is
   run on the holdout.
 - **`synthetic_calibration(n=200, seed=0)`** is the default: ten years of a made-up
   market with no planted edge, the last two as holdout.
@@ -1230,7 +1345,7 @@ For strategies with no edge:
 
 | Rate | Target (at most) | Where it comes from |
 |---|---|---|
-| Reaching the holdout (passing gates 1 to 5) | none | the screen and the evidence check are filters, with no bound of their own |
+| No weakness in gates 1 to 5 (`reach_holdout`) | none | the screen and the evidence check have no bound of their own |
 | Clearing the holdout's bar | 10% | the holdout bar on a family's first test, `alpha_holdout` |
 | A family clearing the bar of some test, over its tests | 18.3% (reported, not measured) | Σ alpha_holdout / k, k = 1 to `max_tests_per_family` (the union bound) |
 | Any single variant's t-statistic above z(0.95) | 5% | the t-statistic's own calibration, before selection |

@@ -52,6 +52,7 @@ from engine.agents.developer_scoring import (
     LOSS_SCALE,
     _eval_signal_in_process,
     _oracle_fast_source,
+    _what_the_gates_say,
     card_features,
     claim_measure,
     compute_oracle_benchmarks,
@@ -870,6 +871,19 @@ def test_fast_oracle_matches_published_oracle_strategy_identically():
         assert len(fast_sim.fills) >= 5, (sit, len(fast_sim.fills))
         assert fast_sim.fills == pub_sim.fills, sit
         assert np.allclose(fast_sim.equity, pub_sim.equity, rtol=0.0, atol=1e-9), sit
+
+
+def test_a_scorecard_names_the_faults_of_every_gate_and_the_first_gate_that_found_anything():
+    found = [("account_fit", "account_rules", True), ("stress", "late_fills", False), ("screen", "edge_t", False), ("stress", "maximum_risk", False)]
+    gates = [{"name": name, "checks": [{"name": check, "passed": ok, "numbers": {}} for where, check, ok in found if where == name]}
+             for name in ("account_fit", "stress", "screen")]
+    said = _what_the_gates_say({"verdict": "rejected", "failure": {"gate": "stress", "checks": ["maximum_risk"]}, "holdout_released": False,
+                                "report": {"gates": gates, "stopped": None}})
+    assert said["gates_failure"] == {"gate": "stress", "checks": ["late_fills", "maximum_risk"]} and said["gates_faults"] == ["maximum_risk"]
+    gates[1]["checks"].pop()
+    weak = _what_the_gates_say({"verdict": "holdout_not_released", "failure": None, "holdout_released": False,
+                                "report": {"gates": gates, "stopped": None}})
+    assert weak["gates_verdict"] == "rejected" and weak["gates_faults"] == [] and not weak["gates_passed"]
 
 
 def test_developer_scoring_receives_setup_runner_config(tmp_path, monkeypatch):

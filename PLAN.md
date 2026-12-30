@@ -409,6 +409,17 @@ The bench gets markets for these questions once its hard suite is merged and bef
 - The missing-day check compares funds with each other, so a day missing for every fund passes. Compare with the list of trading days instead.
 - A reviewer reports that the vendor is replacing the dividends endpoint the download uses. Check before the next download.
 
+### With the next change to the sandbox
+
+- **A strategy can pass its own error off as a stop by the machine (found 2026-12-30).** A sandboxed process reports an error with its type, its
+  message and the line of the submitted code. The runner's own `TimeLimit`, `CpuLimit` and `Killed` name no line, and that is how the engine
+  tells them apart. An exception class made with `type("TimeLimit", (Exception,), {"__traceback__": None})` passes the static check and hides
+  its line. What it gains is little. On development data the evaluation ends as not finished, with no record, no place in the ranking and no
+  paper account. In the final test it ends as `not_finished`, with nothing of the result, and paper trading refuses it; but the ranking then
+  goes by its development side, where a bad test or a fault would have counted. Fix: `_check_error` in `engine/runner.py` reads what the process
+  reports, and should never pass on one of those three names from there, since only the runner itself can stop a job. The file is part of the
+  sandbox's identity, so every instance prepares its sandbox again after the change. Make it together with the next one that does so anyway.
+
 ### Longer term
 
 - A status ladder for signals: observed, validated, adds information beyond existing predictors, usable in a trade, profitable after costs, improves the portfolio. Research that has not yet found a use is then kept and labelled.

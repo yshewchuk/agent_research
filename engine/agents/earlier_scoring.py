@@ -97,7 +97,7 @@ def own_verdict(inputs, code: str, signals: dict[str, np.ndarray], benchmark_fun
 
 
 def record_is_sound(market: EarlierMarket) -> bool:
-    """Whether the recorded strategy and the one that is to lose its final test pass every gate short of it, worked out
+    """Whether every check short of the final test holds for the recorded strategy and for the one that is to lose its test, worked out
     in seconds on the development bars alone. The evidence that most of the failing ones lack is looked at first."""
     inputs = cut_inputs(market_inputs(market), DEV_BARS)
     rules = [plain_rule(market, strategy, inputs) for strategy in (tested_of(market), recorded_of(market)) if strategy]
@@ -107,8 +107,11 @@ def record_is_sound(market: EarlierMarket) -> bool:
                         holdout_bars=HOLDOUT_BARS, settings=resolve_settings({}))
         return found["expected"] == TO_HOLDOUT
 
-    return all(evidence_for(*rule) for rule in rules) and all(
-        own_verdict(inputs, *rule, market.tradeable[0]).verdict == NOT_RELEASED for rule in rules)
+    def every_check_held(code: str, values: dict[str, np.ndarray]) -> bool:
+        found = own_verdict(inputs, code, values, market.tradeable[0])
+        return found.verdict == NOT_RELEASED and not found.weaknesses
+
+    return all(evidence_for(*rule) for rule in rules) and all(every_check_held(*rule) for rule in rules)
 
 
 def loses_final_test(market: EarlierMarket) -> bool:

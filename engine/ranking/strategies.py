@@ -13,19 +13,21 @@ from dataclasses import dataclass, fields
 from ..config import ConfigError, Instance
 from ..evaluation import evaluation_config
 from ..gates import CLAIMS, FALLING, LOWER_RISK, RETURN, STEADY
-from ..gates.edge import daily_returns
 from ..ledger import Ledger
 from ..paper import Account, accounts
-from ..similar import HOLDING_OVERLAP, _groups, _replay, held, replay
+from ..similar import HOLDING_OVERLAP, _groups, _replay
+from .kept_runs import holdings_and_worst_day
 from .listing import _line, ranking
 from .model import RETURN as RETURNS
 from .model import family
-from .strategy_evidence import (RISK_APART, Strategy, add_paper, add_test, as_one, development_side, final_test, new_days_are_safe,
-                                passed_development, read)
+from .strategy_evidence import (DEAR, LATE, NEAR, RISK_APART, Strategy, add_paper, add_test, as_one, development_findings,
+                                development_side, final_test, new_days_are_safe, read)
 from .strategy_model import PARTS, RANGE, Expected, Settings, expected, together
 
 SETTING = "strategy_ranking"     # in config/data.yaml
 LIMITS = ("worst_day", "worst_fall", "orders_a_year")
+# the gates that an older evaluation can have stopped before, in words
+GATE_WORDS = {"stress": "dearer costs, late fills and nearby settings", "screen": "how clear its result is", "evidence": "what the unseen years can show"}
 JOBS = {RETURN: "Return: more than the fixed mix at its own average holdings",
         LOWER_RISK: "Lower risk: smaller swings than that mix, for little or no return given up",
         STEADY: "Steady growth: a steadier gain over cash than either mix",
@@ -52,8 +54,9 @@ class Listing:
     settings: Settings
     jobs: dict[str, list[Row]]   # the best first
     apart: list[tuple[Strategy, list[str]]]      # beyond a limit of the owner, and which
-    unranked: dict[str, str]     # passed on development but cannot be placed, and why
-    others: int                  # strategies that did not pass on development
+    unranked: dict[str, str]     # no fault was found, but they cannot be placed, and why
+    faults: int                  # strategies that an evaluation found a fault in
+    waiting: int                 # strategies without an evaluation
     failed: dict[str, str]       # could not be run again: their near-copies and worst day are not known
     replayed: bool
     paper_out: dict[str, str]    # paper accounts left out, and why
@@ -94,6 +97,19 @@ def expect(s: Strategy, settings: Settings, unseen: bool = True) -> Expected:
         total = {part: total[part] + found.parts[part] for part in PARTS}
         spread += found.error ** 2
     return Expected(sum(total.values()), math.sqrt(spread), total)
+
+
+def figure_of(settings: Settings, evaluation, subject) -> float | None:
+    """The figure that the list would order a strategy of the evaluator's calibration by, from its development side alone.
+    None where a fault, or a missing figure, leaves it no place."""
+    record = {"claim": subject.claim, "report": evaluation.as_dict(), "figures": evaluation.figures, "thresholds": evaluation.settings,
+              "subject": {"trials": {"total": subject.trials}}}
+    if development_findings(record).faults:
+        return None
+    try:
+        return expect(read({"strategy_id": "", "claim": subject.claim}, development_side(record), settings.return_weight), settings).expected
+    except ValueError:
+        return None
 
 
 def one_more_year(s: Strategy, settings: Settings) -> float:
@@ -178,11 +194,6 @@ def add_support(s: Strategy, signals: Mapping[str, tuple[str, str, float]]) -> N
     s.strength = {name: together(strength for _, kind, strength in mine if kind == name) for name in s.sides}
 
 
-def _kept(ctx, sid):
-    run = replay(ctx, sid)
-    return held(ctx, run), float(daily_returns(run).min(initial=0.0))
-
-
 def strategy_list(inst: Instance, store: str = "curated", cards_only: bool = False, parallel: int = 1) -> Listing:
     """cards_only: run nothing. Near-copies and worst days are then not known, and the signals are ranked by their cards."""
     settings, ledger = settings_of(inst), Ledger(inst.ledger_dir)
@@ -190,18 +201,24 @@ def strategy_list(inst: Instance, store: str = "curated", cards_only: bool = Fal
     for e in ledger.evaluations():
         if e.get("report") is not None:                          # none where a test stopped with an error: the one before stands
             evaluations[e.get("strategy_id")] = e
-    found, unranked, others = {}, {}, 0
+    found, unranked, faults, waiting = {}, {}, 0, 0
     for spec in ledger.strategies():
         if spec.get("store") != store:
             continue
         sid, evaluation = spec["strategy_id"], evaluations.get(spec["strategy_id"])
-        side = development_side(evaluation) if evaluation and evaluation.get("checksum") == spec["checksum"] else None
-        if side is None or not passed_development(side):
-            others += 1
+        if not evaluation or evaluation.get("checksum") != spec["checksum"]:
+            waiting += 1
             continue
+        side, held = development_side(evaluation), development_findings(evaluation)
         try:
             test = final_test(ledger, spec, evaluation)
+            if held.faults or test and test["faults"]:
+                faults += 1
+                continue
+            if held.stopped:
+                raise ValueError(f"the machine stopped its evaluation, so evaluate it again: research evaluate --strategy {sid} --no-holdout")
             s = read(spec, side, settings.return_weight)
+            s.weaknesses, s.missing = held.words, held.missing
             add_test(s, side, test, settings.return_weight)
             found[sid] = s
         except (ValueError, KeyError, TypeError) as e:
@@ -209,11 +226,11 @@ def strategy_list(inst: Instance, store: str = "curated", cards_only: bool = Fal
     signals, safe = {}, True
     if found:
         ours = {c["signal_id"] for c in ledger.signals() if c.get("store") == store}
-        safe = new_days_are_safe([row for row in ledger.new_days() if row["signal_id"] in ours], evaluation_config(inst)[1])
+        safe = new_days_are_safe([row for row in ledger.new_days() if row["signal_id"] in ours], evaluation_config(inst, store)[1])
         signals = {cap: support(inst, store, cards_only, parallel, safe, cap) for cap in {s.spec["seen_through"] for s in found.values()}}
     runs, failed = {}, {}
     if found and not cards_only:
-        runs, failed = _replay(inst, ledger, {sid: s.spec for sid, s in found.items()}, store, True, _kept)
+        runs, failed = _replay(inst, ledger, {sid: s.spec for sid, s in found.items()}, store, True, holdings_and_worst_day, parallel)
     for sid, s in found.items():
         add_support(s, signals[s.spec["seen_through"]])
         if sid in runs:
@@ -231,7 +248,7 @@ def strategy_list(inst: Instance, store: str = "curated", cards_only: bool = Fal
         except (ValueError, KeyError, TypeError) as e:
             paper_out[sid] = str(e) if isinstance(e, ValueError) else "its paper record lacks a figure"
     return listed(store, list(found.values()), settings, {sid: run[0] for sid, run in runs.items()}, unranked=unranked,
-                  others=others, failed=failed, replayed=not cards_only, paper_out=paper_out, new_days=safe)
+                  faults=faults, waiting=waiting, failed=failed, replayed=not cards_only, paper_out=paper_out, new_days=safe)
 
 
 def listed(store: str, strategies: Sequence[Strategy], settings: Settings, holdings: Mapping, **more) -> Listing:
@@ -262,8 +279,8 @@ def _stretch(years: float) -> str:
 def _head(r: Listing) -> Iterator[str]:
     placed = sum(len(rows) for rows in r.jobs.values())
     count = sum(1 + len(row.strategy.copies) for rows in r.jobs.values() for row in rows)
-    yield (f"Strategies of the {r.store} store by what is expected of them from here: {count} that passed the checks on development "
-           f"data, {placed} with near-copies counted once. For you only: no agent sees this list, and it decides nothing.")
+    yield (f"Strategies of the {r.store} store by what is expected of them from here: {count} without a fault, {placed} with "
+           "near-copies counted once. For you only: no agent sees this list, and it decides nothing.")
     yield ""
     if figures_count(r.trust):
         size, slope, low, high = r.trust
@@ -287,13 +304,16 @@ def _head(r: Listing) -> Iterator[str]:
     yield ("Each figure is a yearly return beyond the comparison of the job, after costs, in percentage points. The range says where the "
            "true one lies 9 times in 10, if the settings are right. The parts on the line below a figure add up to it:")
     s = r.settings
-    yield (f"  development   its result there; a year of it counts {s.development_year:g} of an unseen one")
+    yield (f"  development   the weakest of its results there: as built, at dearer costs, filled one bar late, and the median of its nearby "
+           f"settings; a year of it counts {s.development_year:g} of an unseen one")
     yield "  picked        taken off, because the best of many tries looks good by luck"
     yield "  its signals   the start they give it before its own years count"
     yield "  final test, paper   what came later, once it may be read"
     if any(claim in RISK_APART for claim in r.jobs):
         yield (f"For return and lower risk the figure holds what the strategy's swings are worth: smaller ones than the mix's are worth "
                f"some return, larger ones cost some. Return counts {s.return_weight:g} times as much as risk.")
+    yield ("Weaknesses are what the checks before the final test held against a strategy. Those that say something of its result count in the "
+           "figure through the weakest result. Unseen years too short to show an edge take nothing off.")
     yield ""
 
 
@@ -301,6 +321,10 @@ def _why(s: Strategy, e: Expected) -> str:
     names = {"development": "development", "picked": "picked", "support": "its signals", "test": "final test", "paper": "paper"}
     shown = [f"{names[p]} {_points(e.parts[p])}" for p in PARTS if p not in ("test", "paper") or e.parts[p]]
     return "From " + ", ".join(shown) + "."
+
+
+def _listed(words: Sequence[str]) -> str:
+    return words[0] if len(words) == 1 else f"{', '.join(words[:-1])} and {words[-1]}"
 
 
 def _change(s: Strategy, settings: Settings) -> str:
@@ -322,10 +346,24 @@ def _strategy(place: int, row: Row, settings: Settings) -> Iterator[str]:
     if main.test[0]:
         swings = f"; its swings there were worth {_points(s.sides['risk'].test[1])}" if "risk" in s.sides and s.sides["risk"].test[0] else ""
         yield f"         Final test: {_points(main.test[1])} {BEYOND[s.claim]}, over {_stretch(main.test[0])}{swings}."
-    text = (f"Development: {_points(main.development[1])} a year as the average of {s.settings} settings, {_points(s.submitted)} as submitted"
-            if s.settings > 1 else f"Development: {_points(s.submitted)} a year; only one setting is on record")
-    text += f", {_points(s.dear)} at twice the costs" if s.dear is not None else ", not known at twice the costs"
-    if "risk" in s.sides:
+    yield f"         Weaknesses: {', '.join(s.weaknesses) or 'none'}."
+    if s.missing:
+        yield (f"         An older evaluation stopped before {_listed([GATE_WORDS[g] for g in s.missing])}, so more may count against it. A new one "
+               f"adds that, and ends a paper account that follows it: research evaluate --strategy {s.strategy_id} --no-holdout")
+    lowest = None if s.copies else min(s.versions, key=s.versions.get)
+    words = {**{name: name for name in s.versions}, NEAR: f"the median of {s.settings} nearby settings"}
+    rest = [f"{_points(v)} {words[name]}" for name, v in s.versions.items() if name != lowest]
+    if s.copies:                                  # each copy counts by its own weakest result, which need not be the same version
+        weakest = main.development[1] + (s.sides["risk"].development[1] if s.claim == LOWER_RISK else 0)
+        text = f"Development: {_points(weakest)} a year, the average of each copy's weakest result; averages of the copies: {', '.join(rest)}"
+    else:
+        text = f"Development: {_points(s.versions[lowest])} a year {words[lowest]}" + (f", the weakest result; {', '.join(rest)}" if rest else "")
+    if gone := [name for name in (DEAR, LATE, NEAR) if name not in s.versions]:
+        text += f". Not known: {', '.join(gone)}"
+    if s.claim == LOWER_RISK:
+        text += ". Each holds what its swings beside the mix's are worth"
+        text += " (counted as 0 where an older record does not hold them)" if s.older else ""
+    elif "risk" in s.sides:
         text += f". Its swings beside the mix's are worth {_points(s.sides['risk'].development[1])}"
         text += " (counted as 0 where an older record does not hold them)" if s.older else ""
     yield f"         {text}."
@@ -340,10 +378,13 @@ def _strategy(place: int, row: Row, settings: Settings) -> Iterator[str]:
     yield f"         Share of the money, were it split by expected result: {row.share:.0%}."
 
 
+def _left_out(r: Listing) -> str:
+    return ", ".join(f"{n} {words}" for n, words in ((r.faults, "with a fault"), (r.waiting, "without an evaluation")) if n)
+
+
 def report(r: Listing) -> Iterator[str]:
     if not r.jobs and not r.apart and not r.unranked:
-        yield (f"No strategy of the {r.store} store has passed the checks on development data"
-               + (f"; {r.others} did not." if r.others else "."))
+        yield f"No strategy of the {r.store} store can be ranked{f': {left}' if (left := _left_out(r)) else ''}."
         return
     yield from _head(r)
     for claim, rows in r.jobs.items():
@@ -358,10 +399,10 @@ def report(r: Listing) -> Iterator[str]:
         yield "Beyond a limit of yours, so not ranked:"
         yield from (f"  {s.strategy_id}  {'; '.join(why)}  | {_line(s.spec.get('title'))}" for s, why in r.apart)
     if r.unranked:
-        yield "Passed on development, but not ranked:"
+        yield "Without a fault, but not ranked:"
         yield from (f"  {sid}: {_line(why)}" for sid, why in sorted(r.unranked.items()))
-    if r.others:
-        yield f"Not listed: {r.others} more, which did not pass the checks on development data."
+    if left := _left_out(r):
+        yield f"Not listed: {left}."
     if r.closed:
         yield f"The final tests of {r.closed} of the listed strategies are not opened. Nothing of those years was read."
     if not r.new_days:

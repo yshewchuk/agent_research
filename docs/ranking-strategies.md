@@ -5,11 +5,20 @@ which one gets a final test, and which has earned more trust on paper. It is for
 reads it, and it decides nothing.
 
     research strategies rank                    # the real store
+    research strategies rank --store intraday   # the five-minute track
     research strategies rank --cards-only       # run nothing: near-copies and worst days are then not known
     research strategies rank --check FOLDER     # does the order hold up where the truth is known? (below)
 
-Only strategies that passed the first five checks of the [evaluator](evaluation.md) are listed, in one list for each job they claim.
-The others are counted.
+Every strategy without a [fault](evaluation.md#faults-and-weaknesses) is listed, in one list for each job it claims. Those with a fault, and
+those without an evaluation, are counted. The **weaknesses** that the evaluator found stand beside each strategy in a few words. Those that
+say something of its result (dearer costs, late fills, nearby settings) count in its figure through the weakest result, below. Unseen years
+too short to show its edge, or a family without a final test left, take nothing off.
+
+The near-copies and the worst days take a run of every strategy listed, so a first list can take long: most of that is the strategies' own
+code, one decision a day. `--parallel N` (default 3) runs that many side by side. What each held and its worst day are then kept in the
+instance's `cache/strategy_holdings/` (`engine/ranking/kept_runs.py`), and the next list runs only what is new. A kept run is used again only
+for the same strategy, signals, cap, data, costs, account rules, sandbox and engine code: after a change of any of them the strategy is run
+anew. The list is the same either way.
 
 ## The expected result
 
@@ -20,10 +29,22 @@ strategy's own measures. Under each figure stand its parts, which add up to it.
 
 | Part | What it is |
 |---|---|
-| **development** | the result after costs, as the average over the settings on record: the submitted one and those of the evaluator's nearby-parameters check. The best one is never used alone. A year counts `w` |
+| **development** | the weakest of four results after costs: as built, at the dearer costs the evaluator judges by (twice the normal ones), filled one bar late, and the median of its nearby settings. The same for every strategy. A year counts `w` |
 | **picked** | taken off, because the best of many tries looks good by luck. It is a share of what the best of so many lucky tries would show. The tries are those of the developer's session and those behind its signals |
 | **its signals** | the start a strategy has before its own years count. It is expected to reach a share of what its signals could earn together: the root of the sum of their squared [expected strengths](ranking.md). So strong signals start it higher, two independent ones higher than one, and near-copies count as one |
 | **final test, paper** | every unseen year at full weight, as one running total. The final test counts only where its release is recorded |
+
+**The weakest result.** A strategy whose edge hangs on cheap fills, on speed or on one exact setting shows it in one of the four, and that one
+counts. The median stands for the settings of the evaluator's nearby-parameters check, so one odd neighbour decides nothing. A setting whose
+run broke off counts as the lowest among them. For lower risk each of the four is the return and the worth of the swings together. For
+return the swings are recorded as built only.
+
+**Older evaluations.** Until 30 December 2026 an evaluation stopped at the first check that failed. The ranking then uses what is there: the
+weakest of the results on record. The list names what is missing, and the command that adds it:
+`research evaluate --strategy ID --no-holdout`. A new evaluation ends a paper account that follows the strategy, which then
+[starts again](paper-trading.md#following-a-strategy-without-approving-it). A strategy whose evaluation was
+[stopped by the machine](evaluation.md#a-run-stopped-by-the-machine) has no place until it is evaluated again. If that happened in its final
+test, it is ranked by its development side.
 
 `caution` is the number of years that the start is worth. It keeps a strategy with a short record close to its start. The start knows
 nothing of costs: a signal that is real but too dear to trade starts a strategy too high, until its own years pull it down.
@@ -51,11 +72,12 @@ much as risk (`return_weight`). Swings come back year after year and profits muc
 signals about volatility or volume support the risk. Where such a card has no judgment by today's rule, its strength [may read too high](ranking.md#what-is-read). They reach the risk part only,
 where the start is worth one year.
 
-Beside the figure stand the result at twice the costs, the worst fall, the worst day, and how much the strategy trades. These do not
+Beside the figure stand all four development results, the worst fall, the worst day, and how much the strategy trades. The last three do not
 move it. The worst day is that of development and paper, since a final test records none. You can set a limit on three of them in `config/data.yaml`. A strategy beyond a limit is listed apart, and so is one whose
 figure is not known. The defaults hold no limit.
 
-**Near-copies** stand together and count once, by their average, with the largest number of tries among them. They are found as
+**Near-copies** stand together and count once, by their average, with the largest number of tries among them. The development result is
+then the average of each copy's weakest one, and the list says so. Near-copies are found as
 [`research strategies similar`](evaluation.md#similar-submissions) finds them, by what they hold, inside one job. The same strategy at half
 the size holds different weights, so it is not found.
 
@@ -71,8 +93,10 @@ release of that strategy's own test:
 - Older evaluations hold no block of figures: their test is read from its one check, which has the same return over the mix but not the
   swings, so nothing is counted for the risk (about 0.8 points a year, for a mix that earns 8% and swings a fifth larger or smaller than its
   own). For another job than return such a record lacks the figure, and the strategy is named apart with that reason.
-- Of an evaluation, only the first five checks and the development figures count. Its verdict does not, since a test decides it.
-- Strategies are run again only on their session's own copy of the data, which ends at the cap.
+- Of an evaluation, only the first five gates and the development figures count. Its verdict does not, since a test decides it. A fault that
+  the final test found takes the strategy off the list, once the release is recorded.
+- Strategies are run again only on their session's own copy of the data, which ends at the cap. What is kept of a run comes from that copy
+  alone, and so does its name.
 - A strategy's signals are ranked beside those that were measured on no later day than its cap. Their [new days](ranking.md#new-days) count
   only if `holdout_last_day` in `config/evaluation.yaml` is set and lies before all of them. Without it a coming test would run through
   those days. The list says so. A signal that could not be measured has no new days and is passed over.
@@ -113,7 +137,7 @@ Ranges come from drawing whole markets again, since strategies of one market sha
 nothing of a job. The benchmark holds no final test and no paper account, so the check covers only the development side of the formula.
 Nothing in the folder is changed.
 
-**What it said on 120 made-up markets with simulated developers** (`tests/study_rank_strategies.py bench`, two seeds, no model): the list did
+**What it said on 120 made-up markets with simulated developers** (`tests/study_rank_strategies.py bench`, two seeds, no model), when it still counted the average of the settings: the list did
 not beat the simple orders. Rank correlation with what came later, 90% ranges in brackets:
 
 | | This list | Development alone | Evidence check alone |
@@ -124,11 +148,32 @@ not beat the simple orders. Rank correlation with what came later, 90% ranges in
 | falling markets, all 16 | 0.73 (0.40 to 0.91) | 0.64 (0.28 to 0.85) | 0.02 (-0.37 to 0.43) |
 
 Over all return strategies the list is worse than the development result alone by 0.03 (0.01 to 0.06). Among those that passed, which is what the
-list holds, no difference can be told from luck. The gap comes mostly from the price of the risk, since what came later is the return
+list held then, no difference can be told from luck. The gap comes mostly from the price of the risk, since what came later is the return
 alone here: without it the list is about level (0.83). The start from the signals makes no difference for return (0.80 without it). For
 steady growth and falling markets the order is lower without it (0.52 and 0.60), on too few strategies to be sure. Effects do not fade in these
 markets, development is long and few versions are tried, so the development result is about as good as it can be. The settings were left as
 they are: they are not to be fitted to the markets of one benchmark.
+
+**Before and after 30 December 2026** (`tests/study_rank_strategies.py weakest`, no model). Until then the list held only strategies that passed
+every check, and its development result was the average of the submitted and the nearby settings. Now it holds every strategy without a
+fault, by the weakest result. Simulated developers handed in 127 return strategies on 51 made-up markets. They went through the real
+gates 1 to 5 and were then measured on 5,000 later days. 56 were worthless: they earned nothing over their mix there, or less. 90% ranges in brackets:
+
+| | Now: weakest result | Before: average of the settings | Difference |
+|---|---|---|---|
+| order, all 127 | **0.77** (0.66 to 0.83) | 0.68 (0.53 to 0.77) | +0.09 (0.01 to 0.20) |
+| order, the 59 that passed every check | 0.51 (0.33 to 0.66) | 0.52 (0.34 to 0.68) | -0.01 (-0.05 to 0.03) |
+| the first ten of each list, a year later on | +9.0 points | +9.0 points | 0.0 (-0.8 to 1.1) |
+| worthless ones among those ten | 0 | 0 | 0 |
+
+So the order is not worse, although the list now holds the worthless ones too: 4 of the 59 that passed every check were worthless, and 52 of the
+other 68. They stand low: 3 of the 56 are in the upper half of the list, where the average put 6. The gain over the average comes from
+strategies that are too dear to trade, which the average could not tell. The 14 with the weakness "dearer costs" lost 2.6 points a year
+later on, and the other 113 gained 3.1. The markets have the same limits as above: effects do not fade, and few versions are tried.
+
+For the other jobs nothing can be said yet. 30 more markets gave 12 lower-risk strategies on only 6 markets. All 12 were calmer than their mix later
+on, and neither list put them in the order of how much calmer: -0.52 (-0.94 to 0.37) now, -0.49 (-0.87 to 0.46) before. The difference is
+-0.03 (-0.25 to -0.01), on too few markets to go by. Steady growth and falling markets were not measured.
 
 ## The settings
 
@@ -145,10 +190,10 @@ equal results sharing one rank.
 | | Order | Off | Too high | In range |
 |---|---|---|---|---|
 | **the defaults** | 0.39 | 0.21 | +0.03 | 95% |
-| `development_year` 0.25 / 1 (default 0.5) | 0.39 / 0.38 | 0.21 / 0.23 | -0.03 / +0.10 | 95% / 88% |
+| `development_year` 0.25 / 1 (default 0.5) | 0.39 / 0.38 | 0.21 / 0.23 | -0.03 / +0.09 | 95% / 88% |
 | `caution` 5 / 20 (default 10) | 0.38 / 0.41 | 0.23 / 0.21 | +0.09 / -0.03 | 97% / 90% |
-| `picked` 0 / 1 (default 0.5) | 0.40 / 0.37 | 0.23 / 0.21 | +0.12 / -0.06 | 94% / 93% |
-| `support` 0 / 0.5 (default 0.3) | 0.35 / 0.41 | 0.22 / 0.22 | -0.07 / +0.10 | 92% / 95% |
+| `picked` 0 / 1 (default 0.5) | 0.40 / 0.37 | 0.23 / 0.21 | +0.11 / -0.06 | 94% / 93% |
+| `support` 0 / 0.5 (default 0.3) | 0.35 / 0.41 | 0.22 / 0.22 | -0.07 / +0.09 | 92% / 95% |
 | the development result alone | 0.34 | | | |
 | the signals alone | 0.33 | | | |
 

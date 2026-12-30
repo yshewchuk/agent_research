@@ -1,6 +1,6 @@
 # Paper trading
 
-The owner can follow a strategy on paper once it has passed the first five gates of the [evaluator](evaluation.md), whether or not it has had its final test. The engine records what the strategy would have held and traded, one session at a time. No account places orders.
+The owner can follow any strategy on paper in which the [evaluator](evaluation.md) found no [fault](evaluation.md#faults-and-weaknesses), whatever its weaknesses, and whether or not it has had its final test. The engine records what the strategy would have held and traded, one session at a time. No account places orders.
 
 ```sh
 uv run research paper update    # record the sessions that are missing
@@ -35,11 +35,11 @@ uv run research paper unfollow str-0001 --reason "Finished observing this rule"
 
 Use `paper update` and `paper show` as usual. The **Forward tracking** section has no trades to place. It shows separate results and how many sessions were recorded in time. Even before the first observation it gives a planning estimate from development. For `return` this is how long it might take to distinguish the edge from zero. For the other claims it is the share of resampled histories that met the claim's rules. A good record cannot approve a strategy, change a verdict, release a holdout or give a family another test.
 
-The latest evaluation must have passed all five gates through evidence. This covers `holdout_not_released`, a family with `no_tests_left`, and `tested`, whatever the test showed. Falling short at the evidence gate does not qualify, and neither does a fault found in the test, a test with too few declines, or a holdout that was released for an evaluation that never finished.
+The latest evaluation must have found no fault. This covers `holdout_not_released` with any weaknesses and `tested` whatever the test showed. It also covers [older records](evaluation.md#records-from-before-these-rules) that say `rejected` or `insufficient_evidence` for a mere weakness. A fault does not qualify, before the final test or in it. Neither does an evaluation that [the machine stopped](evaluation.md#a-run-stopped-by-the-machine), before the final test or in it, or a holdout that was released for an evaluation that was never recorded.
 
 The first decision is on the first exchange session **after both** the day following began in New York and the evaluation's last holdout day. It starts in cash. Earlier prices are available as history. The engine makes no earlier decisions, computes no earlier account results and takes the comparison weights from the development audit. Forward failures omit raw strategy and signal messages because those can echo earlier data.
 
-Stopping leaves the record as it stands. Starting again opens a fresh account and never fills the gap. A new evaluation or a recorded holdout release also ends an observation. If a later holdout overlaps the period, the page withholds that history. A new period can still start after the latest end date reserved by any evaluation. So a strategy that was followed before its final test can be followed again after it, in a new account that starts in cash after the last day of the test. The earlier observations stay separate.
+Stopping leaves the record as it stands. Starting again opens a fresh account and never fills the gap. A new evaluation, even one that only adds the figures an older one lacks, or a recorded holdout release also ends an observation. If a later holdout overlaps the period, the page withholds that history. A new period can still start after the latest end date reserved by any evaluation. So a strategy that was followed before its final test can be followed again after it, in a new account that starts in cash after the last day of the test. The earlier observations stay separate.
 
 ## Five-minute strategies
 

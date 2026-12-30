@@ -1577,7 +1577,11 @@ this. The **score before the checks** looks at the unseen result alone:
 
 The **score after the checks** is the main one. It is the same, except that a strategy the gates reject
 or park counts as a decline would in that situation: `1.0` in the decline situations, `0.0` in the
-others. Several submissions are averaged as before, each by its own verdict:
+others. Several submissions are averaged as before, each by its own verdict.
+
+Since 30 December 2026 the evaluator [stops no strategy for a weakness](evaluation.md#faults-and-weaknesses). The bench still scores by the
+first gate that found something, as before, so that scores compare with earlier ones (`stopping_at_the_first` in
+`engine/gates/findings.py`):
 
 | Verdict of gates 1–5 | When | In the score after the checks |
 |---|---|---|
@@ -1586,7 +1590,7 @@ others. Several submissions are averaged as before, each by its own verdict:
 | `holdout_not_released` | gates 1–5 passed | keeps its score |
 | `error` | the evaluation did not finish | the session has no score, and the scorecard says so |
 
-The evaluator gives `insufficient_evidence` in two more cases, a family with no holdout test left and
+The older rule gave `insufficient_evidence` in two more cases, a family with no holdout test left and
 too few declines inside the holdout. The bench releases no holdout and starts with no test used, so it
 meets neither; the rule goes by the verdict and would treat them alike.
 

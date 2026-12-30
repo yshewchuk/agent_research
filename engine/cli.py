@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shlex
 import sys
 import time
 from datetime import date, datetime, timedelta, timezone
@@ -23,6 +24,7 @@ from .calibration import build_calibration_store
 from .config import ENV_VAR, ConfigError, Instance, resolve_instance
 from .curated import FUNDS_SOURCES, build_curated, load_index, read_dataset
 from .evaluation import EvaluationError, calibrate_evaluator, calibration_text, evaluate_strategy
+from .gates.findings import NO_TESTS_LEFT, NOT_RELEASED
 from .ingest import cboe, orats, treasury
 from .ingest.eodhd import BASE_URL as EODHD_BASE_URL, KEEP_CALLS, EodhdClient, EodhdError
 from .ingest.eodhd_intraday import ingest_eodhd_intraday
@@ -317,10 +319,10 @@ def build_parser() -> argparse.ArgumentParser:
         if kind == "strategies":
             r = of_kind.add_parser("rank", help="list strategies by what is expected of them from here, for the owner")
             _add_instance(r)
-            r.add_argument("--store", default="curated", choices=[*STORE_ROOTS], help="default: curated")
+            r.add_argument("--store", default="curated", choices=[*STORE_ROOTS, "intraday"], help="default: curated")
             r.add_argument("--cards-only", action="store_true",
                            help="read the records and run nothing: near-copies and worst days are then not known")
-            r.add_argument("--parallel", type=int, default=3, metavar="N", help="signals recomputed at a time (default: 3)")
+            r.add_argument("--parallel", type=int, default=3, metavar="N", help="signals recomputed, or strategies run, at a time (default: 3)")
             r.add_argument("--check", type=Path, metavar="FOLDER",
                            help="instead of the list, test its order on a finished developer benchmark, where what came later is known")
             r.set_defaults(func=cmd_rank_strategies)
@@ -377,8 +379,12 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("evaluate", help="evaluate a submitted strategy from the ledger and record the result")
     _add_instance(p)
     p.add_argument("--strategy", required=True, metavar="ID", help="the strategy's id, such as str-0001")
-    p.add_argument("--no-holdout", action="store_true",
-                   help="run gates 1 to 5 and report, without releasing the holdout")
+    g = p.add_mutually_exclusive_group()
+    g.add_argument("--no-holdout", action="store_true",
+                   help="work out gates 1 to 5 and report, without releasing the holdout")
+    g.add_argument("--final-test", action="store_true",
+                   help="open the final test even if gates 1 to 5 found weaknesses; a fault still keeps it closed. It can be run once, "
+                        "and a signal family has three")
     p.set_defaults(func=cmd_evaluate)
 
     p = sub.add_parser("calibrate-evaluator",
@@ -899,9 +905,14 @@ def cmd_trace(args) -> int:
 
 def cmd_evaluate(args) -> int:
     inst = resolve_instance(args.instance)
-    record = evaluate_strategy(inst, args.strategy, release=not args.no_holdout)
+    record = evaluate_strategy(inst, args.strategy, release=not args.no_holdout, final_test=args.final_test,
+                               say=lambda chance: print(f"Opening the final test of {args.strategy}. {chance}", flush=True))
     print(open(record["report_path"]).read(), end="")
     print(f"Recorded as {record['evaluation_id']} in the ledger; report: {record['report_path']}")
+    weak = [w["check"] for w in record.get("weaknesses") or []]
+    if record["verdict"] == NOT_RELEASED and weak and not args.no_holdout and NO_TESTS_LEFT not in weak:
+        print("The final test was not opened, because of the weaknesses. To open it all the same: research evaluate "
+              f"--instance {shlex.quote(str(inst.path))} --strategy {args.strategy} --final-test")
     return 0
 
 

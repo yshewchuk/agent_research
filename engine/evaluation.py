@@ -14,8 +14,10 @@ Evaluating a strategy (`evaluate_strategy`):
    from their stored code on exactly the bars of the market it is run on.
 4. The holdout's length is counted from the store's calendar (day numbers for a disguised
    store, the market-days calendar for the real one) without loading any prices.
-5. `engine.gates.evaluate` runs gates 1 to 5. Only if they all pass does it call the release
-   function, which exists only inside this evaluation: it first commits a holdout record keyed
+5. `engine.gates.evaluate` works out gates 1 to 5. What they find is a fault, which rejects the strategy, or a
+   weakness, which is recorded (engine/gates/findings.py). Only for a strategy without a fault does it call the release
+   function, and for one with a weakness only when the owner ordered the final test (`final_test`). That function
+   exists only inside this evaluation: it first commits a holdout record keyed
    by the spec's checksum to the ledger (refused if one exists), and only then loads the bars
    up to the holdout's last day. If the process dies after that commit, the holdout still
    counts as used. The signals are then recomputed on the longer history and on histories cut
@@ -56,9 +58,11 @@ import math
 import secrets
 import shutil
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
+from functools import partial
 
 import numpy as np
 import pandas as pd
@@ -67,14 +71,16 @@ import yaml
 from . import confirmation, intraday, stock_groups
 from .cache import Cache
 from .config import ConfigError, Instance
-from .gates import (CLAIMS, FUNDS_CHECK, GATES, NO_TESTS_LEFT, RISK_CHECK, TOO_FEW_DECLINES, CannotJudge, HoldoutRejected,
-                    Subject, Timing, claim_of, evaluate, in_store, render, resolve_settings)
+from .gates import (CLAIMS, FUNDS_CHECK, GATES, NO_TESTS_LEFT, NOT_RELEASED, RISK_CHECK, TOO_FEW_DECLINES, CannotJudge, HoldoutRejected,
+                    Subject, Timing, claim_of, evaluate, in_store, read, read_verdict, render, resolve_settings)
 from .gates.calibration import run_calibration
 from .gates.claims import DESCRIBED, RETURN, figure_lines
 from .gates.core import FIVE_MINUTE_CLAIM, apart, days_of
 from .gates.plain_rule import plain_lines
+from .gates.report import chance_line
 from .gates.risk import checked, lines as risk_lines
 from .gates.settings import SESSIONS
+from .gates.tested import ERROR
 from .groups import by_fund, table
 from .ingest.market_days import MANIFEST_KEY as MARKET_DAYS_KEY
 from .ledger import Ledger, LedgerError
@@ -93,6 +99,7 @@ from .sim.sandboxed import sandbox_factory
 from .sim.schedule import ScheduleError, read_schedule
 from .simconfig import simulator_settings
 from .sources import discount, discount_factor, idea_behind
+from .stops import NotFinished, Stopped, is_limit, last_try, stopped, twice, unless_stopped
 from .storage import Storage, open_storage
 from .tools.common import no_later
 from .tools.strategies import build_account, code_checksum
@@ -105,19 +112,22 @@ SIGNAL_CHANGED = "signal_used_later_data"      # the failure category of a signa
 NO_TESTS = "no_tests_left"                     # insufficient evidence: the strategy's family used its tests
 FEW_DECLINES = "too_few_declines"              # insufficient evidence: the market fell too seldom to judge the claim
 OVER_DECLARED = "over_declared_risk"           # the strategy passed the maximum risk it declared
-ERROR = "error"                                # the verdict recorded when an evaluation fails after its release
 
 
 class EvaluationError(Exception):
     """The evaluation was refused or could not be prepared; nothing was released."""
 
 
+class EvaluationNotFinished(EvaluationError):
+    """The machine stopped a run of gates 1 to 5 twice. Nothing was recorded or released, so it can be run again."""
+
+
 # ---------- settings ----------
 
-def evaluation_config(inst: Instance) -> tuple[dict, object, bytes]:
+def evaluation_config(inst: Instance, store: str | None = None) -> tuple[dict, object, bytes]:
     """(the thresholds in force, holdout_last_day or None, the file's bytes) from the
     instance's config/evaluation.yaml. The file is required: the thresholds are frozen there."""
-    settings, last, raw, _ = _config(inst)
+    settings, last, raw, _ = _config(inst, store)
     return settings, last, raw
 
 
@@ -319,8 +329,11 @@ def holdout_span(inst: Instance, storage: Storage, store: str, seen_through, las
 # ---------- the strategy ----------
 
 def awaiting(ledger: Ledger, store: str, cap) -> list[dict]:
-    """Submissions in reach of this run that still lack a verdict, oldest first."""
-    decided = {e["strategy_id"] for e in ledger.evaluations() if e["verdict"] != "holdout_not_released"}
+    """Submissions in reach of this run that an evaluator still has something to do for, oldest first: no evaluation came
+    to its end, or none that found nothing against the strategy could open its final test. One with a fault or a
+    weakness is done, since only the owner may order its test."""
+    decided = {e["strategy_id"] for e in ledger.evaluations() if not (found := read(e)).stopped and (
+        read_verdict(e)[0] != NOT_RELEASED or found.weaknesses)}
     used = {h["checksum"] for h in ledger.holdout_releases()}
     pending = [s for s in ledger.strategies() if s.get("status") == "submitted"
                and s.get("store") == store and no_later(s.get("seen_through"), cap)
@@ -412,9 +425,17 @@ def _signal_values(runner: Runner, codes: dict[str, str], data: JobData, tag: st
         group = (groups or {}).get(sid)
         result = runner.run("signal", code, data, tag=tag, group=group)
         if not result.ok:
-            raise ValueError(f"{sid} could not be recomputed: {(result.error or {}).get('message', '')}"[:300])
+            raise SignalFailed(f"{sid} could not be recomputed: {(result.error or {}).get('message', '')}"[:300], result.error)
         out[sid] = by_fund(np.asarray(result.arrays["signal"], dtype=np.float64), group)
     return out
+
+
+class SignalFailed(ValueError):
+    """A signal's job did not give its values. `stopped` says so where it was the machine (engine/stops.py)."""
+
+    def __init__(self, message: str, error: dict | None = None):
+        super().__init__(message)
+        self.stopped = message if is_limit(error) else None
 
 
 def changed_signals(before: dict, after: dict, market) -> dict[str, dict]:
@@ -430,9 +451,10 @@ def changed_signals(before: dict, after: dict, market) -> dict[str, dict]:
 
 
 def _holdout_changes(runner: Runner, codes: dict, data: JobData, tag: str, groups: dict,
-                     signals: dict, cutoffs: list[int]) -> dict[str, dict]:
+                     signals: dict, cutoffs: list[int], again: bool = False) -> dict[str, dict]:
     """Compare fresh runs ending inside the holdout with the already computed full run.
-    Keep all earlier bars for warm-up. Count each changed bar once across cuts and funds."""
+    Keep all earlier bars for warm-up. Count each changed bar once across cuts and funds.
+    With `again`, a cut whose jobs the machine stopped is tried once more after the others, alone."""
     market = data.market()
     reference = {sid: table(values) for sid, values in signals.items()}
     differing = {sid: np.zeros(len(market), dtype=bool) for sid in codes}
@@ -440,11 +462,20 @@ def _holdout_changes(runner: Runner, codes: dict, data: JobData, tag: str, group
     def shortened(cut):
         return _signal_values(runner, codes, data.truncated(int(market.keys[cut])), tag, groups)
 
+    def compare(cut, values):
+        kept = slice(None, cut + 1)
+        for sid, short in values.items():
+            differing[sid][kept] |= ~same_bars(reference[sid][kept], table(short))
+
+    left = []
     with ThreadPoolExecutor(max_workers=min(len(cutoffs), MAX_PARALLEL)) as pool:
-        for cut, values in zip(cutoffs, pool.map(shortened, cutoffs)):
-            kept = slice(None, cut + 1)
-            for sid, short in values.items():
-                differing[sid][kept] |= ~same_bars(reference[sid][kept], table(short))
+        for cut, values in zip(cutoffs, pool.map(partial(unless_stopped, shortened) if again else shortened, cutoffs)):
+            if isinstance(values, Stopped):
+                left.append(cut)
+            else:
+                compare(cut, values)
+    for cut in left:
+        compare(cut, last_try(shortened, cut))
 
     changed = {}
     for sid, mask in differing.items():
@@ -470,7 +501,7 @@ def _development_check(runner: Runner, codes: dict, data: JobData, tag: str, gro
         return []
     started, cutoffs = time.perf_counter(), _cutoffs(data.market(), 0)
     try:
-        changed = _holdout_changes(runner, codes, data, tag, groups, signals, cutoffs)
+        changed = _holdout_changes(runner, codes, data, tag, groups, signals, cutoffs, again=True)
     except ValueError as e:
         return [{"name": "development_signals_recomputed", "passed": False, "rule": "every signal can be recomputed on "
                  "histories cut inside development", "numbers": {"error": str(e)}}]
@@ -491,7 +522,11 @@ def _in_processes(work: Work):
     def side_by_side(replay, items):
         sent = replay.sent()
         with Processes(work, lambda: None) as processes, ThreadPoolExecutor(parallel) as pool:
-            return list(pool.map(lambda item: processes(apart, sent, item), items))
+            def one(item):
+                # a process that ended early says nothing about the strategy: `evaluate` tries it again
+                found = unless_stopped(processes, apart, sent, item)
+                return (found, None, None) if isinstance(found, Stopped) else found
+            return list(pool.map(one, items))
     return side_by_side
 
 
@@ -581,7 +616,7 @@ class _Sources:
 
 # ---------- evaluating ----------
 
-def _failure_category(failure: dict | None) -> str | None:
+def failure_category(failure: dict | None) -> str | None:
     if not failure:
         return None
     if {"signals_unchanged", "holdout_signals_unchanged", "development_signals_unchanged"}.intersection(failure["checks"]):
@@ -595,7 +630,6 @@ def _failure_category(failure: dict | None) -> str | None:
     if TOO_FEW_DECLINES in failure["checks"]:
         return FEW_DECLINES
     return failure["gate"]
-
 
 
 def _earlier_reviews(ledger: Ledger, strategy_id: str) -> list[dict]:
@@ -645,13 +679,17 @@ def _now() -> str:
 
 def evaluate_strategy(inst: Instance, strategy_id: str, *, release: bool = True, storage: Storage | None = None,
                       runner: Runner | None = None, review: dict | None = None, side_by_side=None,
-                      for_report: bool = True) -> dict:
+                      for_report: bool = True, final_test: bool = False, say: Callable[[str], None] | None = None) -> dict:
     """Evaluate a submitted strategy and record the result. Returns the evaluation record
-    (with `report_path`). With release=False, gates 1 to 5 run and nothing is released.
+    (with `report_path`). With release=False, gates 1 to 5 run and nothing is released. With release=True the
+    holdout is released for a strategy with neither a fault nor a weakness, and with `final_test`, the owner's order
+    for this strategy, for one with weaknesses too. `say` is told what the test can show before it is opened.
     `side_by_side` and `for_report` are those of `engine.gates.evaluate`: the bench scores with them.
 
     Raises EvaluationError, writing nothing, when the spec fails its integrity check, its
-    holdout was released before, or the evaluation cannot be prepared."""
+    holdout was released before, the evaluation cannot be prepared, or the machine stopped a run of gates 1 to 5 twice."""
+    if final_test and (review is not None or not release):
+        raise ValueError("only the owner orders a final test, and it needs a release")
     started, clock = _now(), time.perf_counter()
     ledger = Ledger(inst.ledger_dir)
     # a release recorded under the checksum the spec states refuses at once, before any check
@@ -737,8 +775,12 @@ def evaluate_strategy(inst: Instance, strategy_id: str, *, release: bool = True,
 
     tag = f"evaluate-{strategy_id}-{secrets.token_hex(4)}"     # this evaluation's own jobs, and no other's
     try:
-        dev_data, _ = signal_data(ledger, codes, dev, storage, runner, tag)
-        dev_signals = _signal_values(runner, codes, dev_data, tag, **ranked)
+        dev_data, _ = twice(signal_data, ledger, codes, dev, storage, runner, tag)
+        dev_signals = {}
+        for sid in codes:
+            dev_signals.update(twice(partial(_signal_values, runner, {sid: codes[sid]}, dev_data, tag, **ranked)))
+    except NotFinished as e:
+        raise EvaluationNotFinished(str(e)) from None
     except ValueError as e:
         raise EvaluationError(f"{e}; the strategy cannot be run on its development data") from None
     stand_ins = read_stand_ins(code)
@@ -820,6 +862,8 @@ def evaluate_strategy(inst: Instance, strategy_id: str, *, release: bool = True,
             full_data, _ = signal_data(ledger, codes, full, storage, runner, tag)
             full_signals = _signal_values(runner, codes, full_data, tag, **ranked)
         except ValueError as e:
+            if stopped(e) is not None:           # by the machine: `evaluate` records the test as not finished
+                raise
             raise HoldoutRejected({"name": "signals_recomputed", "rule": "every signal can be recomputed on the "
                                    "history up to the holdout's last day", "numbers": {"error": str(e)}}) from None
         changed = changed_signals(dev_signals, full_signals, development.market)
@@ -834,6 +878,8 @@ def evaluate_strategy(inst: Instance, strategy_id: str, *, release: bool = True,
             try:
                 changed = _holdout_changes(runner, codes, full_data, tag, groups, full_signals, cutoffs)
             except ValueError as e:
+                if stopped(e) is not None:
+                    raise
                 raise HoldoutRejected({"name": "signals_recomputed", "rule": "every signal can be recomputed "
                                        "on histories cut inside the holdout", "numbers": {"error": str(e)}}) from None
             finally:
@@ -868,14 +914,18 @@ def evaluate_strategy(inst: Instance, strategy_id: str, *, release: bool = True,
                               constraints=local["constraints"],
                               starting_cash=local["starting_cash"], holdout_bars=holdout_bars,
                               benchmark_fund=local["benchmark_fund"], side_by_side=side_by_side and each_closed or replays,
-                              for_report=for_report)
+                              for_report=for_report, despite_weaknesses=final_test,
+                              before_release=say and (lambda gates: say(chance_line(gates, settings, claim_of(spec)))))
     except Exception as exc:
         if isinstance(exc, CannotJudge) and state["released"] is None:
             raise EvaluationError(f"the claim {claim_of(spec)} of {strategy_id} cannot be judged: {exc}") from None
+        if state["released"] is None and (isinstance(exc, NotFinished) or stopped(exc) is not None):
+            raise EvaluationNotFinished(str(exc if isinstance(exc, NotFinished) else NotFinished(stopped(exc)))) from None
         if state["released"] is not None:
             # the holdout is spent: what happened is recorded, then the error goes on
             record.update(verdict=ERROR, failure_category=ERROR, failure=None, report=None, thresholds=settings,
                           holdout_released=True, release=state["released"], error=f"{type(exc).__name__}: {exc}"[:500],
+                          stopped=stopped(exc),
                           finished=_now(), seconds=time.perf_counter() - clock)
             record["holdout"].update(state["holdout"] or {})
             _write(inst, ledger, record, None)
@@ -891,8 +941,8 @@ def evaluate_strategy(inst: Instance, strategy_id: str, *, release: bool = True,
     if evaluation.plain_rule:
         record["plain_rule"] = evaluation.plain_rule
     first = evaluation.measured_from
-    record.update(verdict=evaluation.verdict, failure_category=_failure_category(evaluation.failure),
-                  failure=evaluation.failure, report=report, figures=evaluation.figures, thresholds=evaluation.settings,
+    record.update(verdict=evaluation.verdict, failure_category=failure_category(evaluation.failure),
+                  failure=evaluation.failure, weaknesses=evaluation.weaknesses, report=report, figures=evaluation.figures, thresholds=evaluation.settings,
                   maximum_risk=_risk_days(evaluation.maximum_risk, development.market.label, state["label"]),
                   holdout_released=evaluation.holdout_released, release=state["released"],
                   measured_from={**described(development.market, first, dev_signals, stand_ins, funds),
@@ -1042,6 +1092,8 @@ def calibrate_evaluator(inst: Instance, store: str, *, n: int = 200, seed: int =
     `holdout_share` of those development bars, so no bar after the cap is ever read and no
     strategy's holdout is touched. The known-good strategy runs on its made-up planted market.
     Writes a JSON and a text report under reports/calibration/ and returns the JSON's content."""
+    from .ranking.strategies import figure_of, settings_of       # here, since the ranking reads evaluations
+
     if store not in STORE_ROOTS:
         raise ConfigError(f"store must be one of: {', '.join(STORE_ROOTS)}")
     if not 0 < holdout_share < 1:
@@ -1063,7 +1115,7 @@ def calibrate_evaluator(inst: Instance, store: str, *, n: int = 200, seed: int =
     started = _now()
     result = run_calibration(inputs, inner_cap, n=n, seed=seed, settings=settings, constraints=local["constraints"],
                              starting_cash=local["starting_cash"], benchmark_fund=local["benchmark_fund"],
-                             holdout_diagnostic=True, workers=workers)
+                             holdout_diagnostic=True, workers=workers, ranked=partial(figure_of, settings_of(inst)))
     report = {
         "store": store, "store_cap": cap if isinstance(cap, int) else cap.isoformat(), "n": n, "seed": seed,
         "development_bars": bars, "calibration_cap_bar": inner_cap, "calibration_holdout_bars": bars - inner_cap,
@@ -1086,6 +1138,10 @@ def _share(x) -> str:
     return "-" if x is None else f"{100 * x:.1f}%"
 
 
+def _points(x) -> str:
+    return "-" if x is None else f"{100 * x:+.1f}"
+
+
 def calibration_text(report: dict) -> str:
     s = report["summary"]
     r = s["random"]
@@ -1096,19 +1152,19 @@ def calibration_text(report: dict) -> str:
         f"{report['calibration_holdout_first_day']}; nothing after the store's cap {report['store_cap']} was read.",
         f"Random strategies: {r['n']}, seed {report['seed']}; {report['seconds']:.0f} s",
         "",
-        "Share of random strategies stopped at each gate. A final test stops nothing: at the holdout this counts those whose",
-        "result does not clear the bar, which is what the calibration measures.",
+        "The random strategies have no edge. Share of them by the first gate that found a weakness or a fault; nothing stops there.",
+        "At the holdout this counts those whose result does not clear the bar. Only a strategy without a weakness is run on it here.",
     ]
     lines += [f"  {gate}: {_share(share)}" for gate, share in r["stopped_at"].items()]
     passed = r.get("passed_gate")
     if passed:
-        lines += ["", f"Random strategies (no edge) passing each gate, of {passed['n']}:"]
+        lines += ["", f"Random strategies with nothing against them up to and including each gate, of {passed['n']}:"]
         lines += [f"  {gate}: {passed[gate]}" for gate in GATES]
         lines.append(f"  whole chain: {passed['whole_chain']}")
     lines += ["", "Share of random strategies by verdict:"]
     lines += [f"  {verdict}: {_share(share)}" for verdict, share in r["verdicts"].items()]
     if r["failed_checks"]:
-        lines += ["", "Failed checks (a strategy can fail several): "
+        lines += ["", "Weaknesses and faults at that first gate (a strategy can have several): "
                   + ", ".join(f"{k} {v}" for k, v in sorted(r["failed_checks"].items()))]
     fp = s["false_pass"]
     lines += ["", "Measured rates next to their targets (95% Wilson interval):"]
@@ -1120,7 +1176,7 @@ def calibration_text(report: dict) -> str:
                      f"{_share(low)} to {_share(high)}; target at most {target}"
                      + ("" if item["consistent"] is None else f"; consistent: {'yes' if item['consistent'] else 'NO'}"))
 
-    rate("reaching the holdout", fp["reach_holdout"])
+    rate("without a weakness or a fault in gates 1 to 5", fp["reach_holdout"])
     rate("clearing the holdout's bar", fp["pass_overall"])
     if "family_bound" in fp:
         fb = fp["family_bound"]
@@ -1128,14 +1184,22 @@ def calibration_text(report: dict) -> str:
                      f"{_share(fb['at_most'])} of the time (alpha_holdout {fb['alpha_holdout']:g})")
     for name, item in fp["diagnostics"].items():
         rate(name.replace("_", " "), item)
+    if rank := s.get("ranked"):
+        clean, good = rank["spotless"], rank["known_good"]
+        lines += ["", "Where `research strategies rank` would put them, by its figure in percentage points a year, from development alone:",
+                  f"  random strategies (no edge), {rank['n']}: half are below {_points(rank['median'])}, the best tenth starts at "
+                  f"{_points(rank['best_tenth_from'])}, the highest has {_points(rank['highest'])}; {rank['above_zero']} are above zero",
+                  f"  those of them without a weakness, {clean['n']}: {', '.join(map(_points, clean['figures'])) or '-'}",
+                  f"  the known-good strategy: {_points(good)}; {rank['above_known_good'] if good is not None else '-'} random ones stand above it",
+                  "  planted flaws: " + ", ".join(f"{name} {_points(x)}" for name, x in rank["flaws"].items())]
     lines += ["", "Planted flaws:"]
     for name, f in s["flaws"].items():
-        lines.append(f"  {name}: {f['verdict']} at {f['stopped_at']} (expected {f['expected_gate']}); caught where "
-                     f"expected: {'yes' if f['caught_where_expected'] else 'NO'}")
+        lines.append(f"  {name}: {f['verdict']}, first caught by {f['stopped_at']} ({', '.join(f['failed_checks']) or 'its result'}; expected "
+                     f"{f['expected_gate']}); caught where expected: {'yes' if f['caught_where_expected'] else 'NO'}")
     kg = s["known_good"]
     if kg:
         lines += ["", f"Known-good strategy (made-up planted market): {kg['verdict']}"
-                      f"{'' if kg['stopped_at'] is None else ' at ' + kg['stopped_at']}, development t "
+                      f"{'' if kg['stopped_at'] is None else ', first caught by ' + kg['stopped_at']}, development t "
                       f"{kg['development_t']}, evidence share {kg['evidence_share']}"]
     return "\n".join(lines) + "\n"
 

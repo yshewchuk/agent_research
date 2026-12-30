@@ -1,5 +1,6 @@
 """The calibration set: random strategies with no real edge, planted flaws and a known-good
-strategy, all run through evaluate, and the measured false-pass rate next to its target.
+strategy, all run through evaluate: how often one without an edge has no weakness, how high such strategies
+would rank, and how often the final test's bar is cleared by luck, next to its target.
 
 Calibration strategies are trusted code. Each computes its target weights for every bar
 with numpy from data up to that bar (except the flaws, which are built to look ahead), and
@@ -22,9 +23,10 @@ import yaml
 from engine.instance import TEMPLATES
 from engine.sim.accounting import Inputs, simulate
 from engine.sim.measured import funds_from
-from .core import GATES, NOT_RELEASED, TESTED, Subject, cut_inputs, evaluate, z_upper
+from .core import GATES, NOT_RELEASED, REJECTED, TESTED, Subject, cut_inputs, evaluate, z_upper
 from .edge import (Edge, average_weights, block_length, edge_of, evidence_share, fair_benchmark, holding_period,
                    length_needed)
+from .findings import read, stopping_at_the_first
 from .market import Planted, synthetic_market
 from .settings import resolve_settings
 
@@ -342,9 +344,11 @@ def _init(state):
 
 
 def _summary(evaluation, kind: str, **extra) -> dict:
-    """One strategy's row. The verdict of a final test does not say how strong its result was, and the calibration measures
-    just that: a strategy `stopped_at` the holdout when its result there does not clear the bar."""
+    """One strategy's row. `stopped_at` is the first gate that held something against it, a fault or a weakness, with the
+    checks that did; the gates themselves stop nothing. For the holdout it means that the result there does not clear the
+    bar, which the verdict does not say. `spotless`: gates 1 to 5 found neither a fault nor a weakness, whatever the holdout then found."""
     report = evaluation.as_dict()
+    found, first = read({"report": report}), stopping_at_the_first({"report": report})[1]
     last = report["gates"][-1]
     clears = last["numbers"]["clears_bar"] if report["verdict"] == TESTED else None
     numbers = {g["name"]: g for g in report["gates"]}
@@ -355,8 +359,10 @@ def _summary(evaluation, kind: str, **extra) -> dict:
         t = (numbers["audit"]["numbers"].get("edge") or {}).get("t")
     evidence = numbers.get("evidence", {}).get("checks", [{}])[0].get("numbers", {}).get("share")
     return {"kind": kind, "verdict": report["verdict"], "clears_bar": clears,
-            "stopped_at": None if clears else last["name"],
-            "failed_checks": (report["failure"] or {}).get("checks", []),
+            "stopped_at": None if clears else first["gate"] if first else last["name"],
+            "failed_checks": (first or {}).get("checks", []),
+            "faults": [check for _, check in found.faults], "weaknesses": [w["check"] for w in found.weaknesses],
+            "spotless": found.spotless,
             "development_t": t, "evidence_share": evidence, "holdout_released": report["holdout_released"],
             **extra}
 
@@ -401,6 +407,8 @@ def _task(task):
             t = _holdout_t(subject, full, cap, audit["numbers"]["average_weights"], audit["numbers"]["block_bars"],
                            s["settings"], s["starting_cash"])
             summary["holdout_t_diagnostic"] = t
+    if s["ranked"] is not None:
+        summary["ranked"] = s["ranked"](evaluation, subject)
     summary["seconds"] = time.perf_counter() - started
     return summary
 
@@ -416,7 +424,8 @@ def run_calibration(inputs: Inputs, development_cap: int, *, n: int = 200, seed:
                     starting_cash: float = 100_000.0, benchmark_fund: str | None = None,
                     reference: str | None = None, max_variants: int = 300, flaw_fund: str | None = None,
                     known_good_market: Callable[[], tuple[Inputs, int, Subject]] | None = None,
-                    holdout_diagnostic: bool = False, workers: int | None = None) -> dict:
+                    holdout_diagnostic: bool = False, workers: int | None = None,
+                    ranked: Callable | None = None) -> dict:
     """Run n random strategies, the planted flaws and the known-good strategy through evaluate.
 
     The random strategies and the flaws use `inputs`, cut at `development_cap`; the rest is
@@ -427,13 +436,16 @@ def run_calibration(inputs: Inputs, development_cap: int, *, n: int = 200, seed:
     With holdout_diagnostic, every random strategy that passes the audit is also run on the
     holdout, whatever the gates decided, to measure the holdout bar's own false-pass rate.
     Leave it off on real data: it spends the real holdout on calibration. Even without it,
-    any calibration strategy that passes gates 1 to 5 is run on the holdout by evaluate.
+    any calibration strategy without a weakness in gates 1 to 5 is run on the holdout by evaluate.
+
+    `ranked(evaluation, subject)` gives the figure that `research strategies rank` would order it by
+    (engine.ranking.strategies.figure_of), with several workers an importable one.
     """
     s = resolve_settings(settings)
     state = {"inputs": inputs, "cap": development_cap, "settings": s, "seed": seed,
              "constraints": dict(constraints) if constraints is not None else _template_constraints(),
              "starting_cash": starting_cash, "benchmark_fund": benchmark_fund, "reference": reference,
-             "max_variants": max_variants, "flaw_fund": flaw_fund, "holdout_diagnostic": holdout_diagnostic,
+             "max_variants": max_variants, "flaw_fund": flaw_fund, "holdout_diagnostic": holdout_diagnostic, "ranked": ranked,
              "known_good_market": known_good_market or partial(default_known_good, seed)}
     tasks = [("known_good", "known_good")] + [("flaw", name) for name in FLAWS]
     tasks += [("random", i) for i in range(n)]
@@ -474,12 +486,11 @@ def summarize(result: dict) -> dict:
         "random": {"n": n,
                    "stopped_at": {g: stopped.get(g, 0) / n if n else 0.0 for g in (*GATES, "none (passed)")},
                    "passed_gate": passed_each_gate(random_rows),
-                   "verdicts": {v: verdicts.get(v, 0) / n if n else 0.0 for v in
-                                ("rejected", "insufficient_evidence", TESTED, NOT_RELEASED)},
+                   "verdicts": {v: verdicts.get(v, 0) / n if n else 0.0 for v in (REJECTED, TESTED, NOT_RELEASED)},
                    "failed_checks": dict(Counter(c for r in random_rows for c in r["failed_checks"]))},
         "flaws": {r["name"]: {"verdict": r["verdict"], "stopped_at": r["stopped_at"],
                               "failed_checks": r["failed_checks"], "expected_gate": r["expected_gate"],
-                              "caught_where_expected": (r["verdict"] == "rejected" or r["clears_bar"] is False)
+                              "caught_where_expected": (bool(r["failed_checks"]) or r["clears_bar"] is False)
                               and r["stopped_at"] == r["expected_gate"]}
                   for r in rows if r["kind"] == "flaw"},
         "known_good": next(({"verdict": r["verdict"], "stopped_at": r["stopped_at"],
@@ -487,13 +498,31 @@ def summarize(result: dict) -> dict:
                              "evidence_share": r["evidence_share"]} for r in rows if r["kind"] == "known_good"),
                            None),
         "false_pass": false_pass_report(result),
+        "ranked": where_they_rank(rows),
     }
 
 
+def where_they_rank(rows: list[dict]) -> dict | None:
+    """The figures that the ranking would order the strategies by: of those without an edge, all together and those without a
+    weakness, beside the known-good one and the flaws. None where they were not worked out."""
+    def of(some):
+        return sorted(r["ranked"] for r in some if r.get("ranked") is not None)
+
+    none = [r for r in rows if r["kind"] == "random"]
+    found, spotless = of(none), of(r for r in none if r["spotless"])
+    if not found:
+        return None
+    good = next(iter(of(r for r in rows if r["kind"] == "known_good")), None)
+    return {"n": len(found), "median": float(np.median(found)), "best_tenth_from": float(np.quantile(found, 0.9)), "highest": found[-1],
+            "above_zero": sum(x > 0 for x in found), "spotless": {"n": len(spotless), "figures": spotless},
+            "known_good": good, "above_known_good": None if good is None else sum(x > good for x in found),
+            "flaws": {r["name"]: r.get("ranked") for r in rows if r["kind"] == "flaw"}}
+
+
 def passed_each_gate(rows: list[dict]) -> dict:
-    """{gate: how many of `rows` passed it}, and `whole_chain`: how many passed every gate, where passing the
-    holdout means that the result clears its bar. A strategy passed a gate when it stopped at a later one or
-    passed them all; one whose holdout was not run (no release given, or no test left) has not passed the holdout."""
+    """{gate: of how many of `rows` it and every gate before it held nothing against them}, and `whole_chain`: how many came
+    through every gate, where for the holdout it means that the result clears its bar. One whose holdout was not run (no
+    release given, or no test left) has not come through the holdout."""
     def passed(row, gate):
         return row["stopped_at"] is None or GATES.index(row["stopped_at"]) > GATES.index(gate)
     out = {g: sum(passed(r, g) for r in rows) for g in GATES}
@@ -516,8 +545,8 @@ def family_bound(alpha_holdout: float, tests: int) -> float:
 def false_pass_report(result: dict) -> dict:
     """The measured false-pass rates of the random strategies next to their targets.
 
-    The screen and the evidence check are filters with no target of their own: no trial count
-    enters the screen, so how many no-edge strategies reach the holdout is reported as measured.
+    The screen and the evidence check have no target of their own: no trial count enters the screen, so how many
+    no-edge strategies have no weakness (`reach_holdout`: only those are run on the holdout here) is reported as measured.
     The target is the holdout's (docs/evaluation.md): a strategy with no edge, on its family's
     first test, clears the bar at most alpha_holdout of the time; a family over all its tests at most
     `family_bound`. Diagnostics check the pieces: the t-statistic of every variant tried (no
@@ -535,7 +564,7 @@ def false_pass_report(result: dict) -> dict:
         return {"count": k, "n": total, "share": k / total if total else None, "interval_95": [low, high],
                 "target_at_most": target, "consistent": None if target is None else low <= target}
 
-    reached = sum(r["verdict"] in (TESTED, NOT_RELEASED) or r["stopped_at"] == "holdout" for r in rows)
+    reached = sum(r["spotless"] for r in rows)
     passed = sum(r["clears_bar"] is True for r in rows)
     variants = [t for r in rows for t in r.get("variant_t", []) if t is not None]
     one_sided = z_upper(VARIANT_TAIL)
@@ -592,13 +621,13 @@ def rough_guide_check(*, seed: int = 0, samples: int = 4000, block: int = 10, se
 
 
 def synthetic_calibration(*, n: int = 200, seed: int = 0, n_bars: int = 2520, holdout_bars: int = 504,
-                          workers: int | None = None, settings: Mapping | None = None) -> dict:
+                          workers: int | None = None, settings: Mapping | None = None, ranked: Callable | None = None) -> dict:
     """The default calibration: a made-up market with no planted edge (ten years, the last two
     as holdout), and the known-good strategy on a market with a planted relationship."""
     market = synthetic_market(n_bars, seed=seed)
     result = run_calibration(market.inputs(), n_bars - holdout_bars, n=n, seed=seed, settings=settings,
                              benchmark_fund=market.tradeable[0], reference=market.reference,
-                             holdout_diagnostic=True, workers=workers)
+                             holdout_diagnostic=True, workers=workers, ranked=ranked)
     result["market"] = {"generator": "engine.gates.market.synthetic_market", "bars": n_bars, "seed": seed,
                         "planted": None, "known_good_plant": dict(vars(KNOWN_GOOD_PLANT))}
     return result

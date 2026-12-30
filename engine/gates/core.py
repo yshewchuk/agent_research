@@ -1,9 +1,11 @@
 """The evaluator's gates as fixed code.
 
-A strategy stops at the first gate it fails. Gates 1 to 5 see only the development
-inputs. The holdout is released, once, only after they have all passed, and only while the
-strategy's signal families have tests left. Gate 6, the final test, is evidence and no verdict on the
-strategy: read to its end without a fault it gives `tested`, whatever its figures (engine/gates/tested.py).
+Gates 1 to 5 see only the development inputs, and all of them are worked out whatever comes out. What they find is a
+fault, which rejects the strategy, or a weakness, which is recorded with its figures and rejects nothing
+(engine/gates/findings.py). The holdout is released, once, only for a strategy without a fault, and only while its
+signal families have tests left. Gate 6, the final test, is evidence and no verdict on the strategy: read to its end
+without a fault it gives `tested`, whatever its figures (engine/gates/tested.py). A run that the machine stopped is
+neither: gates 1 to 5 try it once more, and give no verdict if it is stopped again (engine/stops.py).
 
 Every simulation of gates 1 to 5, the strategy's and each benchmark's, starts from cash on the
 strategy's first measured bar (engine/sim/measured.py): the first bar by which every signal it
@@ -33,17 +35,20 @@ from engine.sim.benchmarks import compare_with_benchmarks
 from engine.sim.constraints import check_constraints
 from engine.sim.decisions import DecisionSource, InProcessSource, Params, close_source
 from engine.sim.declared import undeclared_numbers
-from engine.sim.funds import FundRecord
+from engine.sim.funds import FUND_RULE, FundRecord
 from engine.sim.measured import funds_from, may_hold
 from engine.sim.schedule import MAX_OPEN_OFFSET, Schedule
 from engine.sim.stats import stats
 from engine.sim.time_of_day import Comparison as TimeOfDayMix
 from engine.sim.time_of_day import buy_hold, time_of_day
+from engine.stops import NotFinished, Stopped, stopped, twice, unless_stopped
 from .claims import CLAIMS, FALLING, LOWER_RISK, RETURN, Z90, Comparison, compare
 from .claims import figures as claim_figures
 from .costs import break_even_cost, scale_costs
 from .edge import (Edge, average_weights, daily_returns, days_in, days_with_fills, edge_of, fair_benchmark,
                    resampled_outcomes)
+from .findings import (GATES, INSUFFICIENT, NO_TESTS_LEFT, NOT_FINISHED, NOT_RELEASED, REJECTED, TESTED,  # noqa: F401 - re-exported
+                       TOO_FEW_DECLINES, read)
 from .jobs import ASKED, Judge
 from .outlook import development_edge, evidence, family_tests, holdout_bar, position_changes, screen
 from .outlook import z_upper  # noqa: F401 - re-exported
@@ -61,17 +66,9 @@ def _one_after_another(function: Callable, items: list) -> list:
     return [function(item) for item in items]
 
 
-REJECTED, INSUFFICIENT = "rejected", "insufficient_evidence"
-TESTED = "tested"                          # the final test was read to its end without a fault, whatever its figures
 PASSED = "passed"                          # in records from before 29 December 2026 only; read as TESTED (tested.py)
-NOT_RELEASED = "holdout_not_released"      # gates 1 to 5 passed, but no holdout release was given
-GATES = ("account_fit", "audit", "stress", "screen", "evidence", "holdout")
-# the check of the holdout gate when the family has used its tests: the verdict is insufficient evidence
-NO_TESTS_LEFT = "tests_left"
 # the check added to the gate in which a simulation held a fund outside Subject.allowed_funds
 FUNDS_CHECK = "funds_named_by_signals"
-# the check of the falling-markets claim that the market fell often enough: the verdict is insufficient evidence
-TOO_FEW_DECLINES = "enough_declines"
 FIVE_MINUTE_CLAIM = ("on five-minute bars only the claim `return` is checked so far, and no maximum risk can be declared; "
                      "the other claims need measures of their own there")
 # the check on the maximum risk a strategy declared, added wherever a simulation could pass it
@@ -119,8 +116,8 @@ class Subject:
 
 @dataclass(frozen=True)
 class Evaluation:
-    verdict: str                     # rejected, insufficient_evidence, tested, or holdout_not_released
-    failure: dict | None             # {"gate": name, "checks": [names]} where a gate stopped it
+    verdict: str                     # rejected, holdout_not_released, tested, or not_finished
+    failure: dict | None             # {"gate": name, "checks": [names]} of the first gate that found a fault, and only its faults
     gates: list[dict]                # every gate reached, with its checks and numbers
     settings: dict                   # the thresholds in force
     holdout_released: bool
@@ -138,10 +135,14 @@ class Evaluation:
     # five-minute bars: the strategy's average weights by time of day in development, which its final test and
     # its paper account are compared with (engine.sim.time_of_day.Sizes.as_dict)
     sizes: dict = field(default_factory=dict)
+    # what the checks before the final test held against it, without being a fault (engine/gates/findings.py)
+    weaknesses: list[dict] = field(default_factory=list)
+    # what stopped the final test, for `not_finished` (engine/stops.py). Any error among the checks is the strategy's own.
+    stopped: str | None = None
 
     def as_dict(self) -> dict:
         return _plain({"verdict": self.verdict, "failure": self.failure, "gates": self.gates,
-                       "settings": self.settings, "holdout_released": self.holdout_released})
+                       "settings": self.settings, "holdout_released": self.holdout_released, "stopped": self.stopped})
 
 
 class HoldoutAlreadyReleased(RuntimeError):
@@ -235,6 +236,9 @@ def _gate(name: str, checks: list[dict], **numbers) -> dict:
 
 
 def _error(exc: Exception) -> dict:
+    """What a check records of a run that broke off. A run that the machine stopped is not the strategy's, and goes on up."""
+    if stopped(exc) is not None:
+        raise exc
     if isinstance(exc, RuleBreach):
         return {"breach": {"bar": exc.bar, "rule": exc.rule, "detail": exc.detail}}
     return {"error": f"{type(exc).__name__}: {exc}"}
@@ -311,6 +315,7 @@ class _Run:
     risks: dict = field(default_factory=dict)        # maximum risk for each period reached
     plain_rule: dict = field(default_factory=dict)
     found: object = None             # the base run measured by a claim other than return
+    funds_told: bool = False         # whether a gate has reported a fund outside the allowed ones
     judge: Judge = field(init=False)
 
     def __post_init__(self):
@@ -393,10 +398,10 @@ class _Run:
         return reading, reading.numbers
 
 
-# Breaches of what the account permits. A neighbour that stops on one of these is a value the
-# account does not allow; the other breaches (a malformed decision, an unknown fund, a weight
-# that is not a finite number) are failures of the strategy and count against it.
-ACCOUNT_RULES = ("tradeable", "long_only", "no_margin", "max_orders_per_week")
+# Breaches of what the strategy may hold. A neighbour that stops on one of these is a value that is not
+# allowed; the other breaches (a malformed decision, an unknown fund, a weight that is not a finite number) are
+# failures of the strategy and count against it.
+NOT_ALLOWED = ("tradeable", "long_only", "no_margin", "max_orders_per_week", FUND_RULE)
 
 
 def _nearby(r: _Run, params: Params) -> tuple[_Reading | None, dict, bool]:
@@ -405,7 +410,7 @@ def _nearby(r: _Run, params: Params) -> tuple[_Reading | None, dict, bool]:
     try:
         run = r.run(params)
     except RuleBreach as exc:
-        return None, _error(exc), exc.rule not in ACCOUNT_RULES
+        return None, _error(exc), exc.rule not in NOT_ALLOWED
     except Exception as exc:
         return None, _error(exc), True
     try:
@@ -433,14 +438,19 @@ def _measured_from(r: _Run) -> int:
 
 
 def _account_fit(r: _Run) -> dict:
-    try:
+    def checked_run():
         source = r.source()
         try:
-            result = check_constraints(r.development, source, r.constraints, starting_cash=r.starting_cash,
-                                       start=r.start, **r.timing())
+            return check_constraints(r.development, source, r.constraints, starting_cash=r.starting_cash,
+                                     start=r.start, **r.timing())
         finally:
             close_source(source)
+
+    try:
+        result = twice(checked_run)
         r.first = result.run
+    except NotFinished:
+        raise
     except Exception as exc:
         return _gate("account_fit", [_check("account_rules", False, "the strategy runs and every order is "
                                             "permitted by the account rules", **_error(exc))])
@@ -453,7 +463,9 @@ def _audit(r: _Run) -> dict:
     tolerance = s["audit"]["tolerance"]
     try:
         first = r.first                 # a fresh run of the same parameters on the same bars and limits
-        second = r.run(max_orders_per_week=r.limit, enforce_flat=True)
+        second = twice(lambda: r.run(max_orders_per_week=r.limit, enforce_flat=True))
+    except NotFinished:
+        raise
     except Exception as exc:
         return _gate("audit", [_check("repeatable", False, "two fresh runs of the frozen parameters complete "
                                       "and agree exactly", **_error(exc))])
@@ -551,7 +563,10 @@ class Replays:
         r = self.run
         mine = dataclasses.replace(r, risks={}, funds=None if r.funds is None else FundRecord(r.funds.allowed))
         mine.judge = r.judge                       # with what it has worked out so far
-        return _replay(mine, *item), mine.risks.get("stress"), None if mine.funds is None else mine.funds.breach
+        found = unless_stopped(_replay, mine, *item)
+        # a neighbour that holds a fund outside the allowed ones is a value that is not allowed, and no fault of the strategy
+        breach = None if mine.funds is None or item[0] == "nearby" else mine.funds.breach
+        return found, mine.risks.get("stress"), breach
 
     def sent(self) -> _Run:
         """The run without the market and the strategy's source, which the other process has, and without its results."""
@@ -569,9 +584,15 @@ def apart(inputs: Inputs, make_source: Callable[[Params], DecisionSource], sent:
 def _replays(r: _Run, plan: list[tuple]) -> list[tuple]:
     """The results of the planned replays, in order. Each starts from cash with a fresh strategy, so they
     may run side by side, in other processes too. What a replay notes down (the maximum risk and a fund
-    outside the allowed ones) comes back with its result and is put together in the order of the plan."""
+    outside the allowed ones) comes back with its result and is put together in the order of the plan.
+    One that the machine stopped is tried again once the others are done, alone."""
     results = []
-    for result, highest, breach in r.side_by_side(Replays(r), plan):
+    for item, found in zip(plan, r.side_by_side(Replays(r), plan)):
+        if isinstance(found[0], Stopped):
+            found = Replays(r)(item)
+            if isinstance(found[0], Stopped):
+                raise NotFinished(found[0].why)
+        result, highest, breach = found
         results.append(result)
         if highest is not None:
             r.risks["stress"] = max(highest, r.risks.get("stress", 0.0))
@@ -641,9 +662,8 @@ def _stress(r: _Run) -> dict:
                      **({"whole_number_step": True} if not steps else {}),
                      "positive_required": any(abs(step) in st["nearby_positive_steps"] for step in steps),
                      "permitted": permitted, **numbers})
-    # A value the account does not allow is not a neighbour: it is left out of both rules. A
-    # parameter whose every neighbour is left out fails, so that a strategy cannot escape the check
-    # by breaching the account rules wherever its parameters move.
+    # A value that is not allowed is not a neighbour: it is left out of both rules. A parameter whose every
+    # neighbour is left out is listed, and says nothing against the strategy.
     kept = [row for row in rows if row["permitted"]]
     sizes = [-math.inf if found is None else found.size for row, found in zip(rows, readings) if row["permitted"]]
     required = [found is not None and found.holds for row, found in zip(rows, readings)
@@ -652,13 +672,13 @@ def _stress(r: _Run) -> dict:
     tried = {row["parameter"] for row in rows}
     unchecked = sorted(set(r.subject.declared) - tried)
     refused = sorted(tried - {row["parameter"] for row in kept})
-    ok = not rows or (not refused and all(required) and median >= st["nearby_median_share"] * base.size)
+    ok = not kept or (all(required) and median >= st["nearby_median_share"] * base.size)
+    none = {} if kept else {"note": "no parameter can be varied, so nothing was checked"}
     checks.append(_check("nearby_parameters", ok, f"{asked} at every permitted neighbour "
                          f"{'/'.join(f'±{s:.0%}' for s in st['nearby_positive_steps'])}, median permitted neighbour "
-                         f"{sized} at least {st['nearby_median_share']:g} of the base {sized}, and every parameter with "
-                         "neighbours has at least one the account permits", neighbours=rows,
+                         f"{sized} at least {st['nearby_median_share']:g} of the base {sized}", neighbours=rows,
                          tried=len(rows), not_permitted=len(rows) - len(kept),
-                         parameters_without_permitted_neighbour=refused,
+                         parameters_without_permitted_neighbour=refused, **none,
                          **({"parameters_not_checked": unchecked} if unchecked else {}),
                          **{f"median_{key}": median if median is None or math.isfinite(median) else None,
                             f"base_{key}": base.size}))
@@ -728,9 +748,10 @@ def _screen(r: _Run) -> dict:
 
 
 def _with_funds_check(r: _Run, gate: dict) -> dict:
-    """The gate, failed, when any simulation so far held a fund outside the allowed ones."""
-    if r.funds is None or r.funds.breach is None:
+    """The gate, failed, when any simulation so far held a fund outside the allowed ones. Later gates do not repeat it."""
+    if r.funds is None or r.funds.breach is None or r.funds_told:
         return gate
+    r.funds_told = True
     check = _check(FUNDS_CHECK, False, "every simulation holds only the funds the strategy's signals name, their "
                    "inverse funds and cash", **r.funds.breach, allowed=sorted(r.funds.allowed))
     return {**gate, "passed": False, "checks": [*gate["checks"], check]}
@@ -782,19 +803,10 @@ def _evidence(r: _Run, holdout_bars: int) -> dict:
     ])
 
 
-def _too_few_declines(r: _Run) -> dict:
-    """Gate 5 on its own for the falling-markets claim when the market fell too seldom in development to
-    judge it: the stress checks and the screen would only measure noise."""
-    rule = r.judge.rules(r.found, r.judge.min_t())[TOO_FEW_DECLINES]
-    return _gate("evidence", _rule_checks({TOO_FEW_DECLINES: rule}),
-                 note="too few declines in development to judge this claim, so the stress checks and the screen were not run")
-
-
 def _as_strength(checks: list[dict]) -> list[dict]:
     """The checks that say how strong the result of the final test was: each keeps its figures and whether it clears its
-    bar, and decides nothing. Too few declines leave nothing to read, so that check still decides."""
-    return [c if c["name"] == TOO_FEW_DECLINES else
-            _check(c["name"], None, c["rule"], clears_bar=c["passed"], **c["numbers"]) for c in checks]
+    bar, and decides nothing."""
+    return [_check(c["name"], None, c["rule"], clears_bar=c["passed"], **c["numbers"]) for c in checks]
 
 
 def _outcome(r: _Run, checks: list[dict], run: Simulation, k: int) -> dict:
@@ -898,17 +910,27 @@ def _claim_holdout(r: _Run, full: Inputs, run: Simulation, bar: float, k: int, s
 def evaluate(subject: Subject, development: Inputs, *, release_holdout: Callable[[], Inputs] | None,
              settings: Mapping | None = None, constraints: Mapping, starting_cash: float, holdout_bars: int,
              benchmark_fund: str | None = None, side_by_side: SideBySide | None = None,
-             for_report: bool = True) -> Evaluation:
-    """Run the gates in order and stop at the first failure.
+             for_report: bool = True, despite_weaknesses: bool = False,
+             before_release: Callable[[list[dict]], None] | None = None) -> Evaluation:
+    """Work out gates 1 to 5 to the end, and run the final test if it may be opened.
 
     `development` must end at the development cap; use cut_inputs. `holdout_bars` is the
     length of the holdout that release_holdout would add, in sessions on five-minute bars; the evidence
     check needs it before the holdout is touched. release_holdout returns the full inputs, development bars first.
-    It is called at most once, and only when gates 1 to 5 have passed and the family has a test
-    left (fewer than holdout.max_tests_per_family earlier holdout runs; otherwise the verdict is
-    insufficient evidence, with the holdout gate's check NO_TESTS_LEFT). If it raises
-    HoldoutRejected, the strategy is rejected at the holdout gate with that check, and the
-    holdout counts as released.
+    It is called at most once, and only for a strategy without a fault whose family has a test left (fewer than
+    holdout.max_tests_per_family earlier holdout runs; otherwise the holdout gate has the failed check NO_TESTS_LEFT, a
+    weakness). One with a weakness is opened only with `despite_weaknesses`, which is the owner's to say. `before_release`
+    is called with gates 1 to 5 just before. If the release raises HoldoutRejected, the strategy is rejected at the
+    holdout gate with that check, and the holdout counts as released.
+
+    A check that fails is a fault or a weakness (engine/gates/findings.py). With a fault the verdict is REJECTED, and
+    `failure` names the first gate that found one. Otherwise it is NOT_RELEASED until the final test is run, with the
+    weaknesses in `weaknesses`. Gates 1 to 5 stop early only where the strategy's own first run or its repeat breaks off:
+    then there is nothing to measure.
+
+    A run that the machine stopped (engine/stops.py) is tried once more, alone. Raises NotFinished, before anything is
+    released, when it is stopped again. In the final test nothing is tried again and the verdict is NOT_FINISHED, with no
+    figure of the test.
 
     A final test without a fault gives TESTED. Its gate has passed in the sense that it was read to its end; `clears_bar`
     in its numbers, and in each check of its strength, says whether the result reached what luck alone seldom does, and
@@ -916,17 +938,14 @@ def evaluate(subject: Subject, development: Inputs, *, release_holdout: Callable
     maximum risk, or a signal that used later data.
 
     With `subject.allowed_funds`, every simulation, the holdout run included, is guarded: the
-    first gate in which any of them gives another fund a weight fails with the added check
-    FUNDS_CHECK, and the strategy is rejected there.
+    first gate in which any of them, at the strategy's own settings, gives another fund a weight fails with the
+    added check FUNDS_CHECK, and the strategy is rejected.
 
     Every simulation of gates 1 to 5 starts from cash on the strategy's first measured bar
     (engine/sim/measured.py), worked out here once from `subject.signals_from` and the funds
     the strategy may hold, and returned as `Evaluation.measured_from`.
 
-    The gates from the stress checks on judge `subject.claim` and no other. For `return` they are,
-    and the report is, what they were before there was a second claim. A strategy with the falling-markets
-    claim has insufficient evidence when the benchmark fund had too few declines: in development, where
-    the stress checks and the screen are then not run, or in the holdout, which then counts as used.
+    The gates from the stress checks on judge `subject.claim` and no other.
     Maximum risk is measured for every strategy and fails only one that declared `subject.max_risk`.
 
     Funds in `settings` (the plain mix, the kinds of fund) are named as `development` names them
@@ -968,58 +987,61 @@ def evaluate(subject: Subject, development: Inputs, *, release_holdout: Callable
     r.start = _measured_from(r)
     gates = []
 
-    def finish(verdict, failure=None, released=False):
+    def found():
+        return read({"claim": subject.claim, "report": {"gates": _plain(gates), "settings": shown, "stopped": None}})
+
+    def finish(verdict, released=False, stopped=None):
         # Only after the verdict, so the extra development runs cannot affect a gate,
         # the order of the simulations it uses or whether the holdout is released.
+        reading = found()
         for gate in gates:
             if gate["name"] == "stress" and for_report:
                 costs = next(c["numbers"] for c in gate["checks"] if c["name"] == "costs")
                 costs.update(break_even_cost(development, lambda _params: r.source(), claim=subject.claim, start=r.start,
                                              starting_cash=starting_cash, settings=s, base_edge=r.edge.annual_mean,
                                              runs=costs["runs"], timing=r.timing()))
-        return Evaluation(verdict, failure, _plain(gates), shown, released, r.start, subject.claim, _plain(r.figures),
+        return Evaluation(verdict, reading.failure, _plain(gates), shown, released, r.start, subject.claim, _plain(r.figures),
                           _plain(r.risks), _plain(r.plain_rule),
-                          r.mix.sizes.as_dict() if isinstance(r.mix, TimeOfDayMix) else {})
+                          r.mix.sizes.as_dict() if isinstance(r.mix, TimeOfDayMix) else {}, list(reading.weaknesses), stopped)
 
-    def failed(gate):
-        return {"gate": gate["name"], "checks": [c["name"] for c in gate["checks"] if c["passed"] is False]}
+    for step in (_account_fit, _audit, _stress, _screen, lambda r: _evidence(r, holdout_bars)):
+        gates.append(_with_funds_check(r, step(r)))
+        if (r.first if step is _account_fit else r.base) is None:
+            return finish(REJECTED)                 # it broke off, and there is nothing to measure
+    reading = found()
+    if reading.faults:
+        return finish(REJECTED)
 
-    for step in (_account_fit, _audit, _stress, _screen):
-        gate = _with_funds_check(r, step(r))
-        gates.append(gate)
-        if not gate["passed"]:
-            return finish(REJECTED, failed(gate))
-        if step is _audit and r.judge.too_few_declines(r.found):
-            gates.append(_too_few_declines(r))
-            return finish(INSUFFICIENT, failed(gates[-1]))
-    gate = _evidence(r, holdout_bars)
-    gates.append(gate)
-    if not gate["passed"]:
-        return finish(INSUFFICIENT, failed(gate))
+    def not_run(note):
+        gates.append({"gate": len(GATES), "name": GATES[-1], "passed": None, "checks": [], "numbers": {"note": note}})
 
     tests = family_tests(subject.prior_holdout_runs, s)
     if tests["left"] < 1:
-        gate = _gate("holdout", [_check(NO_TESTS_LEFT, False, f"the strategy's signal families have used fewer "
-                                        f"than {tests['limit']} holdout runs", **tests)],
-                     note="the family has no tests left, so the holdout was not run")
-        gates.append(gate)
-        return finish(INSUFFICIENT, failed(gate))
-    if release_holdout is None:
-        gates.append({"gate": 6, "name": "holdout", "passed": None, "checks": [],
-                      "numbers": {"note": "gates 1 to 5 passed; no holdout release was given, so the holdout "
-                                          "was not run"}})
+        gates.append(_gate("holdout", [_check(NO_TESTS_LEFT, False, f"the strategy's signal families have used fewer "
+                                              f"than {tests['limit']} holdout runs", **tests)],
+                           note="the family has no tests left, so the holdout was not run"))
         return finish(NOT_RELEASED)
+    if release_holdout is None or reading.weaknesses and not despite_weaknesses:
+        not_run("gates 1 to 5 found no fault; " + (
+            "no holdout release was given, so the holdout was not run" if release_holdout is None else
+            "they found weaknesses, and the final test was not ordered in spite of them, so the holdout was not run"))
+        return finish(NOT_RELEASED)
+    if before_release is not None:
+        before_release(_plain(gates))
     try:
         full = release_holdout()
+        if not _extends(full, development) or days_of(full.market, len(development.market)) != holdout_bars:
+            raise ValueError("the released inputs must be the development inputs followed by holdout_bars more bars")
+        gates.append(_with_funds_check(r, _holdout(r, full)))
     except HoldoutRejected as exc:
-        gate = _gate("holdout", [_check(exc.check["name"], False, exc.check["rule"], **exc.check.get("numbers", {}))])
-        gates.append(gate)
-        return finish(REJECTED, failed(gate), released=True)
-    if not _extends(full, development) or days_of(full.market, len(development.market)) != holdout_bars:
-        raise ValueError("the released inputs must be the development inputs followed by holdout_bars more bars")
-    gate = _with_funds_check(r, _holdout(r, full))
-    gates.append(gate)
-    if not gate["passed"]:
-        found = failed(gate)
-        return finish(INSUFFICIENT if found["checks"] == [TOO_FEW_DECLINES] else REJECTED, found, released=True)
-    return finish(TESTED, released=True)
+        gates.append(_gate("holdout", [_check(exc.check["name"], False, exc.check["rule"], **exc.check.get("numbers", {}))]))
+    except Exception as exc:
+        if (why := stopped(exc)) is None:
+            raise
+        # nothing of the test is kept, not even of a run that came to its end, so that nobody has seen a result
+        for kept in (r.figures, r.risks, r.plain_rule):
+            for period in [p for p in kept if p != "development"]:
+                del kept[period]
+        not_run(f"the machine stopped the final test, which is neither a fault nor a result: {why}")
+        return finish(NOT_FINISHED, released=True, stopped=why)
+    return finish(REJECTED if found().faults else TESTED, released=True)

@@ -31,7 +31,7 @@ from engine.agents.developer_market import MAX_ORDERS_PER_WEEK, STARTING_CASH
 from engine.agents.developer_scoring import (_surface_features, card_features, indistinguishability_check, measures_on_unseen,
                                              score_from_measure)
 from engine.agents.graded_scorecard import compare_graded
-from engine.gates import RETURN, Subject, cut_inputs, evaluate, resolve_settings
+from engine.gates import RETURN, Subject, cut_inputs, evaluate, resolve_settings, stopping_at_the_first
 from engine.gates.core import INSUFFICIENT, NOT_RELEASED, REJECTED
 from engine.gates.edge import average_weights, block_length, edge_of, fair_benchmark, holding_period
 from engine.gates.outlook import evidence, screen
@@ -72,8 +72,9 @@ def gates_1_to_5(rule: Rule, market, inputs, values, close) -> str:
     if not (rule.stop and len(rule.weights) + bool(rule.state) > 1):
         code = code_of(rule, market.target, {s.role: f"sig-{i:04d}" for i, s in enumerate(market.signals, 1)})["code"]
     subject = Subject(make_source=source_of(rule, market, values, close), declared=rule.params(), code=code, claim=RETURN)
-    return evaluate(subject, cut_inputs(inputs, DEV_BARS), release_holdout=None, settings=resolve_settings(None), constraints=CONSTRAINTS,
-                    starting_cash=STARTING_CASH, holdout_bars=HOLDOUT_BARS, benchmark_fund=market.tradeable[0], for_report=False).verdict
+    done = evaluate(subject, cut_inputs(inputs, DEV_BARS), release_holdout=None, settings=resolve_settings(None), constraints=CONSTRAINTS,
+                    starting_cash=STARTING_CASH, holdout_bars=HOLDOUT_BARS, benchmark_fund=market.tradeable[0], for_report=False)
+    return stopping_at_the_first({"report": done.as_dict()})[0]
 
 
 def market_of(situation: str, seed: int, settings: dict) -> tuple:

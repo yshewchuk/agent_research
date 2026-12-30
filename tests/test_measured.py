@@ -269,10 +269,11 @@ def test_the_gates_start_at_the_first_price_of_every_fund_the_strategy_may_hold(
 
 
 @pytest.mark.parametrize("bars", [1, 2, 5])
-def test_a_period_too_short_to_measure_is_rejected_by_the_gates_as_they_are(bars):
+def test_a_period_too_short_to_measure_is_weak_and_no_fault(bars):
     inputs = late_fund_market()
     found = _evaluated(HOLD_A, inputs, allowed_funds=frozenset({"A"}), signals_from=30 - bars)
-    assert found.measured_from == 30 - bars and found.verdict == "rejected" and not found.holdout_released
+    assert found.measured_from == 30 - bars and found.verdict == "holdout_not_released" and not found.holdout_released
+    assert "screen" in [w["gate"] for w in found.weaknesses]
     assert found.gates[1]["numbers"]["edge"]["t"] is None
 
 

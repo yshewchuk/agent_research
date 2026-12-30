@@ -19,7 +19,7 @@ import yaml
 from engine import confirmation, tools
 from engine.confirmation import CONFIRMED, OPPOSITE_SIGN, RANGE_INCLUDES_ZERO, UNAVAILABLE, UNCONFIRMED
 from engine.config import ConfigError, Instance
-from engine.evaluation import _failure_category, evaluate_strategy, unconfirmed_signals
+from engine.evaluation import failure_category, evaluate_strategy, unconfirmed_signals
 from engine.gates import FUNDS_CHECK, cut_inputs, evaluate, release_once
 from engine.gates.calibration import known_good
 from engine.gates.core import Subject
@@ -171,12 +171,12 @@ def test_the_gates_reject_a_fund_held_only_in_the_holdout():
     assert held.failure == {"gate": "holdout", "checks": ["account_rules", FUNDS_CHECK]}
     check = held.gates[-1]["checks"][-1]
     assert check["numbers"]["fund"] == other and check["numbers"]["bar"] >= cap
-    assert _failure_category(held.failure) == OUTSIDE_FUNDS
+    assert failure_category(held.failure) == OUTSIDE_FUNDS
     # held from the first bar, the strategy stops at the first gate and the holdout is never released
     early = evaluate(Subject(make, good.declared, allowed_funds=frozenset({other})), cut_inputs(inputs, cap),
                      release_holdout=release_once(lambda: inputs), **run)
     assert early.failure["gate"] == "account_fit" and FUNDS_CHECK in early.failure["checks"]
-    assert not early.holdout_released and _failure_category(early.failure) == OUTSIDE_FUNDS
+    assert not early.holdout_released and failure_category(early.failure) == OUTSIDE_FUNDS
 
 
 # ---------- settings an older instance does not have ----------

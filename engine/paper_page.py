@@ -429,7 +429,7 @@ def cmd_follow(args) -> int:
 def add_parsers(sub, add_instance) -> None:
     p = sub.add_parser("paper", help="paper trading: record what each approved or followed strategy does day by day, and show it")
     modes = p.add_subparsers(dest="paper_command", required=True)
-    for action, description in (("follow", "start observing a strategy that passed gates 1 to 5, without approving it"),
+    for action, description in (("follow", "start observing a strategy without a fault, without approving it"),
                                 ("unfollow", "stop observing a strategy and keep its history")):
         p = modes.add_parser(action, help=description)
         add_instance(p)

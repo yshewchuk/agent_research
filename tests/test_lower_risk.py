@@ -247,14 +247,16 @@ def test_sizing_by_risk_passes_the_claim_it_makes_and_not_the_other(sized):
     assert "change in downside swings" in text and "annual edge None" not in text
 
     other = evaluated(dataclasses.replace(subject, claim=RETURN), inputs, cap, FAST)
-    assert other.verdict == "rejected" and other.claim == RETURN
+    assert other.verdict == "holdout_not_released" and other.claim == RETURN
+    assert "edge_t" in [w["check"] for w in other.weaknesses]
     assert other.figures["development"] == done.figures["development"]      # both claims' figures, whichever is made
 
 
 @pytest.mark.parametrize("kind", ["moved", "random"])
-def test_the_same_amounts_without_the_forecast_are_rejected(kind):
+def test_the_same_amounts_without_the_forecast_are_weak(kind):
     done = evaluated(*simulated(kind, 1), FAST)
-    assert done.verdict == "rejected" and not done.holdout_released
+    assert done.verdict == "holdout_not_released" and not done.holdout_released
+    assert "downside_t" in [w["check"] for w in done.weaknesses if w["gate"] == "screen"]
 
 
 def test_merely_holding_less_in_the_test_is_not_lower_risk(sized):
@@ -275,8 +277,8 @@ def test_the_familys_limit_covers_both_claims(sized):
     subject, inputs, cap = sized
     done = evaluated(dataclasses.replace(subject, prior_holdout_runs=3), inputs, cap,
                      {**FAST, "evidence": {"samples": 500, "threshold": 0.05}})
-    assert done.verdict == "insufficient_evidence" and done.failure == {"gate": "holdout", "checks": ["tests_left"]}
-    assert not done.holdout_released
+    assert done.verdict == "holdout_not_released" and done.failure is None and not done.holdout_released
+    assert [w["check"] for w in done.weaknesses] == ["tests_left"]
 
 
 def test_the_return_claim_is_untouched_by_the_new_settings(sized):
