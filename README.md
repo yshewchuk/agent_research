@@ -51,7 +51,7 @@ uv run research install-hook             # optional: run the repository check be
 3. **Choose where the data lake lives** in `config/storage.yaml`.
    - **Local folder (simplest).** Leave `backend: local`. The lake is the folder `lake/` inside the instance unless you change `local.lake_path`.
    - **S3-compatible bucket.** Set `backend: s3` and fill in `s3.bucket`, `s3.lake_folder` (the only folder the engine may touch), `s3.region`, and optionally `s3.role_arn` (a role to assume) and `s3.endpoint_url` (non-AWS stores). Give the credentials access to that folder only, and keep public access to the bucket blocked. Set `s3.use_sha256_checksum: false` for stores that lack SHA-256 object checksums.
-4. **Review the other config.** `config/universe.yaml` (funds), `config/data.yaml` (source of fund data, history start, date cap, quality thresholds, cache size limit in `cache_limit_mb`), `config/runner.yaml` (submitted code runs as a user of its own, which needs root; without root set `runtime_dir: ""` and `user: ""`, see [Runner setup](#runner-setup)) and `config/research.yaml` (see "Research engine" below), `config/budgets.yaml` and `config/agents.yaml` (see "Running an agent"), and the placeholder `costs.yaml` and `constraints.yaml`.
+4. **Review the other config.** `config/universe.yaml` (funds), `config/data.yaml` (source of fund data, history start, date cap, quality thresholds, cache size limit in `cache_limit_mb`), `config/runner.yaml` (submitted code runs as a user of its own, which needs root; without root set `runtime_dir: ""` and `user: ""`, see [Runner setup](#runner-setup)) and `config/research.yaml` (see "Research engine" below), `config/budgets.yaml` and `config/agents.yaml` (see "Running an agent"), and the placeholder `costs.yaml` and `constraints.yaml`. With funds of other kinds than the template's, also look at `config/assignment_sets.yaml` ([assignments](docs/assignments.md#your-own-words-and-what-a-block-needs)).
 5. **Download and build.**
    ```sh
    uv run research ingest funds                 # bars, splits, dividends into the raw zone
@@ -140,6 +140,7 @@ read its terms and turned it on. See [docs/series.md](docs/series.md).
 | `research run looked RUN` | Which funds, fields and outcomes the run's code read, call by call summed up. For the owner. For strategies it knows less: only the funds whose names stand written out in the code, no fields, and nothing of a name the code puts together while it runs. |
 | `research tool NAME --run RUN [--json TEXT \| --input FILE]` | Call one of the run's tools. Prints one JSON document. |
 | `research agent run --role finder\|developer\|evaluator --store S --assignment FILE [--signal ID] [--strategy ID] [--variant NAME] [--model M] [--effort E] [--max-turns N]` | Run one agent for one new run, with that run's tools and nothing else. Writes a transcript and a summary. |
+| `research draw-assignments --set NAME --sessions N [--seed S] [--store STORE] [--dry-run]` | Put [a round of assignments](docs/assignments.md) together from the building blocks in `config/assignment_sets.yaml`, drawn so that the sessions spread out. Writes the texts and their list into `assignments/`. |
 | `research agent fresh-eyes [--early]` | Set the finder sessions that were drawn to work [without the record of earlier work](docs/fresh-eyes.md) (`fresh_eyes_share` in `config/agents.yaml`) beside those with it: what each side registered, what held up and what was new. |
 | `research agent web-access [--early]` | The same for the finder sessions drawn to work with or without [web access](docs/web-access.md) (`web_access_share`). `research agent run --web-access` gives it to one session on the instance's own store. |
 | `research handoff --run RUN_ID` or `research handoff --latest [--role ROLE]` | Show what an open or closed run produced and write the page under `reports/handoffs/`. |
@@ -459,7 +460,7 @@ uv run research agent score RUN [INSTANCE_DIR:RUN ...] --answers FILE --out DIR
 
 Use one instance and store throughout. Set `RESEARCH_INSTANCE` and the shell variable `STORE` first. Replace `SIGNAL_ID`, `STRATEGY_ID` and `EV_ID` with the ids on the preceding pages. The handoffs and traces are for the owner alone.
 
-1. Start the finder and check that it finished its assignment.
+1. Start the finder and check that it finished its assignment. For more than a few sessions, [draw a round](docs/assignments.md) of assignments that spread out.
    ```sh
    uv run research agent run --role finder --store "$STORE" --assignment finder_open.md
    ```

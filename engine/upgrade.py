@@ -42,6 +42,7 @@ from ruamel.yaml.tokens import CommentToken
 from .agents import AgentError
 from .agents.scoring import load_answers
 from .agents.settings import MODEL_KEYS, effort_for, load_agents_config, load_budget
+from .assignments import FILE as ASSIGNMENT_SETS, load_sets
 from .config import ConfigError, Instance
 from .curated import FUNDS_SOURCES
 from .evaluation import evaluation_config
@@ -61,6 +62,7 @@ CHANGED_DEFAULTS_FILE = TEMPLATES / "changed_defaults.yaml"
 INSTANCE_ONLY_TITLE = "Instance-only settings (not in the current template; kept as-is)"
 RETIRED_HEADER = "# Retired settings (ignored by the engine)"
 MAX_ROLE_DIFF_LINES = 30
+MAX_VALUE_CHARS = 2000       # a longer mapping is shown in the report by the names it holds
 
 # Known retired keys per config file (dotted paths or top-level names).
 # evaluation.yaml's list is imported directly from engine.gates.settings.RETIRED.
@@ -73,6 +75,7 @@ RETIRED_KEYS: dict[str, tuple[str, ...]] = {
 VALUE_MAP_SETTINGS: set[tuple[str, tuple[str, ...]]] = {
     ("costs.yaml", ("spread_bps_by_fund",)),
     ("universe.yaml", ("inverse_of",)),
+    (ASSIGNMENT_SETS, ("sets",)),
     *(("evaluation.yaml", tuple(name.split("."))) for name in EVALUATION_NAME_MAPS),
 }
 
@@ -306,6 +309,8 @@ def _format_value(value: Any) -> str:
         return repr(p) if (p == "" or p.strip() != p) else p
     if isinstance(p, (dict, list)):
         text = yaml.safe_dump(p, default_flow_style=True, sort_keys=False).strip()
+        if isinstance(p, dict) and len(text) > MAX_VALUE_CHARS:
+            return f"{', '.join(p)} (too long to show)"
         return text
     return str(p)
 
@@ -1140,6 +1145,7 @@ def validate_instance_configs(inst: Instance, *, templates_dir: Path = TEMPLATES
     for role in MODEL_KEYS:
         effort_for(fresh, role)         # budgets.yaml (efforts)
     load_agents_config(fresh)           # agents.yaml
+    load_sets(fresh)                    # assignment_sets.yaml; what a set needs is checked when a round is drawn
     _validate_data_config(fresh)        # data.yaml
     _validate_storage_config(fresh)     # storage.yaml
     ledger_copies_settings(fresh)       # storage.yaml: ledger_copies

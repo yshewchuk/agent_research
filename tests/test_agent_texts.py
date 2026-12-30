@@ -22,10 +22,12 @@ def test_the_texts_exist():
     assert [f.name for f in TEXTS] == ["developer.md", "developer_intraday.md", "evaluator.md",
                                        "finder.md", "finder_intraday.md", "session_reviewer.md", "session_sorter.md",
                                        "developer_intraday_open.md", "developer_one.md", "developer_open.md",
-                                       "evaluator_one.md", "evaluator_open.md", "finder_intraday_method_a.md",
+                                       "evaluator_one.md", "evaluator_open.md", "finder_adds.md", "finder_events.md",
+                                       "finder_implied_volatility.md", "finder_intraday_method_a.md",
                                        "finder_intraday_method_b.md", "finder_intraday_method_c.md",
                                        "finder_intraday_open.md", "finder_intraday_published_ideas.md", "finder_method_a.md",
-                                       "finder_method_b.md", "finder_method_c.md", "finder_open.md", "finder_published_ideas.md"]
+                                       "finder_method_b.md", "finder_method_c.md", "finder_open.md", "finder_published_ideas.md",
+                                       "finder_rates.md", "finder_returns.md"]
 
 
 # the session reviewer does no research and is told what the markets are; no other agent gets its text
@@ -131,9 +133,10 @@ def test_init_gives_an_instance_its_texts_and_agent_settings(tmp_path):
     assert (inst.path / "roles" / "finder.md").read_text() == (TEMPLATES / "roles" / "finder.md").read_text()
     assert sorted(f.name for f in (inst.path / "assignments").iterdir()) == [
         "developer_intraday_open.md", "developer_one.md", "developer_open.md", "evaluator_one.md", "evaluator_open.md",
+        "finder_adds.md", "finder_events.md", "finder_implied_volatility.md",
         "finder_intraday_method_a.md", "finder_intraday_method_b.md", "finder_intraday_method_c.md",
         "finder_intraday_open.md", "finder_intraday_published_ideas.md", "finder_method_a.md", "finder_method_b.md", "finder_method_c.md",
-        "finder_open.md", "finder_published_ideas.md"]
+        "finder_open.md", "finder_published_ideas.md", "finder_rates.md", "finder_returns.md"]
     assert (inst.path / "roles" / "evaluator.md").read_text() == (TEMPLATES / "roles" / "evaluator.md").read_text()
     with pytest.raises(AgentError, match="models.strategy_evaluator"):
         model_for(inst, "evaluator")

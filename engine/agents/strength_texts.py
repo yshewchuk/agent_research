@@ -56,6 +56,10 @@ PASSAGES = (
     ("If there were no confirmed cards,", "If there were no cards you may use,"),
     # assignments/developer_intraday_open.md
     ("Read the confirmed five-minute signal cards", "Read the five-minute signal cards"),
+    # config/assignment_sets.yaml
+    ("from the confirmed signals in `search_ledger`", "from the signals in `search_ledger`"),
+    ("with confirmed signals that no strategy has used yet", "with signals that a strategy may read and none has used yet"),
+    ("by combining confirmed signals that draw on", "by combining signals that draw on"),
     # the tool descriptions (toolserver.py)
     ("Where signals are confirmed, a strategy may read confirmed signals only; one that declares an unconfirmed signal is "
      "refused before anything runs,",
