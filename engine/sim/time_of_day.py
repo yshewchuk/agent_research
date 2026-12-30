@@ -23,6 +23,7 @@ from .stats import performance_frame, summarize
 
 _WIDTH = MAX_OPEN_OFFSET + 1          # a slot is the length of the session times this, plus the bars since its open
 _SLOTS = _WIDTH * _WIDTH
+_DAY = 24 * 60 // 5                   # five-minute bars from one open to the next; a weekend counts as one night
 
 
 @dataclass(frozen=True)
@@ -54,6 +55,27 @@ class Sizes:
                     table[first:first + len(row)] = row
         funds = parts["inside"].keys() | parts["carried"].keys()
         return cls(*({fund: parts[name].get(fund, np.zeros(_SLOTS)) for fund in sorted(funds)} for name in ("inside", "carried")))
+
+    @property
+    def over_night(self) -> bool:
+        """Whether anything is carried from a close to the next open."""
+        slots = np.arange(_SLOTS)
+        return any(bool(table[slots // _WIDTH == slots % _WIDTH].any()) for table in self.carried.values())
+
+    def spread(self, night: bool = False) -> Sizes:
+        """The same average holding in one size all day, for sessions of each length apart: the average over the session's bars,
+        held from its open to its close, with what is carried over night as it is. With `night`, the average over the 24 hours from
+        the open to the next one, held through the session and the night."""
+        inside, carried = ({fund: np.zeros(_SLOTS) for fund in self.inside} for _ in range(2))
+        for fund in self.inside:
+            for length in np.unique(np.flatnonzero(self.inside[fund] + self.carried[fund]) // _WIDTH).tolist():
+                bars, close = slice(length * _WIDTH + 1, length * _WIDTH + length + 1), length * _WIDTH + length
+                size, over = self.inside[fund][bars].mean(), self.carried[fund][close]
+                if night:
+                    size = over = (length * size + (_DAY - length) * over) / _DAY
+                inside[fund][bars] = carried[fund][bars] = size
+                carried[fund][close] = over
+        return Sizes(inside, carried)
 
     def weight_beyond(self, inputs: Inputs, run: Simulation) -> float:
         """The average weight at the closes of bars that `run` held where a mix of these sizes has only cash: in a fund, or
