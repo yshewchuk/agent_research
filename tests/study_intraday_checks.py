@@ -501,20 +501,21 @@ ECHO = '''def signal(data):
     x = data.series("FABLE-01") / data.series("FABLE-01", "open").shift(5) - 1
     return x.where(c.bars_since_open == 6).groupby(c.session).ffill().where(c.bars_to_close == 7)
 '''
-HOLDS_IT = '''PARAMS = {"size": 0.9, "level": 0.0001, "days": 1}
+HOLDS_IT = '''PARAMS = {"size": 0.9, "level": 0.0001, "bars": 2}
 SIGNALS = ["sig-0001"]
 DECISIONS = ["close-7", "close-2"]
 FLAT = True
 
 
 def decide(data, state, params):
-    readings = data.signal("sig-0001", bars=1 + 78 * (params["days"] - 1))
+    readings = data.signal("sig-0001", bars=params["bars"])
     return {"FABLE-01": params["size"]} if readings.iloc[-1] > params["level"] else {}
 '''
 
 
-def speed(folder: Path, funds: int = 19) -> str:
-    """Gates 1 to 5 of one strategy from the ledger, with its code in the sandbox, on 1,510 sessions."""
+def speed(folder: Path, parallel: int, funds: int = 19) -> str:
+    """Gates 1 to 5 of one strategy from the ledger, with its code in the sandbox, on 1,510 sessions, with
+    `parallel` replays at once."""
     import resource
 
     from engine.config import Instance
@@ -526,6 +527,8 @@ def speed(folder: Path, funds: int = 19) -> str:
     from engine.tools import call_tool
 
     inst = Instance(init_instance(folder / "speed", "calibration"))
+    runner = inst.config_dir / "runner.yaml"
+    runner.write_text(yaml.safe_dump({**yaml.safe_load(runner.read_text()), "parallel_simulations": parallel}))
     universe = {f"FABLE-{i:02d}": Fund(planted=2.5 if i == 1 else 0.0) for i in range(1, funds + 1)}
     write_market(inst, *make_market(universe, FIRST, date(2023, 12, 29), 0))
 
@@ -549,7 +552,7 @@ def speed(folder: Path, funds: int = 19) -> str:
     record = evaluate_strategy(inst, strategy, release=False)
     used = [resource.getrusage(who).ru_maxrss / 1024 ** 2 for who in (resource.RUSAGE_SELF, resource.RUSAGE_CHILDREN)]
     audit = next(g for g in record["report"]["gates"] if g["name"] == "audit")["numbers"]
-    return (f"{audit['bars']} sessions, {funds} funds: {record['verdict']} in {time.perf_counter() - started:.0f} s, {time.process_time() - spent:.0f} s "
+    return (f"{audit['bars']} sessions, {funds} funds, {parallel} replay(s) at once: {record['verdict']} in {time.perf_counter() - started:.0f} s, {time.process_time() - spent:.0f} s "
             f"of them this process's own work (the backtest took {backtest:.0f} s); at most {used[0]:.1f} GB here, the market's making "
             f"included, and {used[1]:.1f} GB in the largest sandboxed process")
 
@@ -560,9 +563,10 @@ def main() -> None:
     parser.add_argument("--out", type=Path)
     parser.add_argument("--markets", type=int, nargs=2, default=(0, 10), metavar=("FROM", "TO"))
     parser.add_argument("--cheap", action="store_true", help="with a third of the costs")
+    parser.add_argument("--parallel", type=int, default=2, help="for `speed`: replays at once")
     args = parser.parse_args()
     if args.part == "speed":
-        print(speed(args.out))
+        print(speed(args.out, args.parallel))
         return
     if args.part == "report":
         print(report(args.out))
