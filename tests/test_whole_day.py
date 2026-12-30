@@ -117,12 +117,15 @@ def _table():
 
 # ---------- through the gates, and what the owner reads ----------
 
-def test_the_final_test_uses_the_sizes_of_development_and_no_gate_reads_any_of_it():
-    def moves(rng, clock):
-        return rng.normal(0, 0.0003, len(clock["key"])) + np.where(odd_sessions(clock) & slots(clock, 13, 24), 0.002, 0.0)
+@pytest.fixture(scope="module")
+def planted():
+    """(a market whose second hour rises on every other session, the first bar of its final test)"""
+    inputs = little(lambda rng, clock: rng.normal(0, 0.0003, len(clock["key"])) + np.where(odd_sessions(clock) & slots(clock, 13, 24), 0.002, 0.0))
+    return inputs, int(np.searchsorted(inputs.market.clock["session"], (date(2020, 1, 1) - date(1970, 1, 1)).days))
 
-    inputs = little(moves)
-    cap = int(np.searchsorted(inputs.market.clock["session"], (date(2020, 1, 1) - date(1970, 1, 1)).days))
+
+def test_the_final_test_uses_the_sizes_of_development_and_no_gate_reads_any_of_it(planted):
+    inputs, cap = planted
     first = len(np.unique(inputs.market.clock["session"][:cap]))
 
     def smaller(session, slot):                          # in the final test it holds half as much
@@ -145,8 +148,8 @@ def test_the_final_test_uses_the_sizes_of_development_and_no_gate_reads_any_of_i
     assert "whole_day" not in json.dumps(result.as_dict()) and "time_of_day_brought" not in json.dumps([result.as_dict(), result.figures])
 
 
-def test_nothing_of_it_is_kept_of_a_final_test_that_the_machine_stops(monkeypatch):
-    inputs, measured, real = little(lambda rng, clock: np.zeros(len(clock["key"])), last=date(2019, 12, 31)), [], core.compare
+def test_nothing_of_it_is_kept_of_a_final_test_that_the_machine_stops(planted, monkeypatch):
+    (inputs, cap), measured, real = planted, [], core.compare
 
     def stops_in_the_test(*args):                        # right after the comparison with the spread holding
         measured.append(1)
@@ -155,7 +158,6 @@ def test_nothing_of_it_is_kept_of_a_final_test_that_the_machine_stops(monkeypatc
         return real(*args)
 
     monkeypatch.setattr(core, "compare", stops_in_the_test)
-    cap = int(np.searchsorted(inputs.market.clock["session"], (date(2019, 10, 1) - date(1970, 1, 1)).days))
     result = judge(follows(every_other, MORNING), cut_inputs(inputs, cap), inputs)
     assert result.verdict == "not_finished" and set(result.whole_day) == {"development"}
 
