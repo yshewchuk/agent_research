@@ -64,9 +64,10 @@ def test_owner_decisions_are_append_only_and_restart_from_cash(world, monkeypatc
 
 @pytest.mark.parametrize("change,reason", [
     ("rejected", "rejected"), ("fault", "rejected at the holdout test, for a fault"), ("passed", "already passed"),
-    ("evidence", "five gates"), ("missing", "five gates"), ("released", "already released"),
+    ("missing", "does not fit"), ("released", "already released"),
     ("checksum", "checksum"), ("weights", "development weights"), ("date", "holdout end"),
-    ("ran", "unused holdout"), ("error", "without running"),
+    ("ran", "unused holdout"), ("error", "without a verdict"), ("account rule", "rejected it before"), ("machine", "a new one can repeat"),
+    ("sealed", "holdout that was not released"),
 ])
 def test_only_the_latest_evaluation_and_an_unused_test_qualify(world, change, reason):
     sid = world.untested()
@@ -77,10 +78,12 @@ def test_only_the_latest_evaluation_and_an_unused_test_qualify(world, change, re
     elif change == "fault":
         ev.update(verdict="rejected", holdout_released=True, failure={"gate": "holdout"})
         report["gates"][-1].update(passed=False, checks=[{"name": "edge_t", "passed": False}, {"name": "maximum_risk", "passed": False}])
-    elif change == "evidence":
-        ev["verdict"] = report["verdict"] = "insufficient_evidence"
-        report["gates"][4]["passed"] = False
-        report["gates"].pop()
+    elif change in ("account rule", "machine"):
+        why = {"breach": "no_margin"} if change == "account rule" else {"error": "RunnerError: the sandbox did not start"}
+        ev["verdict"] = report["verdict"] = "rejected"
+        report["gates"] = [{**report["gates"][0], "passed": False, "checks": [{"name": "account_rules", "passed": False, "numbers": why}]}]
+    elif change == "sealed":
+        report["gates"][-1]["checks"] = [{"name": "edge_t", "passed": True, "numbers": {}}]
     elif change == "missing":
         report["gates"].pop(0)
     elif change == "checksum":
@@ -97,6 +100,41 @@ def test_only_the_latest_evaluation_and_an_unused_test_qualify(world, change, re
     with pytest.raises(EvaluationError, match=reason):
         follow(world, sid)
     assert not world.files()
+
+
+def weak(gate, checks):
+    return lambda gates: next(g for g in gates if g["name"] == gate).update(
+        passed=False, checks=[{"name": c, "passed": False, "numbers": {}} for c in checks])
+
+
+# (the verdict, what the gates found, how many gates the record holds, whether the final test was released)
+NO_FAULT = {
+    "weaknesses in every gate": ("holdout_not_released", [weak("stress", ["costs", "late_fills"]), weak("evidence", ["edge_shows"])], 6, False),
+    "an older stop at the stress": ("rejected", [weak("stress", ["nearby_parameters"])], 3, False),
+    "an older stop at the audit": ("rejected", [weak("audit", ["short_days"])], 2, False),
+    "an older stop at the evidence": ("insufficient_evidence", [weak("evidence", ["edge_shows"])], 5, False),
+    "a test that the machine stopped": ("not_finished", [], 6, True),
+}
+
+
+@pytest.mark.parametrize("name", NO_FAULT)
+def test_every_strategy_without_a_fault_can_be_followed(world, name):
+    verdict, changes, kept, released = NO_FAULT[name]
+    sid = world.untested()
+    ev, = world.ledger.evaluations()
+    for change in changes:
+        change(ev["report"]["gates"])
+    ev.update(verdict=verdict, holdout_released=released)
+    ev["report"].update(verdict=verdict, holdout_released=released, gates=ev["report"]["gates"][:kept])
+    if released:
+        world.ledger.record_holdout_release({"strategy_id": sid, "checksum": ev["checksum"]})
+    world.ledger.write_evaluation(ev)
+    follow(world, sid)
+    assert f"### {sid}" in world.page() and "Distinguishing 50% of the development edge" in world.page()      # before the first session
+    outcome, = world.evening(START)
+    day, = record(world, sid).days
+    assert not outcome.failed and day["day"] == str(START) and day["comparisons"]["fair_mix"]["equity"]
+    assert "Still following." in world.page()
 
 
 def test_no_evaluation_or_unsupported_store(world):

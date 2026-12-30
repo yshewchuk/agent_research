@@ -19,6 +19,7 @@ from engine.instance import init_instance
 from engine.intraday import session_schedule
 from engine.intraday_market import Fund, make_market, write_market
 from engine.ledger import Ledger
+from engine.ranking.strategies import report, strategy_list
 from engine.runs import end_run, start_run
 from engine.sandbox import lockdown
 from engine.sessions import sessions_between
@@ -255,10 +256,29 @@ def test_the_owner_opens_the_final_test_once(setup, loads, capsys):
     development = int(sum(session_schedule(FIRST, date(2020, 6, 30))["since_open"] > 0))
     assert test["numbers"]["first_bar"] == development <= record["holdout"]["signal_cutoffs"][0]
     assert "Gate 6: holdout: tested" in printed
+    assert printed.startswith(f"Opening the final test of {ids['good']}. If its edge shrank to 0.25 of what development shows, the unseen years "
+                              "would show it with a chance of "), printed[:300]
     (release,) = ledger.holdout_releases()
     assert release["store"] == "intraday" and release["holdout_bars"] == sessions and release["holdout_last_day"] == LAST
     with pytest.raises(EvaluationError, match="was released already"):
         evaluate_strategy(inst, ids["good"])
+
+
+def test_the_list_ranks_the_strategies_of_the_track(setup):
+    """With the store's own last day and replays, and the first of the late fills as the run one bar late."""
+    inst, ids = setup
+    found = strategy_list(inst, "intraday")
+    rows = {s.strategy_id: row for row in found.jobs["return"] for s in (row.strategy, *row.strategy.copies)}
+    assert set(rows) == set(ids.values()) and not found.failed and not found.unranked and found.faults == found.waiting == 0
+    s = rows[ids["good"]].strategy                               # the two are near-copies of each other, and stand as one
+    assert set(s.versions) == {"as built", "at the dearer costs", "filled one bar late", "median of its nearby settings"}
+    record = Ledger(inst.ledger_dir).evaluations(ids["good"])[-1]
+    late = next(c for c in gate(record, "stress")["checks"] if c["name"] == "late_fills")["numbers"]["delays"]
+    assert late[0]["bars_late"] == 1 and s.day is not None
+    if not s.copies:
+        assert s.versions["filled one bar late"] == late[0]["annual_edge"]
+    out = "\n".join(report(found))
+    assert "Strategies of the intraday store" in out and "   1.  " in out
 
 
 def test_a_signal_that_reads_later_bars_of_the_final_test_is_rejected(setup, loads, monkeypatch):

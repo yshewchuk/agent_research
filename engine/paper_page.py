@@ -73,8 +73,9 @@ def expectation(evaluation: dict, days: int) -> dict | None:
     out = {"works": (mean * days - wide, mean * days + wide), "empty": (-wide, wide),
            "share": evaluation["thresholds"]["evidence"]["edge_share"],
            "needed": math.ceil((TELL_APART * spread / mean) ** 2), "a_year": a_year}
-    checks = {c["name"]: c for c in gates["stress"]["checks"]}
-    whole = (checks["benchmarks"]["numbers"].get("report") or {}).get("strategy") or {}
+    # an older evaluation can have stopped before its stress runs
+    checks = {c["name"]: c for c in gates.get("stress", {"checks": []})["checks"]}
+    whole = (checks.get("benchmarks", {"numbers": {}})["numbers"].get("report") or {}).get("strategy") or {}
     if whole.get("annualised_return") is not None and whole.get("annualised_volatility") is not None:
         middle = math.log1p(whole["annualised_return"]) * days / a_year
         wide = MIDDLE_90 * whole["annualised_volatility"] * math.sqrt(days / a_year)
@@ -384,7 +385,7 @@ def cmd_follow(args) -> int:
 def add_parsers(sub, add_instance) -> None:
     p = sub.add_parser("paper", help="paper trading: record what each approved or followed strategy does day by day, and show it")
     modes = p.add_subparsers(dest="paper_command", required=True)
-    for action, description in (("follow", "start observing a strategy that passed gates 1 to 5, without approving it"),
+    for action, description in (("follow", "start observing a strategy without a fault, without approving it"),
                                 ("unfollow", "stop observing a strategy and keep its history")):
         p = modes.add_parser(action, help=description)
         add_instance(p)

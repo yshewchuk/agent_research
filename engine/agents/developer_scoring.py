@@ -41,10 +41,11 @@ import pandas as pd
 import yaml
 
 from ..config import Instance
-from ..evaluation import _signal_values, changed_signals, evaluate_strategy, evaluation_config, signal_codes
+from ..evaluation import _signal_values, changed_signals, evaluate_strategy, evaluation_config, failure_category, signal_codes
 from ..gates.claims import CLAIMS, FALLING, LOWER_RISK, RETURN, STEADY, claim_of, compare as lr_compare
 from ..gates.core import INSUFFICIENT, NOT_RELEASED, REJECTED, cut_inputs, resolve_settings
 from ..gates.edge import average_weights, block_length, edge_of, fair_benchmark, holding_period
+from ..gates.findings import stopping_at_the_first
 from ..gates.jobs import CannotJudge, Judge
 from ..gates.settings import in_store
 from ..ledger import Ledger
@@ -480,10 +481,10 @@ def _score_one_strategy_sandboxed(copy: Instance, ledger: Ledger, sid: str, answ
     gates_failure = None
     try:
         ev = evaluate_strategy(copy, sid, release=False, side_by_side=side_by_side, for_report=False)
-        gates_verdict = ev["verdict"]
+        # by the first gate that held something against it, so that a scorecard compares with earlier ones
+        gates_verdict, gates_failure = stopping_at_the_first(ev)
         gates_passed = gates_verdict == NOT_RELEASED
-        gates_failure_category = ev.get("failure_category")
-        gates_failure = ev.get("failure")
+        gates_failure_category = failure_category(gates_failure)
     except ScoringJobFailed:             # the machine's failure, not the strategy's: it must not look like a verdict
         raise
     except Exception as exc:  # noqa: BLE001

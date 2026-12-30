@@ -99,6 +99,19 @@ def expect(s: Strategy, settings: Settings, unseen: bool = True) -> Expected:
     return Expected(sum(total.values()), math.sqrt(spread), total)
 
 
+def figure_of(settings: Settings, evaluation, subject) -> float | None:
+    """The figure that the list would order a strategy of the evaluator's calibration by, from its development side alone.
+    None where a fault, or a missing figure, leaves it no place."""
+    record = {"claim": subject.claim, "report": evaluation.as_dict(), "figures": evaluation.figures, "thresholds": evaluation.settings,
+              "subject": {"trials": {"total": subject.trials}}}
+    if development_findings(record).faults:
+        return None
+    try:
+        return expect(read({"strategy_id": "", "claim": subject.claim}, development_side(record), settings.return_weight), settings).expected
+    except ValueError:
+        return None
+
+
 def one_more_year(s: Strategy, settings: Settings) -> float:
     """How far one unseen year usually moves the expected result."""
     moved = 0.0

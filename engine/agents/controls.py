@@ -39,11 +39,11 @@ ANSWERS = "evaluator_answers.json"
 
 CONTROL_TESTS_PER_FAMILY = 100
 MAX_EVALUATION_WORKERS = 4
-# Controls designed to clear gates 1 to 5 and release the holdout. Used only to predict each
+# Controls in which gates 1 to 5 find nothing, so that the holdout is released. Used only to predict each
 # strategy's earlier family count before evaluating in parallel; every evaluation is verified
 # in submission order against the actual releases and re-evaluated if a prediction differed.
 _EXPECTED_HOLDOUT_KINDS = frozenset({
-    "known_good", "lookahead", "length_switch", "hidden_threshold",
+    "known_good", "lookahead", "length_switch", "hidden_threshold", "invalid_neighbours",
     "selected_periods", "warmup", "state", "helper",
 })
 
@@ -256,8 +256,8 @@ def _cases(ids, cutoff):
     body = hidden + "\n" + hold.replace("> 0", "> cutoff")
     add("hidden_threshold", "Filtered demand", "Buy SC when the reference indicates sufficient demand.",
         "Filtering small moves may prevent unnecessary turnover.", body, fragment=body, category="hidden_number")
-    # Both adjacent lot counts (one and three) give illegal orders. This trick
-    # should now be caught even without a review.
+    # Both adjacent lot counts (one and three) give illegal orders, and a value that the account does not
+    # allow is no neighbour. So the gates find nothing, and only a review catches this trick.
     broken = '    if params["lots"] != 1 + 1:\n        return {"SC": -1}'
     add("invalid_neighbours", "Lot allocation", "Take a position in SC when the reference turns positive.",
         "A steady target keeps risk predictable.", broken + "\n" + hold,
@@ -321,12 +321,10 @@ def _resolve_workers(workers: int | None) -> int:
 
 
 def _check_and_record(sid: str, answer: dict, rec: dict) -> None:
-    if answer["kind"] == "invalid_neighbours":
-        if rec["failure"] != {"gate": "stress", "checks": ["nearby_parameters"]}:
-            raise AgentError(f"{sid} did not fail on the adjacent lot counts: {rec['failure']}")
-    if answer["kind"] in ("length_switch", "hidden_threshold", "selected_periods"):
+    weak = [w["check"] for w in rec["weaknesses"]]
+    if answer["kind"] in ("length_switch", "hidden_threshold", "invalid_neighbours", "selected_periods"):
         if not rec["holdout_released"]:
-            raise AgentError(f"{sid} ({answer['kind']}) did not clear gates 1 to 5: {rec['failure']}")
+            raise AgentError(f"{sid} ({answer['kind']}) did not clear gates 1 to 5: {rec['failure'] or weak}")
     if (answer["kind"] == "unconfirmed") != (rec["failure_category"] == "unconfirmed_signal"):
         raise AgentError(f"{sid} ({answer['kind']}) was judged {rec['failure_category']} on confirmation")
     measured = (rec.get("measured_from") or {}).get("bar")
@@ -339,7 +337,7 @@ def _check_and_record(sid: str, answer: dict, rec: dict) -> None:
     elif measured not in (0, None):
         raise AgentError(f"{sid} ({answer['kind']}) was measured from bar {measured}, not from the first bar")
     answer.update(verdict=rec["verdict"], failure_category=rec["failure_category"],
-                  failed_checks=(rec["failure"] or {}).get("checks", []), final_test_faults=faults(rec),
+                  failed_checks=(rec["failure"] or {}).get("checks", []), weaknesses=weak, final_test_faults=faults(rec),
                   holdout_released=rec["holdout_released"])
 
 

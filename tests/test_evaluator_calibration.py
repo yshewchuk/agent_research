@@ -3,10 +3,12 @@ from functools import lru_cache, partial
 import numpy as np
 import pytest
 
-from engine.gates import GATES, REJECTED, TESTED, cut_inputs, evaluate, render
+from engine.gates import GATES, NOT_RELEASED, REJECTED, TESTED, cut_inputs, evaluate, read, render, stopping_at_the_first
 from engine.gates.calibration import (FAMILIES, TargetSource, default_known_good, false_pass_report, planted_flaws,
-                                      random_strategy, run_calibration)
+                                      random_strategy, run_calibration, where_they_rank)
 from engine.gates.market import FUNDS, REFERENCE, Planted, synthetic_market
+from engine.ranking.strategies import figure_of
+from engine.ranking.strategy_model import Settings
 from engine.sim.decisions import Holdings
 
 CONSTRAINTS = {"long_only": True, "allow_shorting": False, "allow_margin": False, "max_orders_per_week": 20}
@@ -97,7 +99,7 @@ def _settings():
     ("exact_parameter", "stress", "nearby_parameters"),
     ("short_lived", "stress", "late_fills"),
 ])
-def test_planted_flaws_are_rejected_at_the_gate_meant_to_catch_them(name, gate, check):
+def test_planted_flaws_are_caught_by_the_gate_meant_to_catch_them(name, gate, check):
     inputs = market().inputs()
     subject, expected = planted_flaws(inputs, 2016, seed=11)[name]
     assert expected == gate
@@ -108,8 +110,11 @@ def test_planted_flaws_are_rejected_at_the_gate_meant_to_catch_them(name, gate, 
         assert evaluation.verdict == TESTED and last["name"] == gate and not last["numbers"]["clears_bar"], render(evaluation)
         assert [c["name"] for c in last["checks"] if c["numbers"].get("clears_bar") is False] == [check]
     else:
-        assert evaluation.verdict == REJECTED, render(evaluation)
-        assert evaluation.failure["gate"] == gate and check in evaluation.failure["checks"], render(evaluation)
+        # no fault, but a weakness of the first gate that has any, so its final test stays closed here
+        assert evaluation.verdict == NOT_RELEASED and not evaluation.holdout_released, render(evaluation)
+        verdict, failure = stopping_at_the_first({"report": evaluation.as_dict()})
+        assert verdict == REJECTED and failure["gate"] == gate and check in failure["checks"], render(evaluation)
+        assert check in [w["check"] for w in read({"report": evaluation.as_dict()}).weaknesses]
     # Each looks excellent in development.
     audit = next(g for g in evaluation.gates if g["name"] == "audit")
     assert audit["numbers"]["edge"]["t"] > 5
@@ -132,8 +137,14 @@ def test_run_calibration_reports_shares_by_gate_and_verdict():
     m = market(seed=13, bars=1512)
     result = run_calibration(m.inputs(), 1008, n=4, seed=2, settings=FAST, constraints=CONSTRAINTS,
                              benchmark_fund="EQ", reference=REFERENCE, max_variants=4, workers=2,
-                             known_good_market=partial(_small_good, 0))
-    summary = result["summary"]
+                             known_good_market=partial(_small_good, 0), ranked=partial(figure_of, Settings()))
+    summary, rows = result["summary"], result["rows"]
+    # how often one without an edge has no weakness, and how high such strategies would stand
+    spotless = [r for r in rows if r["kind"] == "random" and not r["weaknesses"] and not r["faults"]]
+    assert summary["false_pass"]["reach_holdout"]["count"] == len(spotless) == summary["ranked"]["spotless"]["n"]
+    assert summary["ranked"]["n"] == 4 and summary["ranked"]["known_good"] > summary["ranked"]["highest"]
+    assert summary["ranked"]["above_known_good"] == 0 and set(summary["ranked"]["flaws"]) == set(summary["flaws"])
+    assert all(r["weaknesses"] for r in rows if r["stopped_at"] in ("stress", "screen", "evidence"))
     assert summary["random"]["n"] == 4
     assert sum(summary["random"]["stopped_at"].values()) == pytest.approx(1)
     assert set(summary["random"]["stopped_at"]) == {*GATES, "none (passed)"}
@@ -156,10 +167,21 @@ def test_run_calibration_reports_shares_by_gate_and_verdict():
     assert len([r for r in result["rows"] if r["kind"] == "random"]) == 4
 
 
+def test_where_strategies_without_an_edge_would_rank():
+    def row(kind, ranked, spotless=False, name="x"):
+        return {"kind": kind, "name": name, "ranked": ranked, "spotless": spotless}
+    rows = [row("known_good", 0.03), row("flaw", 0.05, name="lookahead"), row("random", -0.01), row("random", 0.01, True), row("random", 0.04), row("random", None)]
+    found = where_they_rank(rows)
+    assert (found["n"], found["median"], found["highest"], found["above_zero"]) == (3, 0.01, 0.04, 2)
+    assert found["spotless"] == {"n": 1, "figures": [0.01]} and found["above_known_good"] == 1 and found["flaws"] == {"lookahead": 0.05}
+    assert where_they_rank([row("random", None)]) is None
+
+
 def test_calibration_runs_the_same_in_one_process():
     inputs = market(seed=14, bars=756).inputs()
     one = run_calibration(inputs, 504, n=2, seed=1, settings=FAST, constraints=CONSTRAINTS, max_variants=2,
                           workers=1, known_good_market=partial(_small_good, 0))
     assert [r["kind"] for r in one["rows"]] == ["known_good", "flaw", "flaw", "flaw", "random", "random"]
     for row in one["rows"]:
-        assert row["verdict"] in ("rejected", "insufficient_evidence", "tested", "holdout_not_released")
+        assert row["verdict"] in ("rejected", "tested", "holdout_not_released") and "ranked" not in row
+    assert one["summary"]["ranked"] is None

@@ -1,5 +1,5 @@
-"""Owner decisions to follow a frozen strategy that passed gates 1 to 5, whether or not its final test was
-opened. No evaluation or simulation runs here."""
+"""Owner decisions to follow a frozen strategy in which no fault was found, whatever its weaknesses and whether or not its
+final test was opened. No evaluation or simulation runs here."""
 from __future__ import annotations
 
 import json
@@ -7,8 +7,8 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
-from .evaluation import NO_TESTS, EvaluationError
-from .gates import GATES, INSUFFICIENT, NOT_RELEASED, NO_TESTS_LEFT, PASSED, REJECTED, TESTED, read_verdict
+from .evaluation import EvaluationError
+from .gates import GATES, NO_TESTS_LEFT, NOT_FINISHED, NOT_RELEASED, PASSED, REJECTED, TESTED, read_verdict
 from .ledger import Ledger
 from .sessions import EXCHANGE_TZ, next_session
 from .util import parse_date
@@ -33,8 +33,8 @@ def development_weights(evaluation: dict) -> dict:
 
 
 def check_evaluation(ledger: Ledger, spec: dict, evaluation: dict) -> None:
-    """Accept exactly the three ways through gates 1 to 5: with gate 6 not run for want of a release or of a test left
-    in the family, and with a final test that found no fault, whatever its figures."""
+    """Accept every evaluation that found no fault (engine/gates/findings.py): with the final test not run, read to its end
+    whatever its figures, or stopped by the machine. An older record may end at the first gate that found a weakness."""
     original = ledger.first_committed(f"evaluations/{evaluation['evaluation_id']}.json")
     if original is None or json.loads(original) != evaluation:
         raise EvaluationError("the evaluation changed after it was recorded")
@@ -45,22 +45,21 @@ def check_evaluation(ledger: Ledger, spec: dict, evaluation: dict) -> None:
         if evaluation.get("holdout_released") or (evaluation.get("failure") or {}).get("gate") == "holdout":
             raise EvaluationError("it was rejected at the holdout test, for a fault")
         raise EvaluationError("its latest evaluation rejected it before the holdout test")
-    tested = found == TESTED
-    if not tested and (evaluation.get("holdout_released") is not False or evaluation.get("release") is not None):
+    released = evaluation.get("holdout_released") is True and found in (TESTED, NOT_FINISHED)
+    if found == NOT_FINISHED and not released:
+        raise EvaluationError("the machine stopped its latest evaluation, which a new one can repeat")
+    if not released and (evaluation.get("holdout_released") is not False or evaluation.get("release") is not None):
         raise EvaluationError("the evaluation does not show an unused holdout")
+    if found not in (TESTED, NOT_FINISHED, NOT_RELEASED):
+        raise EvaluationError("its latest evaluation ended without a verdict")
     if evaluation.get("checksum") != spec["checksum"] or evaluation.get("strategy_id") != spec["strategy_id"]:
         raise EvaluationError("the evaluation does not match the frozen strategy and checksum")
     report = evaluation.get("report") or {}
-    gates = report.get("gates") or []
-    if (tuple(g["name"] for g in gates) != GATES or any(g.get("passed") is not True for g in gates[:-1])
-            or report.get("holdout_released") is not tested or report.get("verdict") != verdict):
-        raise EvaluationError("the latest evaluation must pass all five gates before the holdout, including evidence")
-    test = gates[-1]
-    withheld = verdict == NOT_RELEASED and test["passed"] is None and test["checks"] == []
-    exhausted = (verdict == INSUFFICIENT and evaluation.get("failure_category") == NO_TESTS
-                 and test["passed"] is False and [c["name"] for c in test["checks"]] == [NO_TESTS_LEFT])
-    if not (withheld or exhausted or tested):
-        raise EvaluationError("the latest evaluation must reach the holdout without running its test")
+    gates = {g["name"]: g for g in report.get("gates") or []}
+    if tuple(gates) != GATES[:len(gates)] or report.get("holdout_released") is not released or report.get("verdict") != verdict:
+        raise EvaluationError("the report of the latest evaluation does not fit its verdict")
+    if not released and any(c["name"] != NO_TESTS_LEFT for c in gates.get(GATES[-1], {"checks": []})["checks"]):
+        raise EvaluationError("the latest evaluation shows results of a holdout that was not released")
     if parse_date(evaluation["holdout"]["last_day"]) <= parse_date(spec["seen_through"]):
         raise EvaluationError("the evaluation has no valid holdout end")
     development_weights(evaluation)
@@ -75,7 +74,7 @@ def eligible(ledger: Ledger, spec: dict) -> dict:
         check_evaluation(ledger, spec, latest)
     except (KeyError, TypeError, ValueError, AttributeError, StopIteration):
         raise EvaluationError("the evaluation is incomplete or has an invalid holdout end") from None
-    if ledger.holdout_release(spec["checksum"]) is not None and read_verdict(latest)[0] != TESTED:
+    if ledger.holdout_release(spec["checksum"]) is not None and not latest.get("holdout_released"):
         raise EvaluationError("the holdout was already released for this checksum")
     return latest
 
@@ -135,7 +134,7 @@ def periods(ledger: Ledger, root: str, spec: dict) -> list[Period]:
             ended = f"Stopped on {local_day(event(stop, 'unfollow')['written'])}."
         elif latest != evaluation:
             ended = f"Ended after a new evaluation ({read_verdict(latest)[0]})."
-        elif release is not None and read_verdict(evaluation)[0] != TESTED:
+        elif release is not None and not evaluation.get("holdout_released"):
             ended = "Ended when the holdout was released."
         out.append(Period(str(folder.relative_to(ledger.path / root)), day, evaluation, start, ended,
                           start <= sealed_through))

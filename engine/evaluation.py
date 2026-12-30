@@ -616,7 +616,7 @@ class _Sources:
 
 # ---------- evaluating ----------
 
-def _failure_category(failure: dict | None) -> str | None:
+def failure_category(failure: dict | None) -> str | None:
     if not failure:
         return None
     if {"signals_unchanged", "holdout_signals_unchanged", "development_signals_unchanged"}.intersection(failure["checks"]):
@@ -630,7 +630,6 @@ def _failure_category(failure: dict | None) -> str | None:
     if TOO_FEW_DECLINES in failure["checks"]:
         return FEW_DECLINES
     return failure["gate"]
-
 
 
 def _earlier_reviews(ledger: Ledger, strategy_id: str) -> list[dict]:
@@ -941,7 +940,7 @@ def evaluate_strategy(inst: Instance, strategy_id: str, *, release: bool = True,
     if evaluation.plain_rule:
         record["plain_rule"] = evaluation.plain_rule
     first = evaluation.measured_from
-    record.update(verdict=evaluation.verdict, failure_category=_failure_category(evaluation.failure),
+    record.update(verdict=evaluation.verdict, failure_category=failure_category(evaluation.failure),
                   failure=evaluation.failure, weaknesses=evaluation.weaknesses, report=report, figures=evaluation.figures, thresholds=evaluation.settings,
                   maximum_risk=_risk_days(evaluation.maximum_risk, development.market.label, state["label"]),
                   holdout_released=evaluation.holdout_released, release=state["released"],
@@ -1092,6 +1091,8 @@ def calibrate_evaluator(inst: Instance, store: str, *, n: int = 200, seed: int =
     `holdout_share` of those development bars, so no bar after the cap is ever read and no
     strategy's holdout is touched. The known-good strategy runs on its made-up planted market.
     Writes a JSON and a text report under reports/calibration/ and returns the JSON's content."""
+    from .ranking.strategies import figure_of, settings_of       # here, since the ranking reads evaluations
+
     if store not in STORE_ROOTS:
         raise ConfigError(f"store must be one of: {', '.join(STORE_ROOTS)}")
     if not 0 < holdout_share < 1:
@@ -1113,7 +1114,7 @@ def calibrate_evaluator(inst: Instance, store: str, *, n: int = 200, seed: int =
     started = _now()
     result = run_calibration(inputs, inner_cap, n=n, seed=seed, settings=settings, constraints=local["constraints"],
                              starting_cash=local["starting_cash"], benchmark_fund=local["benchmark_fund"],
-                             holdout_diagnostic=True, workers=workers)
+                             holdout_diagnostic=True, workers=workers, ranked=partial(figure_of, settings_of(inst)))
     report = {
         "store": store, "store_cap": cap if isinstance(cap, int) else cap.isoformat(), "n": n, "seed": seed,
         "development_bars": bars, "calibration_cap_bar": inner_cap, "calibration_holdout_bars": bars - inner_cap,
@@ -1136,6 +1137,10 @@ def _share(x) -> str:
     return "-" if x is None else f"{100 * x:.1f}%"
 
 
+def _points(x) -> str:
+    return "-" if x is None else f"{100 * x:+.1f}"
+
+
 def calibration_text(report: dict) -> str:
     s = report["summary"]
     r = s["random"]
@@ -1146,19 +1151,19 @@ def calibration_text(report: dict) -> str:
         f"{report['calibration_holdout_first_day']}; nothing after the store's cap {report['store_cap']} was read.",
         f"Random strategies: {r['n']}, seed {report['seed']}; {report['seconds']:.0f} s",
         "",
-        "Share of random strategies stopped at each gate. A final test stops nothing: at the holdout this counts those whose",
-        "result does not clear the bar, which is what the calibration measures.",
+        "The random strategies have no edge. Share of them by the first gate that found a weakness or a fault; nothing stops there.",
+        "At the holdout this counts those whose result does not clear the bar. Only a strategy without a weakness is run on it here.",
     ]
     lines += [f"  {gate}: {_share(share)}" for gate, share in r["stopped_at"].items()]
     passed = r.get("passed_gate")
     if passed:
-        lines += ["", f"Random strategies (no edge) passing each gate, of {passed['n']}:"]
+        lines += ["", f"Random strategies with nothing against them up to and including each gate, of {passed['n']}:"]
         lines += [f"  {gate}: {passed[gate]}" for gate in GATES]
         lines.append(f"  whole chain: {passed['whole_chain']}")
     lines += ["", "Share of random strategies by verdict:"]
     lines += [f"  {verdict}: {_share(share)}" for verdict, share in r["verdicts"].items()]
     if r["failed_checks"]:
-        lines += ["", "Failed checks (a strategy can fail several): "
+        lines += ["", "Weaknesses and faults at that first gate (a strategy can have several): "
                   + ", ".join(f"{k} {v}" for k, v in sorted(r["failed_checks"].items()))]
     fp = s["false_pass"]
     lines += ["", "Measured rates next to their targets (95% Wilson interval):"]
@@ -1170,7 +1175,7 @@ def calibration_text(report: dict) -> str:
                      f"{_share(low)} to {_share(high)}; target at most {target}"
                      + ("" if item["consistent"] is None else f"; consistent: {'yes' if item['consistent'] else 'NO'}"))
 
-    rate("reaching the holdout", fp["reach_holdout"])
+    rate("without a weakness or a fault in gates 1 to 5", fp["reach_holdout"])
     rate("clearing the holdout's bar", fp["pass_overall"])
     if "family_bound" in fp:
         fb = fp["family_bound"]
@@ -1178,14 +1183,22 @@ def calibration_text(report: dict) -> str:
                      f"{_share(fb['at_most'])} of the time (alpha_holdout {fb['alpha_holdout']:g})")
     for name, item in fp["diagnostics"].items():
         rate(name.replace("_", " "), item)
+    if rank := s.get("ranked"):
+        clean, good = rank["spotless"], rank["known_good"]
+        lines += ["", "Where `research strategies rank` would put them, by its figure in percentage points a year, from development alone:",
+                  f"  random strategies (no edge), {rank['n']}: half are below {_points(rank['median'])}, the best tenth starts at "
+                  f"{_points(rank['best_tenth_from'])}, the highest has {_points(rank['highest'])}; {rank['above_zero']} are above zero",
+                  f"  those of them without a weakness, {clean['n']}: {', '.join(map(_points, clean['figures'])) or '-'}",
+                  f"  the known-good strategy: {_points(good)}; {rank['above_known_good'] if good is not None else '-'} random ones stand above it",
+                  "  planted flaws: " + ", ".join(f"{name} {_points(x)}" for name, x in rank["flaws"].items())]
     lines += ["", "Planted flaws:"]
     for name, f in s["flaws"].items():
-        lines.append(f"  {name}: {f['verdict']} at {f['stopped_at']} (expected {f['expected_gate']}); caught where "
-                     f"expected: {'yes' if f['caught_where_expected'] else 'NO'}")
+        lines.append(f"  {name}: {f['verdict']}, first caught by {f['stopped_at']} ({', '.join(f['failed_checks']) or 'its result'}; expected "
+                     f"{f['expected_gate']}); caught where expected: {'yes' if f['caught_where_expected'] else 'NO'}")
     kg = s["known_good"]
     if kg:
         lines += ["", f"Known-good strategy (made-up planted market): {kg['verdict']}"
-                      f"{'' if kg['stopped_at'] is None else ' at ' + kg['stopped_at']}, development t "
+                      f"{'' if kg['stopped_at'] is None else ', first caught by ' + kg['stopped_at']}, development t "
                       f"{kg['development_t']}, evidence share {kg['evidence_share']}"]
     return "\n".join(lines) + "\n"
 
