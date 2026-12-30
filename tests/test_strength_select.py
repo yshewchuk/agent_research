@@ -223,6 +223,7 @@ def test_finders_and_evaluators_get_the_same_under_either_setting(inst):
 
 def test_every_passage_is_in_a_default_text_and_none_is_left_under_the_other_rule():
     texts = {f.name: f.read_text() for folder in ("roles", "assignments") for f in (TEMPLATES / folder).glob("developer*.md")}
+    texts["assignment_sets.yaml"] = (TEMPLATES / "config" / "assignment_sets.yaml").read_text()
     for store in ("curated", "intraday"):
         for tool in tool_definitions("developer", store, {"store": store}):
             texts[f"{store} {tool.name}"] = tool.description + json.dumps(tool.input_schema, ensure_ascii=False)

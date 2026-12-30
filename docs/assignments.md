@@ -33,7 +33,7 @@ The same settings, data, number and seed always give the same round. Every facto
 
 ### The list
 
-One line for each session, in the order to run: `order`, `file`, `role`, `store`, `set`, `sha256` (the checksum of the text), then a column for each factor of the set with the block that was fixed, empty where the factor was not. So the choices behind a text can be found again from its file name or its checksum. Keep the lists.
+One line for each session, in the order to run: `order`, `file`, `role`, `store`, `set`, `sha256` (the checksum of the text), then a column for each factor of the set with the block that was fixed, empty where the factor was not. So the choices behind a text can be found again from its file name or its checksum. Keep the lists. (With `strategy_signals: strength`, developer texts are reworded as a session starts, so the checksum in a run's summary is another one. Go by the file name there.)
 
 ## The sets that come with the engine
 

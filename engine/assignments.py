@@ -396,7 +396,8 @@ def write_round(inst: Instance, s: AssignmentSet, r: Round, seed: int) -> Path:
     ValueError, with nothing written, when one of the files is there already.
 
     The list says how each text was made, for a program that has its file name or its checksum: the set, and the block of
-    each factor that was fixed. The checksum is that of the file; `agent_summary.json` of a run has it too, under `assignment`."""
+    each factor that was fixed. The checksum is that of the file. A run records its assignment's file name and the checksum of
+    what the agent read, which is another one where the launcher rewords the text (agents/strength_texts.py)."""
     folder, files = inst.path / "assignments", files_of(s, r, seed)
     listed = folder / f"{s.name}_{seed}.csv"
     if there := [f for f in (*files, listed.name) if os.path.lexists(folder / f)]:
