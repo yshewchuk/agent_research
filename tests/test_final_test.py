@@ -227,12 +227,15 @@ def test_every_page_takes_its_labels_from_what_was_found_and_not_from_the_record
         assert f"- {check['name']}: {word.upper() if word == 'fault' else word}. a rule" in text and f"**{check['name']}**  {word}\n" in page
 
 
-@pytest.mark.parametrize("name", [*NO_FAULT, *BY_THE_MACHINE, *(n for n in STILL_FAULTS if "review" not in n and "unconfirmed" not in n)])
+@pytest.mark.parametrize("name", [*NO_FAULT, *BY_THE_MACHINE, *STILL_FAULTS])
 def test_the_report_that_an_agent_sees_has_one_verdict(name):
     found = {**NO_FAULT, **BY_THE_MACHINE, **STILL_FAULTS}[name]
     found = (found[0] if name in NO_FAULT else found)
     before, seen = copy.deepcopy(found), for_agents(found)
     report = report_for_agents(found)
+    if not found["report"]["gates"]:                             # turned down before any gate, and there is no more to it
+        assert report == {"gates": []} and found == before
+        return
     assert report["verdict"] == seen["verdict"] and "stopped" not in report and report["gates"] == found["report"]["gates"]
     if seen["verdict"] == REJECTED:
         # the faults alone, and not the weaknesses that an older record has beside them

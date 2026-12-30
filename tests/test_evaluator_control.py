@@ -184,7 +184,8 @@ def test_clean_review_changes_no_gate_and_owner_can_override_a_rejection(control
     assert ledger.evaluations()[0]["review"]["finding"] == "clean"
     other = make_trial_instance(source, tmp_path / "owner", source)
     expected = evaluation.evaluate_strategy(other, sid, release=False)
-    assert result["report"] == expected["report"]
+    # the agent's report is the record's, but for the field that says what stopped a final test
+    assert "stopped" not in result["report"] and {**result["report"], "stopped": None} == expected["report"]
     assert result["failure_category"] == expected["failure_category"]
     _, stopped = _review(inst, sid, **_reject(ledger, sid))
     assert stopped["failure_category"] == "code_review" and len(caps) == 2

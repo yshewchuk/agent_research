@@ -101,8 +101,9 @@ def report_for_agents(evaluation: Mapping) -> dict:
     """The report of the gates for the agent that asked for the evaluation, without anything of the unseen years. Its verdict
     is the one of `for_agents`. A fault keeps the names of the checks that found it."""
     seen, found = for_agents(evaluation), read(evaluation)
-    report = {k: v for k, v in evaluation["report"].items() if k != "stopped"}
-    report.update(verdict=seen["verdict"], failure=found.failure if seen["verdict"] == REJECTED else None)
+    today = {"verdict": seen["verdict"], "failure": found.failure if seen["verdict"] == REJECTED else None}
+    # a report without gates holds neither, and gets neither
+    report = {k: today.get(k, v) for k, v in evaluation["report"].items() if k != "stopped"}
     if not evaluation.get("holdout_released"):
         return report
     fault = seen["verdict"] == REJECTED
