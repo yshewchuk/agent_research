@@ -114,7 +114,12 @@ def test_the_t_statistic_takes_a_session_as_one_return():
                    schedule=subject.timing.schedule, placement_bars=1)
     edge = session_returns(run) - time_of_day(development, run).returns
     assert len(edge) == m.test_from
-    assert gate(result, "audit")["numbers"]["edge"]["t"] == pytest.approx(t_statistic(edge, 10))
+    audit = gate(result, "audit")["numbers"]
+    assert audit["edge"]["t"] == pytest.approx(t_statistic(edge, 10))
+    # a session with several fills counts once
+    bars = {f.bar for f in run.fills}
+    traded = {int(development.market.clock["session"][b]) for b in bars}
+    assert audit["bars_with_fills"] == len(traded) < len(bars)
 
 
 def test_the_final_test_is_held_against_the_sizes_of_development():
