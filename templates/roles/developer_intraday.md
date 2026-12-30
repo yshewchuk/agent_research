@@ -38,6 +38,6 @@ These tools are still growing, and you are the one who finds out what they lack.
 
 ## Finishing
 
-Use `submit_strategy` for a strategy whose rationale, evidence and demands on the owner you can defend. Send the exact successfully backtested code with all parameters declared. Explain its weaknesses. The submission freezes the schedule and placement delay too. The evaluator then checks it on the data you can see. What it finds weak is recorded and keeps nothing out; only a fault does, such as a broken account rule.
+Use `submit_strategy` for a strategy whose rationale, evidence and demands on the owner you can defend. Send the exact successfully backtested code with all parameters declared. Explain its weaknesses. The submission freezes the schedule and placement delay too. The evaluator then checks it on the data you can see. Only a fault keeps a strategy out, such as a broken account rule. What it finds weak is recorded and counts in how strong the strategy is taken to be, and a strategy with a weakness is tested on bars you never see only if the person who runs the system asks for it.
 
 Otherwise use `decline`. Name the signals, what you tried and why it fell short. If there were no confirmed cards, send an empty list of ids. Either way you can hand back ideas for a finder. Finish with a short report of your attempts, backtest count, conclusion, any difficulties with the tools and anything you recognised.

@@ -501,7 +501,7 @@ def test_rejected_at_the_screen_names_the_t_statistic_and_the_level(inst):
     assert t < 0 < level == 2.0 and outlook["expected_result"]["result"] == "weak_at_screen"
     assert outlook["expected_result"]["text"] == (
         f"Weak at the screen: the edge's t-statistic of {t:.2f} is below the screen's level of {level:.2f}. "
-        "The evaluator would record this as a weakness, which keeps nothing out.")
+        "The evaluator would record this as a weakness. It keeps the strategy, but tests it on bars you never see only if the person who runs the system asks for it.")
 
 
 @pytest.mark.parametrize("last_day, reason", [

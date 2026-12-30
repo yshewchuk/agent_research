@@ -52,9 +52,10 @@ NO_T = ("the edge has no t-statistic: the run is shorter than two blocks or its 
 CALLED = {LOWER_RISK: "of lower risk", STEADY: "of steady growth", FALLING: "of earning in falling markets"}
 OVER_DECLARED = "over_declared_risk"
 TOO_FEW = "too_few_declines"
-# the results as a developer reads them: a weakness is recorded and keeps nothing out (engine/gates/findings.py)
+# the results as a developer reads them: a weakness is recorded and the strategy kept (engine/gates/findings.py)
 SAID = {REJECTED_AT_SCREEN: "weak_at_screen", INSUFFICIENT_EVIDENCE: "unlikely_to_show_in_holdout"}
-WEAKNESS = "The evaluator would record this as a weakness, which keeps nothing out."
+WEAKNESS = ("The evaluator would record this as a weakness. It keeps the strategy, but tests it on bars you never see only if "
+            "the person who runs the system asks for it.")
 FIGURES = ("The strategy beside the fixed mix at its own average weights, on both counts: what it earns (yearly_return, and "
            "annual_edge with its t-statistic) and what it loses. downside_swings is the yearly size of the falling days, "
            "worst_fall the deepest fall from a peak, worst_months the average of the worst 5% of 21-bar months, "

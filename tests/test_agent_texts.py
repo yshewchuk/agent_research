@@ -177,7 +177,7 @@ def test_bad_agent_settings_are_refused(tmp_path, name, values, message):
 def test_the_developer_is_told_what_the_outlook_means_and_what_to_do_with_it():
     text = (TEMPLATES / "roles" / "developer.md").read_text()
     for phrase in ("ends with an outlook", "The screen is a fixed level", "no count of trials enters it",
-                   "evidence share", "Do not submit it", "A fault keeps a strategy out", "keeps nothing out",
+                   "evidence share", "Do not submit it", "A fault keeps a strategy out", "but the strategy is kept",
                    "followed on paper", "worth one of the family's tests", "does not replace the walk-forward test",
                    "checks the strategy's parameters, not the signal", "passes the screen in the outlook",
                    "carry different information can be combined", "signals that say the same thing add little",
