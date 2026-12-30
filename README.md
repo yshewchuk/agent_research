@@ -311,7 +311,7 @@ The owner can evaluate any frozen strategy whose holdout is unused, regardless o
 
 ```sh
 uv run research evaluate --strategy str-0001 --no-holdout   # gates 1 to 5 only, nothing released
-uv run research evaluate --strategy str-0001                # and the holdout, once, if gates 1 to 5 pass
+uv run research evaluate --strategy str-0001                # and the holdout, once, if gates 1 to 5 find nothing
 uv run research calibrate-evaluator --store disguised --n 200
 ```
 

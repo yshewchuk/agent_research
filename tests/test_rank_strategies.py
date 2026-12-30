@@ -834,10 +834,10 @@ def test_an_order_is_called_better_only_when_its_range_says_so():
 def test_the_study_gives_equal_truths_equal_ranks():
     truth = np.array([0.0, 0.0, 1.0])
     r = {"years": np.ones(3), "unseen": np.zeros(3), "came": np.zeros(3), "tries": np.ones(3), "strength": np.zeros(3), "true": truth}
-    one, other = (study.judged([{**r, "average": np.array(x)}], Settings())["order"] for x in ([10, 20, 30], [20, 10, 30]))
+    one, other = (study.judged([{**r, "weakest": np.array(x)}], Settings())["order"] for x in ([10, 20, 30], [20, 10, 30]))
     assert one == pytest.approx(other) and 0 < one < 1           # which of two worthless ones stands first is no matter
     # a record in which all came out the same has no order to find, and still says how far off the figures are
-    some = {**r, "average": np.array([10, 20, 30])}
+    some = {**r, "weakest": np.array([10, 20, 30])}
     both = study.judged([some, {**some, "true": np.zeros(3)}], Settings())
     assert both["order"] == pytest.approx(one) and both["too_high"] > study.judged([some], Settings())["too_high"] > 0
 

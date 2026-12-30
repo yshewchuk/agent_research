@@ -331,9 +331,8 @@ def test_parallel_control_evaluation_retries_when_family_release_differs(tmp_pat
                 "holdout_bars": 512, "prior_holdout_runs": prior, "claim": "return",
             })
         return {
-            "strategy_id": sid, "verdict": "tested" if released else "rejected",
-            "failure_category": None if released else "screen",
-            "failure": None if released else {"gate": "screen", "checks": ["edge_t"]},
+            "strategy_id": sid, "verdict": "tested" if released else "holdout_not_released",
+            "failure_category": None, "failure": None, "weaknesses": [] if released else [{"gate": "screen", "check": "edge_t"}],
             "holdout_released": released, "measured_from": {"bar": 0},
             "subject": {"prior_holdout_runs": prior},
         }
