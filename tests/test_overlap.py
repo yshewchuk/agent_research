@@ -136,6 +136,18 @@ def test_a_strategy_that_covers_few_of_the_days_is_not_taken_out(monkeypatch):
         assert section["left"]["shared_days"] == (500 if many == 500 else 1000)
 
 
+def test_the_kept_days_come_back_as_they_were(tmp_path):
+    held = pd.DataFrame({"BBB": [0.0, 0.5], "AAA": [1.0, 0.25]})
+    module._write(tmp_path / "a.npz", module.Days(np.array([0.1, 0.2]), np.array([0.3, 0.4]), held))
+    days = module._read(tmp_path / "a.npz")
+    assert days.returns.tolist() == [0.1, 0.2] and days.edge.tolist() == [0.3, 0.4]
+    pd.testing.assert_frame_equal(days.held, held)
+    module._write(tmp_path / "b.npz", module.NOTHING)                 # one that could not be run
+    assert module._read(tmp_path / "b.npz").returns.tolist() == [] and module._read(tmp_path / "b.npz").held.empty
+    np.savez(tmp_path / "c.npz", returns=np.ones(2), edge=np.ones(2))
+    assert module._read(tmp_path / "c.npz") is None                   # kept before the holdings were: run again
+
+
 def module_settings(inst):                                           # noqa: F811
     from engine.evaluation import evaluation_config
     return evaluation_config(inst)[0]
@@ -148,6 +160,8 @@ def test_recorded_strategies_run_once_and_no_trial_is_counted(recorded):
     entry = logged(recorded, again)
     assert entry["overlap_simulations"] == 0 and entry["overlap_seconds"] >= 0 and entry["trials"] == 1
     assert rows(again["result"]["overlap"])["str-0002"]["edge_correlation"] == 1.0
+    left = again["result"]["overlap"]["left"]                        # nothing is left of a recorded strategy sent again
+    assert left["annual_edge_left"] == 0 and left["t_left"] is None and left["t"] is not None
     before = Ledger(recorded.ledger_dir).commit_count()
     shutil.rmtree(recorded.cache_dir / module.FOLDER)
     filled = backtest(recorded, STRATEGY)
