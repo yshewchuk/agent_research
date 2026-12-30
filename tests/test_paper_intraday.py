@@ -164,7 +164,7 @@ def test_a_session_is_recorded_with_its_orders_in_new_york_time(world):
     assert buy["price"] == pytest.approx(bar_of(DAYS[0], "09:55")["open"] * (1 + buy["cost"] / buy["shares"] / bar_of(DAYS[0], "09:55")["open"]))
     assert not day["shares"] and day["equity"] == pytest.approx(100_000 - buy["shares"] * buy["price"] - sell["shares"] * sell["price"])
     # beside it: the same times of day in development's sizes, buy and hold, cash, and every fill a bar later
-    assert set(day["comparisons"]) == {"fair_mix", "buy_and_hold", "cash"} and day["comparisons"]["cash"]["equity"] == 100_000
+    assert set(day["comparisons"]) == {"fair_mix", "spread_over_session", "buy_and_hold", "cash"} and day["comparisons"]["cash"]["equity"] == 100_000
     path = 1 + 0.25 * (bar_of(DAYS[0], "15:40")["close"] / bar_of(DAYS[0], "10:00")["open"] - 1)
     assert day["comparisons"]["fair_mix"]["equity"] == pytest.approx(100_000 * path, rel=2e-4)
     assert [f["time"][11:] for f in day["late"]["fills"]] == ["09:55", "15:50"]
@@ -188,6 +188,9 @@ def test_steps_one_session_at_a_time_give_the_account_of_one_run(world, tmp_path
     assert all(d["shares"].get("FABLE-02") for d in nights) and any(d["interest"] for d in nights)
     assert any(f["decided"][:10] < d["day"] for d in nights for f in d["fills"])         # an order that waited overnight
     assert not any(n["kind"] == "revision" for n in world.followed(sids[1]).notes)
+    # what it holds over night is also spread over day and night, and the page has a row for it (engine/gates/whole_day.py)
+    assert all("spread_over_day_and_night" in d["comparisons"] for d in nights)
+    assert world.page().count("| The same holding spread over day and night, without costs, return |") == 1
     # only days written before the next open count as recorded in time
     assert [d["in_time"] for d in nights] == [True] * 6
     assert [d["in_time"] for d in other.followed(sids[1]).days] == [False] * 5 + [True]
