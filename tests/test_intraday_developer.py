@@ -10,6 +10,7 @@ from engine.agents import text_prefix
 from engine.agents.toolserver import ToolSession, tool_definitions
 from engine.cli import main
 from engine.config import ConfigError, Instance
+from engine.instance import TEMPLATES
 from engine.evaluation import EvaluationError, checked_spec, evaluate_strategy
 from engine.gates import default_settings, development_edge
 from engine.gates.settings import for_sessions
@@ -248,7 +249,9 @@ def test_agent_texts_and_defaults(research_instance):
     names = {t.name: t for t in tool_definitions("developer", "intraday")}
     assert all("trial" in t.description for t in names.values())
     assert "DECISIONS" in names["check_constraints"].description
-    assert "uncalibrated" in names["run_research_backtest"].description
+    texts = [t.description for t in names.values()] + [(TEMPLATES / "roles" / "developer_intraday.md").read_text()]
+    for untrue in ("uncalibrated", "remains closed", "No verdict is available"):          # the track has its own checks
+        assert not any(untrue in " ".join(text.split()) for text in texts), untrue
     assert "DECISIONS" not in str(tool_definitions("developer"))
     assert names["decline"].input_schema["properties"]["signal_ids"]["minItems"] == 0
     daily = {t.name: t for t in tool_definitions("developer")}

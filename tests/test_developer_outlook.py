@@ -185,7 +185,7 @@ def assert_outlook_matches(outlook: dict, record: dict) -> None:
 
     assert record["verdict"] == "holdout_not_released"              # no fault; the outlook still words weaknesses the older way
     weak = [w["check"] for w in record["weaknesses"] if w["gate"] in ("screen", "evidence")]
-    assert outlook["expected_result"]["result"] == ("insufficient_evidence" if weak else "holdout"), weak
+    assert outlook["expected_result"]["result"] == ("unlikely_to_show_in_holdout" if weak else "holdout"), weak
 
 
 # ---------- the outlook equals the evaluator's numbers ----------
@@ -256,7 +256,7 @@ def test_the_outlook_equals_what_the_evaluator_reports_for_the_strategy_submitte
     needed = outlook["evidence"]["holdout_bars_needed"]
     assert needed is not None and needed > 60                   # the search for the length ran, as the evaluator's did
     text = outlook["expected_result"]["text"]
-    assert text.startswith("Parked as insufficient evidence: a quarter of the edge reaches the holdout bar")
+    assert text.startswith("Unlikely to show in the holdout: a quarter of the edge reaches the holdout bar")
     assert f"a holdout of about {needed} bars would be enough" in text and "position changes are expected" in text
 
 
@@ -292,7 +292,7 @@ def test_the_outlook_of_the_lower_risk_claim_equals_what_the_evaluator_reports(i
         shows["numbers"][k] for k in ("share", "bar", "block_bars"))
     assert ev["expected_position_changes"] == changes["numbers"]["expected"]
     weak = [w["check"] for w in record["weaknesses"] if w["gate"] == "evidence"]
-    assert outlook["expected_result"]["result"] == ("insufficient_evidence" if weak else "holdout")
+    assert outlook["expected_result"]["result"] == ("unlikely_to_show_in_holdout" if weak else "holdout")
     # the owner's pages and the text report say which claim was judged, with the figures behind it
     capsys.readouterr()
     assert main(["handoff", "--instance", str(inst.path), "--run", rid]) == 0
@@ -324,7 +324,7 @@ def test_the_outlook_of_the_other_claims_equals_what_the_evaluator_reports(inst,
         assert shown["passed"] == check["passed"] and {k: v for k, v in shown.items() if k not in ("passed", "rule")} == check["numbers"]
     if "enough_declines" in [w["check"] for w in record["weaknesses"]]:
         assert record["verdict"] == "holdout_not_released" and record["failure_category"] is None
-        assert outlook["expected_result"]["result"] == "insufficient_evidence" and "falls of" in outlook["expected_result"]["text"]
+        assert outlook["expected_result"]["result"] == "too_few_declines" and "falls of" in outlook["expected_result"]["text"]
     # maximum risk: the same figures, and the kinds of the funds are for the owner alone
     risk, whole = outlook["maximum_risk"], record["maximum_risk"]["development"]
     assert all(risk[k] == whole[k] for k in ("highest", "usual", "average", "return_per_highest", "highest_day"))
@@ -440,7 +440,7 @@ def test_a_family_with_no_tests_left_is_told_so(inst):
     assert outlook["family_tests"] == {"used": 1, "limit": 1, "left": 0,
                                        "holdout_bar_next_test": outlook["evidence"]["holdout_bar"]}
     assert outlook["expected_result"]["result"] == "no_tests_left"
-    assert outlook["expected_result"]["text"].startswith("Parked as insufficient evidence, with no test left")
+    assert outlook["expected_result"]["text"].startswith("No test left: ")
     assert record["verdict"] == "holdout_not_released" and record["failure"] is None and not record["holdout_released"]
     assert "tests_left" in [w["check"] for w in record["weaknesses"]]
     assert Ledger(inst.ledger_dir).prior_holdout_runs({"signals": ["sig-0001"], "checksum": "x"}) == 1
@@ -487,9 +487,9 @@ def test_a_strategy_that_never_trades_has_no_t_statistic_and_would_be_rejected(i
     outlook = doc["result"]["outlook"]
     assert doc["trials"] == 1 and outlook["edge"]["t"] is None and "never trades" in outlook["edge"]["t_unavailable"]
     assert outlook["screen"]["passes"] is False and outlook["screen"]["t"] is None
-    assert outlook["expected_result"]["result"] == "rejected_at_screen"
+    assert outlook["expected_result"]["result"] == "weak_at_screen"
     text = outlook["expected_result"]["text"]
-    assert text.startswith("Rejected at the screen: the edge has no t-statistic")
+    assert text.startswith("Weak at the screen: the edge has no t-statistic")
 
 
 def test_rejected_at_the_screen_names_the_t_statistic_and_the_level(inst):
@@ -498,9 +498,10 @@ def test_rejected_at_the_screen_names_the_t_statistic_and_the_level(inst):
     end_run(inst, rid)
     outlook = doc["result"]["outlook"]
     t, level = outlook["screen"]["t"], outlook["screen"]["level"]
-    assert t < 0 < level == 2.0 and outlook["expected_result"]["result"] == "rejected_at_screen"
+    assert t < 0 < level == 2.0 and outlook["expected_result"]["result"] == "weak_at_screen"
     assert outlook["expected_result"]["text"] == (
-        f"Rejected at the screen: the edge's t-statistic of {t:.2f} is below the screen's level of {level:.2f}.")
+        f"Weak at the screen: the edge's t-statistic of {t:.2f} is below the screen's level of {level:.2f}. "
+        "The evaluator would record this as a weakness. It keeps the strategy, but tests it on bars you never see only if the person who runs the system asks for it.")
 
 
 @pytest.mark.parametrize("last_day, reason", [

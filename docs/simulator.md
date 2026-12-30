@@ -450,12 +450,11 @@ the run's cap. Grid points, walk-forward blocks and neighbours get none.
 - `family_tests` gives the holdout runs already `used` across those families,
   the `limit` (`holdout.max_tests_per_family`), how many are `left`, and
   `holdout_bar_next_test`, the bar this strategy's test would have to reach.
-- `expected_result`, in the words of before 30 December 2026: `result` (`rejected_at_screen`, `insufficient_evidence`,
-  `no_tests_left` or `holdout`), the same in words, and what it assumes: that the account,
+- `expected_result`: `result` (`weak_at_screen`, `too_few_declines`, `unlikely_to_show_in_holdout`, `no_tests_left`,
+  `holdout` or `over_declared_risk`), the same in words, and what it assumes: that the account,
   audit and stress checks pass, and that no other strategy in those families uses a test
-  before this one is evaluated. The evaluator records the first three as
-  [weaknesses](evaluation.md#faults-and-weaknesses) now, and they keep no strategy out. The reply keeps its wording until
-  the developer's instructions, which use the same words, are changed with it.
+  before this one is evaluated. The evaluator records the first four as
+  [weaknesses](evaluation.md#faults-and-weaknesses), which keep no strategy out, and the last as a fault.
 
 Settings come from the instance's `config/evaluation.yaml` through `evaluation_config`, the
 evaluator's own loader. A part that cannot be worked out is `{"unavailable": reason}`: no

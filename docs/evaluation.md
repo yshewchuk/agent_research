@@ -1260,7 +1260,7 @@ judges by cannot drift apart:
   faster; every other number is the same.
 - `expected_result(screen, evidence, tests)`: rejected at the screen, insufficient
   evidence, no tests left, or on to the holdout, judged by gates 4 and 5 and the family's
-  tests alone. These are the words of before 30 December 2026, and only the developer's outlook uses them: today the first
+  tests alone. Only the developer's outlook uses it, in words of its own (`SAID` in `engine/tools/outlook.py`): the first
   three are weaknesses and keep nothing out.
 - `outlook(run, inputs, *, starting_cash, prior_holdout_runs, holdout_bars, settings)`:
   all of it as plain data.

@@ -86,7 +86,7 @@ def test_the_evaluator_text_covers_evidence_and_fixed_gates():
     for phrase in ("You work alone", "nobody will answer", "frozen strategy", "fixed gates", "holdout",
                    "warm-up", "false rejection", "neighbouring values", "whole lines", "final report",
                    "failure category", "disguised", "looked familiar", "screen its development result",
-                   "`unconfirmed_signal`", "`fund_outside_signals`", "`no_tests_left`"):
+                   "`unconfirmed_signal`", "`fund_outside_signals`", "`over_declared_risk`", "recorded as a weakness"):
         assert phrase in text
     assert "{strategy_id}" in (TEMPLATES / "assignments" / "evaluator_one.md").read_text()
     assert "nothing_to_evaluate" in (TEMPLATES / "assignments" / "evaluator_open.md").read_text()
@@ -180,18 +180,20 @@ def test_bad_agent_settings_are_refused(tmp_path, name, values, message):
 def test_the_developer_is_told_what_the_outlook_means_and_what_to_do_with_it():
     text = (TEMPLATES / "roles" / "developer.md").read_text()
     for phrase in ("ends with an outlook", "The screen is a fixed level", "no count of trials enters it",
-                   "evidence share", "Do not submit it", "insufficient evidence", "no test is spent",
+                   "evidence share", "Do not submit it", "A fault keeps a strategy out", "but the strategy is kept",
                    "followed on paper", "worth one of the family's tests", "does not replace the walk-forward test",
                    "checks the strategy's parameters, not the signal", "passes the screen in the outlook",
                    "carry different information can be combined", "signals that say the same thing add little",
                    "act on a signal's negative predictions", "Sizing positions down when volatility is high",
                    "Holding for about the horizon the signal predicts", "Keeping the best one because it is the best does not",
                    "The best of fifty looks good even when nothing is there",
-                   "may be submitted even when the outlook says it would be parked"):
+                   "may be submitted even when the outlook says the holdout is unlikely to show it"):
         assert phrase in text, phrase
-    assert "worth a test" not in text       # it would tell a developer to hold back a sound strategy that is parked
+    assert "worth a test" not in text       # it would tell a developer to hold back a sound, modest strategy
     for retired in ("trial-adjusted", "discount", "raises the bar"):
         assert retired not in text and retired not in (TEMPLATES / "roles" / "finder.md").read_text(), retired
+    for untrue in ("parked", "insufficient evidence", "will reject the strategy"):          # a weakness keeps nothing out
+        assert untrue not in text and untrue not in (TEMPLATES / "roles" / "evaluator.md").read_text(), untrue
     description = TOOL_SPECS["run_research_backtest"]["description"]
     for phrase in ("`outlook`", "`edge`", "`screen`", "`evidence`", "`family_tests`", "`expected_result`",
                    "counts no trial"):
