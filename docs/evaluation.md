@@ -1046,13 +1046,13 @@ records and release rules. The reasons for each choice are in
 - **Only the claim `return`** is checked, and no maximum risk is measured. A strategy with another claim or a
   declared maximum risk is refused before anything runs.
 - **Time and memory.** A made-up market of the track's size has 1,510 development sessions and 19 funds. There gates 1 to 5 of
-  one strategy took 421 seconds with two replays at once, at low priority on a machine with about 18 other busy
-  processes on its 12 processors. The engine used 1.1 GB, and the largest process beside it as much. The replays of the stress gate take most of
-  the time and run side by side (`parallel_simulations`, 4 in the template). Measure again with
-  `python -m tests.study_intraday_checks speed --out DIR`.
+  one strategy took 361 and 421 seconds with two replays at once, at low priority on a machine of 12 processors with a load of
+  about 12 and 18. They used 623 seconds of processor time, nine tenths of it in the replays of the stress gate, which run side by side
+  (`parallel_simulations`, 4 in the template). The engine used 1.1 GB, and the largest process beside it as much. It has not been
+  measured on a machine at rest: `python -m tests.study_intraday_checks speed --out DIR`.
 - **A busy machine can fail a strategy.** The sandbox gives a strategy 10 seconds for one decision (`limits.decision_seconds` in
   `config/runner.yaml`) and 60 seconds to start with its history, which is fixed in the runner. The gates count a breach of either as the
-  strategy's fault, on both tracks. Ten years of five-minute bars for 19 funds are much more to hand over than daily bars. At low
+  strategy's fault, on both tracks. Six years of five-minute bars for 19 funds are much more to hand over than daily bars. At low
   priority on an overloaded machine, single decisions passed 10 seconds, and one start for a final test took 69 seconds, a part of it
   under that limit. A final test that fails this way is spent. Run these evaluations, and above all the final test, when little else runs.
 
