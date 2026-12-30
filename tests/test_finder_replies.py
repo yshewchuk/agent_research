@@ -74,6 +74,7 @@ def test_the_receipt_of_a_registration_says_what_is_new_and_loses_nothing(inst, 
     # and a copy says which signal it is a copy of
     copy = ok(tools.register_signal(inst, run, {"trial_id": sent(inst, run)["trial_id"], **CARD}))
     assert copy["status"] == "duplicate" and copy["duplicate_of"] == copy["most_similar"]["signal_id"] == "sig-0001"
+    assert copy["most_similar"]["shared_bars"] > 300 and copy["most_similar"]["share_of_this"] == copy["most_similar"]["share_of_other"] == 1
 
 
 # ---------- the short reply of a test ----------
