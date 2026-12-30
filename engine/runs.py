@@ -905,28 +905,53 @@ def _intraday_unseen(self: RunContext) -> JobData:
 
 
 
-@contextlib.contextmanager
-def rebuilt(inst: Instance, record: dict, ledger: Ledger):
-    """For the owner's re-check, never for a tool: a finder run's context on a new working copy,
-    built from the store as it is now through the run's own cap, with the run's own settings. The
-    copy is deleted at the end; the run's record is not touched."""
+def _copy_of(inst: Instance, record: dict) -> tuple[tuple, dict]:
+    """What a run's working copy is built with, but for the store and the cache."""
     five = record.get("interval") == "5m"
     names = offered_names(record)
-    start = date.fromisoformat(record["blocks"]["discovery"][0]) if five else None
     store = "curated" if five else record["store"]
-    tickers = record.get("tickers") or (inst.all_tickers if store == "curated" else None)
+    return ((parse_cap(record["cap"]), store, with_series(intraday.DATASETS if five else DEFAULT_DATASETS, names),
+             record.get("tickers") or (inst.all_tickers if store == "curated" else None)),
+            {"start": date.fromisoformat(record["blocks"]["discovery"][0]) if five else None, "series": names})
+
+
+def same_data(inst: Instance, record: dict) -> str:
+    """The same text for runs whose rebuilt data, and what is worked out beside them, are the same: one copy can serve
+    them all (`one_copy`)."""
+    frozen = record.get("measured_with") or {}
+    return repr((_copy_of(inst, record), record.get("interval"), record["store"], record["store_kind"], record.get("day_range"),
+                 frozen.get("intraday"), (frozen.get("settings") or {}).get("lookahead_bands")))
+
+
+@contextlib.contextmanager
+def one_copy(inst: Instance, record: dict, ledger: Ledger):
+    """For the owner, never for a tool: a new working copy, built from the store as it is now through the run's own cap,
+    and deleted at the end. Gives a function: (the record of any run with the `same_data`, a context already on the
+    copy or None) -> that run's context on it, with its own settings. The runs' records are not touched."""
+    given, more = _copy_of(inst, record)
     runner = runner_for(inst)                # the owner's work, on today's sandbox: the run's own may be gone
-    wc = build_working_copy(open_storage(inst), Cache(inst), parse_cap(record["cap"]), store,
-                            with_series(intraday.DATASETS if five else DEFAULT_DATASETS, names), tickers,
-                            start=start, series=names)
-    try:
+    wc = build_working_copy(open_storage(inst), Cache(inst), *given, **more)
+
+    def context(record: dict, other: RunContext | None = None) -> RunContext:
         frozen = record.get("measured_with") or {"settings": research_settings(inst)}
         ctx = RunContext(inst, dict(record, working_copy=wc.path.name,
                                     measured_with=dict(frozen, store_index_sha256=wc.index_sha256)), ledger)
         ctx.runner = runner
-        yield ctx
+        if other is not None:
+            ctx._data = other.data           # held in memory once
+        return ctx
+
+    try:
+        yield context
     finally:
         Cache.remove(wc.path)
+
+
+@contextlib.contextmanager
+def rebuilt(inst: Instance, record: dict, ledger: Ledger):
+    """For the owner's re-check, never for a tool: a finder run's context on a new working copy (`one_copy`)."""
+    with one_copy(inst, record, ledger) as context:
+        yield context(record)
 
 
 def open_run(inst: Instance, run_id: str) -> RunContext:

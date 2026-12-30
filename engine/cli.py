@@ -321,7 +321,7 @@ def build_parser() -> argparse.ArgumentParser:
             r.add_argument("--store", default="curated", choices=[*STORE_ROOTS, "intraday"], help="default: curated")
             r.add_argument("--cards-only", action="store_true",
                            help="read the records and run nothing: near-copies and worst days are then not known")
-            r.add_argument("--parallel", type=int, default=3, metavar="N", help="signals recomputed at a time (default: 3)")
+            r.add_argument("--parallel", type=int, default=3, metavar="N", help="signals recomputed, or strategies run, at a time (default: 3)")
             r.add_argument("--check", type=Path, metavar="FOLDER",
                            help="instead of the list, test its order on a finished developer benchmark, where what came later is known")
             r.set_defaults(func=cmd_rank_strategies)

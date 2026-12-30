@@ -21,8 +21,8 @@ from engine.gates.claims import figures as claim_figures
 from engine.gates.core import cut_inputs, release_once
 from engine.gates.edge import standard_errors
 from engine.ledger import Ledger
+from engine.ranking import kept_runs, strategy_check, strategy_evidence
 from engine.ranking import strategies as listing
-from engine.ranking import strategy_check, strategy_evidence
 from engine.ranking.strategies import ENOUGH, Listing, expect, figures_count, listed, report, settings_of, strategy_list, trusted
 from engine.ranking.strategy_check import Case, NotReadable, check, check_text
 from engine.ranking.strategy_evidence import Side, Strategy, as_one, development_side, read
@@ -296,6 +296,8 @@ def test_prices_after_the_cap_change_nothing(world):
     kept = len(closes_of(SEEN)["AAA"])
     world.store(HOLDOUT, bars(HOLDOUT, {fund: np.concatenate([p[:kept], p[kept:] * np.linspace(0.5, 0.01, len(p) - kept)])
                                         for fund, p in prices.items()}))
+    assert text(world) == before
+    shutil.rmtree(world.inst.cache_dir / kept_runs.FOLDER)       # and not only because the runs were kept
     assert text(world) == before
 
 

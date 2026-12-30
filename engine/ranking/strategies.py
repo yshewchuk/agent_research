@@ -13,10 +13,10 @@ from dataclasses import dataclass, fields
 from ..config import ConfigError, Instance
 from ..evaluation import evaluation_config
 from ..gates import CLAIMS, FALLING, LOWER_RISK, RETURN, STEADY
-from ..gates.edge import daily_returns
 from ..ledger import Ledger
 from ..paper import Account, accounts
-from ..similar import HOLDING_OVERLAP, _groups, _replay, held, replay
+from ..similar import HOLDING_OVERLAP, _groups, _replay
+from .kept_runs import holdings_and_worst_day
 from .listing import _line, ranking
 from .model import RETURN as RETURNS
 from .model import family
@@ -194,11 +194,6 @@ def add_support(s: Strategy, signals: Mapping[str, tuple[str, str, float]]) -> N
     s.strength = {name: together(strength for _, kind, strength in mine if kind == name) for name in s.sides}
 
 
-def _kept(ctx, sid):
-    run = replay(ctx, sid)
-    return held(ctx, run), float(daily_returns(run).min(initial=0.0))
-
-
 def strategy_list(inst: Instance, store: str = "curated", cards_only: bool = False, parallel: int = 1) -> Listing:
     """cards_only: run nothing. Near-copies and worst days are then not known, and the signals are ranked by their cards."""
     settings, ledger = settings_of(inst), Ledger(inst.ledger_dir)
@@ -235,7 +230,7 @@ def strategy_list(inst: Instance, store: str = "curated", cards_only: bool = Fal
         signals = {cap: support(inst, store, cards_only, parallel, safe, cap) for cap in {s.spec["seen_through"] for s in found.values()}}
     runs, failed = {}, {}
     if found and not cards_only:
-        runs, failed = _replay(inst, ledger, {sid: s.spec for sid, s in found.items()}, store, True, _kept)
+        runs, failed = _replay(inst, ledger, {sid: s.spec for sid, s in found.items()}, store, True, holdings_and_worst_day, parallel)
     for sid, s in found.items():
         add_support(s, signals[s.spec["seen_through"]])
         if sid in runs:

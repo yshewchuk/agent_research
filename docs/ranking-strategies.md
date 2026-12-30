@@ -14,6 +14,12 @@ those without an evaluation, are counted. The **weaknesses** that the evaluator 
 say something of its result (dearer costs, late fills, nearby settings) count in its figure through the weakest result, below. Unseen years
 too short to show its edge, or a family without a final test left, take nothing off.
 
+The near-copies and the worst days take a run of every strategy listed, so a first list can take long: most of that is the strategies' own
+code, one decision a day. `--parallel N` (default 3) runs that many side by side. What each held and its worst day are then kept in the
+instance's `cache/strategy_holdings/` (`engine/ranking/kept_runs.py`), and the next list runs only what is new. A kept run is used again only
+for the same strategy, signals, cap, data, costs, account rules, sandbox and engine code: after a change of any of them the strategy is run
+anew. The list is the same either way.
+
 ## The expected result
 
     expected = (w x development sum - picked + unseen sum + support) / (w x development years + unseen years + caution)
@@ -88,7 +94,8 @@ release of that strategy's own test:
   own). For another job than return such a record lacks the figure, and the strategy is named apart with that reason.
 - Of an evaluation, only the first five gates and the development figures count. Its verdict does not, since a test decides it. A fault that
   the final test found takes the strategy off the list, once the release is recorded.
-- Strategies are run again only on their session's own copy of the data, which ends at the cap.
+- Strategies are run again only on their session's own copy of the data, which ends at the cap. What is kept of a run comes from that copy
+  alone, and so does its name.
 - A strategy's signals are ranked beside those that were measured on no later day than its cap. Their [new days](ranking.md#new-days) count
   only if `holdout_last_day` in `config/evaluation.yaml` is set and lies before all of them. Without it a coming test would run through
   those days. The list says so. A signal that could not be measured has no new days and is passed over.

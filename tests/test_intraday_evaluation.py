@@ -19,6 +19,7 @@ from engine.instance import init_instance
 from engine.intraday import session_schedule
 from engine.intraday_market import Fund, make_market, write_market
 from engine.ledger import Ledger
+from engine.ranking import kept_runs
 from engine.ranking.strategies import report, strategy_list
 from engine.runs import end_run, start_run
 from engine.sandbox import lockdown
@@ -279,6 +280,9 @@ def test_the_list_ranks_the_strategies_of_the_track(setup, capsys):
         assert s.versions["filled one bar late"] == late[0]["annual_edge"]
     out = "\n".join(report(found))
     assert "Strategies of the intraday store" in out and "   1.  " in out
+    kept = {f.name: f.stat().st_mtime_ns for f in (inst.cache_dir / kept_runs.FOLDER).iterdir()}
+    assert len(kept) == len(ids) and "\n".join(report(strategy_list(inst, "intraday"))) == out          # the second time from those
+    assert all(f.stat().st_mtime_ns > kept[f.name] for f in (inst.cache_dir / kept_runs.FOLDER).iterdir())
     assert main(["strategies", "rank", "--instance", str(inst.path), "--store", "intraday", "--cards-only"]) == 0
     assert "Strategies of the intraday store" in capsys.readouterr().out
 
