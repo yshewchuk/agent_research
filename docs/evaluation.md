@@ -123,8 +123,8 @@ the fault, or is one of `signal_used_later_data`, `code_review`, `unconfirmed_si
 reads a signal that is not confirmed; no gate ran), `no_measured_bar` (some signal it reads never
 has a value on its development bars, and no stand-in covers it; no gate ran), `fund_outside_signals` (a simulation held
 a fund its signals' cards do not name) and `over_declared_risk` (it went past the maximum risk it declared). Review
-evidence, notes and gate numbers stay out of this view. Older records also have `no_tests_left` and `too_few_declines`,
-which are weaknesses now.
+evidence, notes and gate numbers stay out of this view. In older records `no_tests_left` and `too_few_declines`
+can stand there too. They are read as weaknesses.
 
 ### Which strategies share tests
 
