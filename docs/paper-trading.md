@@ -89,6 +89,8 @@ Treasury rates are known on the next stock session. On Columbus Day and Veterans
 
 Each download can finish even if another fails. The command builds and checks the curated data, then runs `paper update` and writes the `paper show` page. A failed fund download, build or check, including a hard data error, prevents recording. For late bars and series, the usual paper rules below decide how far each account can go. The separate `paper update` command still downloads nothing.
 
+The command ends with a [copy of the ledger](ledger-copies.md) in the instance's storage, whatever became of the other steps.
+
 The summary goes to the screen and `reports/daily/latest.md`. Exit 0 means all updates are current. A dry run only previews the plan, so it exits 1 and leaves the previous report in place. Look in `reports/data_quality_curated.md` for warnings and `reports/paper/latest.md` for individual accounts.
 
 ### Weekday cron example

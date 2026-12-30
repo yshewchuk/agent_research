@@ -34,11 +34,11 @@ from ..heldback import judge, stretch
 from ..intraday import session_schedule
 from ..ledger import AlreadyRegistered, LedgerError, now_utc
 from ..lookahead import equal_bands, registration_bands, run_lookahead_test, same_bars, test_bands
-from ..measure import against_registered, independent_windows, measure_signal, spearman
+from ..measure import against_registered, independent_windows, measure_signal, shared_bars, spearman
 from ..outcomes import (FIRST_DEFINITION, RETURN_KINDS, GroupSpec, baseline_name, baseline_values, group_of, measured_by,
                         outcome_values, parse_outcome, session_spans, stored_outcome, target_of)
 from ..own_work import OwnWork, as_told, copied_unseen
-from ..payoff import displayed, fuller_reply, group_delay
+from ..payoff import displayed, fuller_reply, group_delay, in_short
 from ..runner import RunnerError, series_named
 from ..runs import RunContext, UnseenUnavailable
 from ..sandbox.market import A_FUND
@@ -46,6 +46,7 @@ from ..series import SAME_DAY
 from ..sim.accounting import load_costs
 from ..sim.funds import inverse_in_store
 from ..sizes import move_and_cost, without_costs
+from . import beyond
 from .common import MAX_FREE_FORM, Inputs, Rejected, Reply, json_safe, no_later, static_check
 from .kept_values import KeptValues
 from .stock_groups import definitions
@@ -168,13 +169,15 @@ def registered_values(ctx: RunContext, wanted: Callable[[dict], bool] | None = N
 
 def closest(values: np.ndarray, others: list[dict]) -> dict | None:
     """Of these registered signals (as registered_values gives them), the one whose values are most
-    like `values`: {"signal_id", "title", "rank_correlation"}, or None."""
+    like `values`: {"signal_id", "title", "rank_correlation"} and on how many bars that rests
+    (measure.shared_bars), or None."""
     have, most = np.isfinite(values), None
     for other in others:
-        both = have & np.isfinite(other["values"])
+        its = np.isfinite(other["values"])
+        both = have & its
         rho = spearman(values[both], other["values"][both])
         if rho is not None and (most is None or abs(rho) > abs(most["rank_correlation"])):
-            most = {"signal_id": other["signal_id"], "title": other["title"], "rank_correlation": rho}
+            most = {"signal_id": other["signal_id"], "title": other["title"], "rank_correlation": rho, **shared_bars(have, its)}
     return most
 
 
@@ -399,27 +402,40 @@ def windows_behind(market, values: np.ndarray, spec, measurements: dict) -> int:
 
 # ---------- test_signal ----------
 
+def failed_run(error: dict, outcome: dict, record: dict) -> Reply:
+    """The reply when submitted code failed. For an outcome about one fund, a call shown in the message names that fund."""
+    if "symbol" in outcome and "symbol_b" not in outcome:
+        error["message"] = error["message"].replace(A_FUND, json.dumps(outcome["symbol"]))
+    return Reply(status="error", error=error, outcome=outcome, record=record)
+
+
 def test_signal(ctx: RunContext, args: dict) -> Reply:
     """Input: {"code": text of `signal(data)`, "outcome": {"kind", "symbol", "horizon",
     "symbol_b" for forward_relative_return, and optionally "claim": "order" (default) or
     "payoff", and for a five-minute return "entry": "by_hand" (default) or "next_open"}, or for a group {"kind": "forward_group_return", "symbols", "horizon"};
-    "note": optional text}.
+    "note": optional text, "short": true for a short reply, "beyond": up to three things whose values are taken out
+    beside the baseline (beyond.py)}.
 
     The code passes the static check and the look-ahead test, or the call is rejected (a
     look-ahead rejection counts one trial, since the code ran). Output:
     {"outcome", "baseline" (the baseline predictor's name), "bars", "measurements" (the standard
     set, see docs/measurements.md), "free_form" (the dict the function returned, at most 20
-    numbers), "trials_counted"}. Signal values are never returned.
+    numbers), "trials_counted"}. Signal values are never returned. A short reply holds `in_short` of the
+    measurements (engine/payoff.py) in their place, and not the outcome and the baseline's name; the trial log is the same.
     """
-    inp = Inputs(args, "code", "outcome", "note")
-    note = inp.text("note", 500, required=False)
+    inp = Inputs(args, "code", "outcome", "note", "short", "beyond")
+    note, short = inp.text("note", 500, required=False), inp.flag("short")
     spec = inp.take(partial(parse_outcome, placement_bars=ctx.placement_bars), args.get("outcome"), ctx.market.symbols,
                     ctx.settings["max_horizon"], ctx.interval)
     outcome = spec.as_dict() if spec else None
     inp.take(_mirrored, ctx, spec)
     code = inp.code("signal")
+    wanted = inp.take(beyond.named, ctx, args.get("beyond"), spec)
     inp.check(outcome=outcome)
     static_check(ctx, code, outcome=outcome)
+    if wanted:
+        beyond.check_formula(ctx, wanted, outcome)
+        taken_out = beyond.known_values(ctx, wanted, spec)
 
     frozen = definitions(ctx, code=code)
     data = ctx.signal_data({"stock_groups": frozen})
@@ -431,10 +447,10 @@ def test_signal(ctx: RunContext, args: dict) -> Reply:
         record["series"] = read
     if frozen:
         record["stock_groups"] = frozen
+    if wanted:
+        record["beyond"] = wanted.record()
     if test.error:
-        if "symbol" in outcome and "symbol_b" not in outcome:          # about one fund: a call shown to the agent names it
-            test.error["message"] = test.error["message"].replace(A_FUND, json.dumps(outcome["symbol"]))
-        return Reply(status="error", error=test.error, outcome=outcome, record=record)
+        return failed_run(test.error, outcome, record)
     if not test.passed:
         raise Rejected("look_ahead", test.message, outcome=outcome, record=record)
     free_form = test.full.payload["extras"]
@@ -442,17 +458,30 @@ def test_signal(ctx: RunContext, args: dict) -> Reply:
         raise Rejected("free_form", f"the free-form result holds {len(free_form)} values; at most {MAX_FREE_FORM} "
                                     "are allowed, because each one counts as a trial",
                        outcome=outcome, record=record)
+    if wanted and wanted.formula:
+        second = beyond.formula_values(ctx, wanted, group_of(outcome))
+        record["beyond"]["lookahead"] = second.record()
+        if second.error:
+            return failed_run(second.error, outcome, record)
+        if not second.passed:
+            raise Rejected("look_ahead", second.message, outcome=outcome, record=record)
+        taken_out[beyond.FORMULA] = second.full.arrays["signal"]
 
     market = ctx.market
     registered, failed = beside_registered(ctx, spec, ctx.whole_ledger)
     m = measure_on(ctx, market, test.full.arrays["signal"], spec, registered, held_back=held_back_units(ctx))
     m["registered"]["could_not_recompute"] = failed
+    if wanted:
+        m["beyond"] = beyond.measured(ctx, market, test.full.arrays["signal"], spec, wanted, taken_out)
     if not ctx.sees_record:
         record["told"] = {"registered": told_of_registered(ctx, market, test.full.arrays["signal"], spec)}
     counted = 1 + len(free_form)
     record["free_form"] = free_form
-    result = {"outcome": outcome, "baseline": baseline_name(spec), "bars": len(market),
-              "measurements": displayed(without_costs(as_told(dict(record, measurements=m))["measurements"])),
+    told = without_costs(as_told(dict(record, measurements=m))["measurements"])
+    if wanted:                                   # the formula is what the caller has just sent
+        told["beyond"] = {k: v for k, v in told["beyond"].items() if k != beyond.FORMULA}
+    result = {**({"measurements": in_short(told)} if short else
+                 {"outcome": outcome, "baseline": baseline_name(spec), "bars": len(market), "measurements": displayed(told)}),
               "free_form": free_form, "trials_counted": counted}
     if read:
         result["series_read"] = read
@@ -461,7 +490,7 @@ def test_signal(ctx: RunContext, args: dict) -> Reply:
         windows = record["independent_windows"] = windows_behind(market, test.full.arrays["signal"], spec, m)
         result["registration"] = {"min_independent_windows": floor, "independent_windows": windows,
                                   "enough": windows >= floor}
-    if market.clock is not None:
+    if market.clock is not None and not short:
         result["bars_are"] = "five-minute bars of the regular session; all bars of a session count as one session"
     return Reply(result=result, trials=counted, outcome=outcome, measurements=m, record=record)
 
@@ -478,16 +507,14 @@ UNSEEN_BANDS = 4      # cut-offs of the look-ahead screen inside the held-back b
 
 def unseen_note(bars: int) -> str:
     """All a finder is told about the measurement on the bars it never sees."""
-    return (f"The engine measures every signal registered in this run on the {bars} bars after the last bar this run "
-            "can see, and records the result on the signal card for the strategy developer. The result is not "
-            "shown to you, here or in search_ledger.")
+    return (f"The engine measures each signal once on the {bars} bars after the last one this run can see, for the "
+            "strategy developer. The result is not shown to you, here or in search_ledger.")
 
 
 def unseen_note_intraday(first: str, last: str) -> str:
     """The same on five-minute bars, where the held-back stretch is the signal-test block."""
-    return (f"The engine measures every signal registered in this run once on the signal-test block, the five-minute "
-            f"bars from {first} to {last}, and records the result on the signal card for the strategy developer. The "
-            "result is not shown to you, here or in search_ledger.")
+    return (f"The engine measures each signal once on the signal-test block, the five-minute bars from {first} to "
+            f"{last}, for the strategy developer. The result is not shown to you, here or in search_ledger.")
 
 
 def held_back_block(ctx: RunContext, market, values: np.ndarray, longer: np.ndarray, spec) -> dict:
@@ -661,7 +688,8 @@ def register_signal(ctx: RunContext, args: dict) -> Reply:
     with a denser set of cut-offs; if it fails, the call is rejected (counting one trial) and no
     card is written. Output: {"signal_id", "status", "duplicate_of", "most_similar" ({signal_id,
     title, rank_correlation} or null), "not_compared_with", "seen_through" (the run's cap),
-    "trials_behind", "outcome", "measurements"}.
+    "trials_behind", "card" (where to read the rest)}: what is new since the trial's own reply. Nothing in that
+    reply is measured again, so the outcome and the measurements are not repeated.
 
     A trial with fewer independent windows than `min_independent_windows` (config/research.yaml)
     is refused with check `too_few_windows` before any code runs, so it counts no trial. A
@@ -827,7 +855,8 @@ def register_signal(ctx: RunContext, args: dict) -> Reply:
     result = {"signal_id": card["signal_id"], "status": told["status"], "duplicate_of": told["duplicate_of"],
               "most_similar": told["most_similar"], "not_compared_with": told["not_compared_with"], "seen_through": ctx.cap,
               "trials_behind": {"trial_ids": len(behind["trial_ids"]), "trials": behind["trials"]},
-              "outcome": trial["outcome"], "measurements": displayed(without_costs(told["measurements"]))}
+              "card": f"Its measurements are those of {trial_id}. search_ledger with the id {card['signal_id']} gives the "
+                      "full card."}
     if fast is not None:
         result["needs_fast_action"] = fast
     if unseen is not None:

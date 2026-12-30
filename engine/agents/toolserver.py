@@ -63,6 +63,7 @@ from ..sandbox.study import MAX_PERIODS, MAX_TRIED, MAX_TRIED_INTRADAY
 from ..sources import ENGINE_WEB_TOOLS, MAX_QUOTE, MAX_TITLE, MAX_URL, ORIGINS, engine_web, has_web
 from ..sources import MAX_SOURCES as MAX_WEB_SOURCES
 from ..tools import MAX_FREE_FORM, call_tool, stock_groups, tools_for, web
+from ..tools.beyond import MAX_BEYOND
 from ..tools.common import MAX_CODE_BYTES, json_safe, submitted_code
 from ..tools.exploring import MAX_SIGNALS_READ
 from ..tools.records import GROUPS, MAX_REQUEST_LENGTH, MAX_REQUESTS, UNUSED
@@ -256,8 +257,7 @@ TOOL_SPECS: dict[str, dict] = {
             "The reply's `measurements` are the same set for every signal. `rank_correlation` is the Spearman "
             "correlation between the signal and the outcome over the `usable_bars`, and "
             "`rank_correlation_range_90` its 5th to 95th percentile under resampling; a range that includes 0 "
-            "is weak evidence. `independent_observations` is the usable bars divided by the horizon, since "
-            "outcomes of neighbouring bars overlap. `baseline` compares the signal with the simple predictor "
+            "is weak evidence. `independent_observations` counts outcome windows that do not overlap. `baseline` compares the signal with the simple predictor "
             "for that kind of outcome on the same bars: `difference` is the signal's correlation minus the "
             "baseline's with their signs, `abs_difference` is the same on their absolute values and is the one "
             "to read for strength, and `partial_rank_correlation` and `partial_rank_correlation_range_90` are what the "
@@ -265,7 +265,7 @@ TOOL_SPECS: dict[str, dict] = {
             "for the lowest to the highest fifth of signal values. `turnover` says how fast the signal changes. `stability` "
             "gives `rank_correlation` and `partial_rank_correlation` period by period, with how many periods were measured "
             "and how many have the same sign as the whole. `registered` "
-            "compares the signal with those already registered. `coverage` counts missing values. Signal values "
+            "compares the signal with those already registered, each on its `shared_bars`. `coverage` counts missing values. Signal values "
             "are never returned.\n\n"
             "For a group the same names are measured day by day. `rank_correlation` is the mean over the days of "
             "the rank correlation across the funds, `usable_bars` counts days, and the range resamples whole days. "
@@ -317,6 +317,11 @@ TOOL_SPECS: dict[str, dict] = {
                           "description": "Return outcomes only: order (default) or payoff."},
             }, ("kind",)),
             "note": _text("Optional line for the record.", 500),
+            "beyond": {"type": "array", "minItems": 1, "maxItems": MAX_BEYOND, "items": {"type": "string"},
+                       "description": "What to take out beside the baseline: signal ids (sig-0001:AAA for one fund of a group "
+                                      "signal), offered series, or one second formula as code. The reply's `beyond` says what "
+                                      "is left. No extra trial."},
+            "short": {"type": "boolean", "description": "true: only the main figures and every warning. The record keeps everything."},
         }, ("code", "outcome")),
     },
     "register_signal": {
@@ -478,8 +483,8 @@ TOOL_SPECS.update({
             "required, the position changes expected there against the minimum, and roughly the length that would "
             "be enough; for `steady_growth` and `falling_markets` the part is `kept_share`, of `kept_of`. `family_tests`: the holdout tests already used by strategies that share a signal with this "
             "one, the most a family gets, how many are left, and the holdout bar for the next test. "
-            "`expected_result`: rejected at the screen, parked as insufficient evidence (also when the family has "
-            "no test left), or on to the holdout, if the other checks pass. A part that cannot be worked out says "
+            "`expected_result`: weak at the screen, unlikely to show in the holdout, no test left in the family, or on to "
+            "the holdout, if the other checks find nothing. Only a fault keeps a strategy out. A part that cannot be worked out says "
             "why.\n\n"
             "`overlap` says how closely the strategy's daily results follow those of the recorded strategies, over the days "
             "they share: the correlation of the daily edge over each one's own fixed mix, and of the daily returns, for "
@@ -544,7 +549,7 @@ _STRATEGY_ID = _text("The submitted strategy id.", 40)
 TOOL_SPECS.update({
     "list_submissions": {
         "description": "List the submissions awaiting a verdict in this assignment, oldest first. "
-                       "Earlier evaluations show only verdict and failure category.",
+                       "Earlier evaluations show only the verdict, the failure category and the names of the weaknesses.",
         "schema": _object({}),
     },
     "read_submission": {
@@ -571,8 +576,8 @@ TOOL_SPECS.update({
     "evaluate": {
         "description": "After review_code, call once per strategy. A rejection stops here. A clean finding runs "
                        "the fixed gates. Only the owner's settings can allow the one-time holdout. Returns the "
-                       "verdict, failure category, the claim judged, what the strategy earns and loses beside its fixed "
-                       "mix (`figures`), its maximum risk and the report of the gates reached. Counts zero trials.",
+                       "verdict, failure category, weaknesses, the claim judged, what the strategy earns and loses beside its fixed "
+                       "mix (`figures`), its maximum risk and the report of the gates. Counts zero trials.",
         "schema": _object({"strategy_id": _STRATEGY_ID}, ("strategy_id",)),
     },
     "nothing_to_evaluate": {
@@ -683,7 +688,7 @@ INTRADAY_DESCRIPTIONS = {
         "simple forecast that knows the time of day and, for volatility and volume, how recent bars have run. "
         "abs_difference compares strengths, and partial_rank_correlation and partial_rank_correlation_range_90 measure "
         "what remains after allowing for the baseline, with its 90% range. See also quintiles, turnover, coverage and comparisons "
-        "with registered signals. Signal values stay private.\n\n"
+        "with registered signals, each on its shared_bars. Signal values stay private.\n\n"
         "Five more fields count no trials. high_low gives the outcome's mean, median, spread, lowest and highest 5% "
         "and mean without the best 5% of sessions, where the signal is high (highest fifth) and low (lowest fifth, or "
         "the two values of a two-valued signal), and mean_difference, high minus low, with its 90% range. No range "
@@ -740,11 +745,11 @@ DEVELOPER_INTRADAY = {
         "Each walk-forward test uses the best training Sharpe and starts from cash. Returns full and yearly "
         "results, manual order times, buy and hold, a cost-free time-of-day mix, walk-forward beside that mix, neighbours and "
         "stress at immediate and delayed fills, doubled costs and without the five best sessions. Outlook gives "
-        "session edge and its t-statistic. Evaluation thresholds are uncalibrated. Counts one trial per distinct "
+        "session edge and its t-statistic; the evaluator's other checks run after submission. Counts one trial per distinct "
         "grid point or one without a grid, even on failure once code runs. Stress adds no trials.",
     "submit_strategy": "Send exact code from a successful backtest with all numbers declared, title, description "
-                       "and rationale. Freezes schedule, FLAT, bar interval and placement delay. Evaluation remains "
-                       "closed. " + _IDEAS + " No trials.",
+                       "and rationale. Freezes schedule, FLAT, bar interval and placement delay. The evaluator "
+                       "checks it afterwards. " + _IDEAS + " No trials.",
 }
 
 

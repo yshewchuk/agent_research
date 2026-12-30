@@ -51,6 +51,11 @@ NO_T = ("the edge has no t-statistic: the run is shorter than two blocks or its 
 
 CALLED = {LOWER_RISK: "of lower risk", STEADY: "of steady growth", FALLING: "of earning in falling markets"}
 OVER_DECLARED = "over_declared_risk"
+TOO_FEW = "too_few_declines"
+# the results as a developer reads them: a weakness is recorded and the strategy kept (engine/gates/findings.py)
+SAID = {REJECTED_AT_SCREEN: "weak_at_screen", INSUFFICIENT_EVIDENCE: "unlikely_to_show_in_holdout"}
+WEAKNESS = ("The evaluator would record this as a weakness. It keeps the strategy, but tests it on bars you never see only if "
+            "the person who runs the system asks for it.")
 FIGURES = ("The strategy beside the fixed mix at its own average weights, on both counts: what it earns (yearly_return, and "
            "annual_edge with its t-statistic) and what it loses. downside_swings is the yearly size of the falling days, "
            "worst_fall the deepest fall from a peak, worst_months the average of the worst 5% of 21-bar months, "
@@ -239,9 +244,8 @@ def _expected(claim: str, gate4: dict, gate5: dict | None, shown: dict, tests: d
     result = expected_result(gate4, gate5, tests)
     few = gate4.get("rules", {}).get(TOO_FEW_DECLINES)
     if few is not None and not few["passed"]:
-        # the evaluator stops there: too few declines is too little evidence, not a rejection
-        return {"result": INSUFFICIENT_EVIDENCE, "assumes": ASSUMES, "text": f"Parked as insufficient evidence: this claim needs "
-                f"{few['rule']} on the development bars, and there were {few['declines']}."}
+        return {"result": TOO_FEW, "assumes": ASSUMES, "text": f"Too few declines to judge the claim: it needs "
+                f"{few['rule']} on the development bars, and there were {few['declines']}. {WEAKNESS}"}
     if result is None:
         return {"unavailable": "the edge passes the screen, but the evidence check cannot be worked out: "
                                + shown["unavailable"]}
@@ -249,7 +253,7 @@ def _expected(claim: str, gate4: dict, gate5: dict | None, shown: dict, tests: d
         missed = [rule["rule"] for rule in gate4.get("rules", {}).values() if not rule["passed"]]
         why = (f"the claim {CALLED[claim]} needs " + "; and ".join(missed) if missed else NO_T if gate4["t"] is None else
                f"the edge's t-statistic of {gate4['t']:.2f} is below the screen's level of {gate4['level']:.2f}")
-        text = f"Rejected at the screen: {why}."
+        text = f"Weak at the screen: {why}. {WEAKNESS}"
     elif result == INSUFFICIENT_EVIDENCE:
         reasons = []
         if not shown.get("edge_shows", shown.get("claim_shows")):
@@ -262,9 +266,9 @@ def _expected(claim: str, gate4: dict, gate5: dict | None, shown: dict, tests: d
         if not shown["enough_position_changes"]:
             reasons.append(f"{shown['expected_position_changes']:.1f} position changes are expected in the holdout, "
                            f"short of {shown['min_position_changes']}")
-        text = "Parked as insufficient evidence: " + "; and ".join(reasons) + "."
+        text = "Unlikely to show in the holdout: " + "; and ".join(reasons) + f". {WEAKNESS}"
     elif result == NO_TESTS_LEFT:
-        text = (f"Parked as insufficient evidence, with no test left: strategies sharing a signal with this one have "
+        text = (f"No test left: strategies sharing a signal with this one have "
                 f"used all {tests['limit']} of the family's tests, so the holdout would not be run.")
     else:
         assert result == TO_HOLDOUT
@@ -274,4 +278,4 @@ def _expected(claim: str, gate4: dict, gate5: dict | None, shown: dict, tests: d
                 f"{shown['threshold']:.0%} required), and {shown['expected_position_changes']:.1f} position changes "
                 f"are expected (at least {shown['min_position_changes']}). The test would be the family's "
                 f"{tests['used'] + 1} of {tests['limit']}.")
-    return {"result": result, "text": text, "assumes": ASSUMES}
+    return {"result": SAID.get(result, result), "text": text, "assumes": ASSUMES}

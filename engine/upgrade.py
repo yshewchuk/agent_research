@@ -49,6 +49,7 @@ from .evaluation import evaluation_config
 from .gates.settings import NAME_MAPS as EVALUATION_NAME_MAPS
 from .gates.settings import RETIRED as EVALUATION_RETIRED
 from .instance import KINDS, TEMPLATES
+from .ledger_copies import settings as ledger_copies_settings
 from .runner import RunnerConfig, RunnerError
 from .runs import research_settings
 from .series import series_settings, wanted as wanted_series
@@ -1147,6 +1148,7 @@ def validate_instance_configs(inst: Instance, *, templates_dir: Path = TEMPLATES
     load_sets(fresh)                    # assignment_sets.yaml; what a set needs is checked when a round is drawn
     _validate_data_config(fresh)        # data.yaml
     _validate_storage_config(fresh)     # storage.yaml
+    ledger_copies_settings(fresh)       # storage.yaml: ledger_copies
 
     answers_example = fresh.config_dir / "known_answers.example.yaml"
     if answers_example.is_file():

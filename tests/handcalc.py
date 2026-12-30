@@ -152,10 +152,18 @@ def expected_measurements(signal, outcome, baseline, labels, calendar: bool, hor
     measured = [r["rank_correlation"] for r in rows if r["rank_correlation"] is not None]
     partial_measured = [r["partial_rank_correlation"] for r in rows if r["partial_rank_correlation"] is not None]
 
+    # outcome windows that do not overlap: with gaps between the usable bars, each is taken at the first bar after the last
+    windows = len(usable) / horizon
+    if usable != list(range(usable[0], usable[-1] + 1)):
+        windows, free = 0.0, 0
+        for i in usable:
+            if i >= free:
+                windows, free = windows + 1, i + horizon
+
     return {
         "bars": n,
         "usable_bars": len(usable),
-        "independent_observations": len(usable) / horizon,
+        "independent_observations": windows,
         "rank_correlation": rho,
         "rank_correlation_range_90": bootstrap(x, y, block, seed, samples),
         "bootstrap": {"samples": samples, "block_length": block},
@@ -180,8 +188,8 @@ def expected_measurements(signal, outcome, baseline, labels, calendar: bool, hor
             "partial_periods_same_sign": sum(1 for r in partial_measured
                                              if p_rho is not None and p_rho != 0 and (r > 0) == (p_rho > 0) and r != 0),
         },
-        "registered": {"compared": 0, "most_similar": None, "rank_correlations": [], "same_outcome_signals": [],
-                       "partial_rank_correlation": None},
+        "registered": {"compared": 0, "most_similar": None, "closest_same_outcome": None, "rank_correlations": [],
+                       "same_outcome_signals": [], "partial_rank_correlation": None, "partial_usable_bars": None},
         "coverage": {
             "first_usable_bar": labels[usable[0]],
             "signal_missing": sum(1 for v in signal if math.isnan(v)),

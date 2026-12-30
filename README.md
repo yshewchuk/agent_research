@@ -32,7 +32,7 @@ Switching the source of an instance that already has a curated zone: download wi
 
 ## Setup, from a clean clone to a built curated zone
 
-Requirements: [uv](https://docs.astral.sh/uv/) and Python 3.11 or newer.
+Requirements: [uv](https://docs.astral.sh/uv/) and Python 3.11.4 or newer.
 
 ```sh
 git clone https://github.com/yshewchuk/agent_research.git
@@ -114,7 +114,7 @@ read its terms and turned it on. See [docs/series.md](docs/series.md).
 |---|---|
 | `research init PATH [--kind research\|calibration]` | Create an instance from `templates/`. Refuses to overwrite. |
 | `research upgrade-instance [--apply] [--roles] [--take-new-defaults]` | Report how an instance's `config/`, `roles/` and `assignments/` differ from the current templates; with `--apply`, back up `config/` and `roles/`, rebuild settings files keeping owner values and inline comments, copy missing files, and validate every settings file (rolling back on failure). |
-| `research daily [--dry-run]` | Update prices, the market calendar, enabled series and the year's stock sample, build and check the data, then update paper accounts and their page. See [the daily schedule](docs/paper-trading.md#each-day). |
+| `research daily [--dry-run]` | Update prices, the market calendar, enabled series and the year's stock sample, build and check the data, update paper accounts and their page, then copy the ledger to the storage. See [the daily schedule](docs/paper-trading.md#each-day). |
 | `research ingest funds [--universe FILE] [--to DATE] [--refresh-reference]` | Daily bars, splits and dividends for each ticker into the raw zone, as the source `funds_source` names sends them, with a manifest. Massive's raw bars are as traded; Yahoo's raw files hold its split-adjusted answer, and only the curated build puts those prices back as traded. |
 | `research ingest intraday [--to DATE]` | Unadjusted five-minute bars for each fund, in resumable monthly ranges. |
 | `research ingest market-days [--from DATE] [--to DATE] [--retry-empty]` | Whole-market daily bars for every weekday; holidays are recorded. |
@@ -128,7 +128,8 @@ read its terms and turned it on. See [docs/series.md](docs/series.md).
 | `research working-copy --cap DATE [--store S] [--dataset D] [--keep]` | Capped working copy under `cache/`, deleted afterwards unless `--keep`. |
 | `research build-calibration --source PATH --mode disguised\|noise --seed N` | Calibration store in a calibration instance, from a research instance's curated data. |
 | `research check-data [--store S]` | Quality report in `reports/`; exit 1 only on duplicates, non-positive prices or a series value known before its day. |
-| `research purge-data --yes` | Empty the lake folder and `cache/`, nothing else. |
+| `research ledger-copies make\|list\|unpack NAME FOLDER` | Copy the ledger to the instance's storage now, list the copies there, or unpack one into an empty folder. See [copies of the ledger](docs/ledger-copies.md). |
+| `research purge-data --yes [--ledger-copies]` | Empty the lake folder and `cache/`, nothing else. The copies of the ledger in the lake folder stay; `--ledger-copies` removes this instance's too. |
 | `research check-repo [--repo PATH]` | Fail if credentials, data, ledger or result files are tracked or staged. |
 | `research install-hook [--repo PATH]` | Install `check-repo` as a git pre-commit hook. |
 | `research setup-runner [--dir PATH] [--user NAME] [--python PATH] [--copy-from-engine]` | As root: build the runtime and the system user that submitted code runs as. Safe to repeat. Only for a runtime [installed by hand](#runner-setup): by default the engine prepares its own. |
@@ -297,7 +298,7 @@ A call that fails or is rejected after its code has run on the data counts one t
 | `list_universe` | none | Symbols and which are tradeable, fields, day coverage, the store kind (saying plainly when names, price levels and dates are disguised), the cap, the outcome menu, the limits. |
 | `explore` | `code`: `explore(data)` | A small table, or a dict of tables (an agent sees each row begin with its label; this command prints the labels apart, as `index`): at most 400 cells together, numbers or strings of at most 40 characters. Counts 1 trial. |
 | `chart` | `series`: up to six `{"symbol", "field"}` pairs or `{"ref"}` names of series, or `code`: `chart(data)` returning named Series; optional `rebase`, `log`, `ratio`, `title`, `bars` | The path of a PNG under `reports/runs/<run>/charts/`. Counts 1 trial. |
-| `test_signal` | `code`: `signal(data)` returning one value per bar, or a pair of that and a dict of at most 20 named numbers; `outcome`: `kind`, `symbol`, `horizon`, and `symbol_b` for a relative return | The standard measurements and the free-form result. Never signal values. Counts 1 trial plus 1 per free-form value. |
+| `test_signal` | `code`: `signal(data)` returning one value per bar, or a pair of that and a dict of at most 20 named numbers; `outcome`: `kind`, `symbol`, `horizon`, and `symbol_b` for a relative return; optional `beyond` (up to three signals, series or one second formula to take out) and `short` | The standard measurements and the free-form result, or a short reply. Never signal values. Counts 1 trial plus 1 per free-form value. |
 | `register_signal` | `trial_id` of a passing `test_signal` call of the same run, `title`, `predicts`, `reason`, optional `sources`, `notes` | The new signal card's id. Measurements are copied from the trial by the engine. The look-ahead test is repeated with more cut-offs first, and a failure rejects the registration. A signal too close to a registered one is marked a duplicate. If some registered signals could not be recomputed for that comparison, the reply lists them in `not_compared_with` and the card's status is `registered_unchecked`, not `registered`. |
 | `search_ledger` | optional `group`, `fund`, `outcome_kind`, `query` (combined), `after`, or `id` for one full card; a developer also `not_used_in` (`strategies` or `backtests`) and `versions_of` (a signal's id), and on daily bars `confirmation` | All past work in the same store, newest first, one row for each item under counts by group, fund and kind of outcome, in at most 30,000 bytes: what does not fit is counted in `left` and listed by sending `next`. Measurements only for work seen through a date no later than the run's cap. A finder is never shown whether a signal was confirmed, nor strategies and declines made on data after its cap. `versions_of` gives a developer the versions of a strategy that were backtested with one signal in any run of the store, from the trial log: what each held and tried, its development figures and whether it was submitted. `not_used_in` leaves only the confirmed signals that no recorded strategy, or no backtest, has read. |
 | `correct_signal` | `signal_id` of a card of the same run, `correction` | Adds a short correction beside the card, whose text and measurements stay. At most five a card. |

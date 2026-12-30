@@ -1,9 +1,11 @@
 """Instance directory access: configuration, environment file, standard paths."""
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import os
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 import yaml
 
@@ -61,6 +63,17 @@ class Instance:
     @property
     def ledger_dir(self) -> Path:
         return self.path / "ledger"
+
+    @contextlib.contextmanager
+    def alone(self) -> Iterator[None]:
+        """One daily update or ledger copy at a time; BlockingIOError when another is at work. The directory
+        itself is locked: no lock file to create, remove or leave behind."""
+        lock = os.open(self.path, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            yield
+        finally:
+            os.close(lock)
 
     # config
     def load_config(self, name: str) -> dict[str, Any]:
