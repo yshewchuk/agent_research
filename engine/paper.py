@@ -4,8 +4,9 @@ owner; engine/paper_page.py writes the page.
 
 The account is the evaluator's: its loading, its signals, its simulator (engine/evaluation.py,
 engine/sim). It is replayed from its first session at every update, because a strategy may keep
-state of its own, and the sessions not yet recorded are added. In the ledger, for the owner only
-(no agent tool reads the folder):
+state of its own, and the sessions not yet recorded are added. A followed strategy on five-minute
+bars is stepped by session in the same way (engine/paper_intraday.py). In the ledger, for the owner
+only (no agent tool reads the folder):
 
     paper/<strategy id>/account.json       when it starts, its funds, and the account settings it
                                            keeps, written with its first session
