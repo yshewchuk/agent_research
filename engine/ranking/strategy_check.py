@@ -120,7 +120,8 @@ def _session(folder: Path, setup: str, market: str, row: Mapping, settings: Sett
         if spec is None or truth is None:
             yield "nothing is known of what came later"
             continue
-        if any(name not in WEAKNESSES for name in (scored.get("gates_failure") or {}).get("checks") or []):
+        # an older scorecard names only the checks of the first gate that found something
+        if scored.get("gates_faults") or any(name not in WEAKNESSES for name in (scored.get("gates_failure") or {}).get("checks") or []):
             yield "the checks found a fault, so the list would not hold them"
             continue
         outlook = (spec.get("development") or {}).get("outlook") or {}

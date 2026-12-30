@@ -350,11 +350,14 @@ def _strategy(place: int, row: Row, settings: Settings) -> Iterator[str]:
     if s.missing:
         yield (f"         An older evaluation stopped before {_listed([GATE_WORDS[g] for g in s.missing])}, so more may count against it. A new one "
                f"adds that, and ends a paper account that follows it: research evaluate --strategy {s.strategy_id} --no-holdout")
-    lowest = min(s.versions, key=s.versions.get)
+    lowest = None if s.copies else min(s.versions, key=s.versions.get)
     words = {**{name: name for name in s.versions}, NEAR: f"the median of {s.settings} nearby settings"}
-    text = f"Development: {_points(s.versions[lowest])} a year {words[lowest]}"
-    if rest := [f"{_points(v)} {words[name]}" for name, v in s.versions.items() if name != lowest]:
-        text += f", the weakest result; {', '.join(rest)}"
+    rest = [f"{_points(v)} {words[name]}" for name, v in s.versions.items() if name != lowest]
+    if s.copies:                                  # each copy counts by its own weakest result, which need not be the same version
+        weakest = main.development[1] + (s.sides["risk"].development[1] if s.claim == LOWER_RISK else 0)
+        text = f"Development: {_points(weakest)} a year, the average of each copy's weakest result; averages of the copies: {', '.join(rest)}"
+    else:
+        text = f"Development: {_points(s.versions[lowest])} a year {words[lowest]}" + (f", the weakest result; {', '.join(rest)}" if rest else "")
     if gone := [name for name in (DEAR, LATE, NEAR) if name not in s.versions]:
         text += f". Not known: {', '.join(gone)}"
     if s.claim == LOWER_RISK:

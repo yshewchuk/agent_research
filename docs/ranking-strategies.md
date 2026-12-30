@@ -76,7 +76,8 @@ Beside the figure stand all four development results, the worst fall, the worst 
 move it. The worst day is that of development and paper, since a final test records none. You can set a limit on three of them in `config/data.yaml`. A strategy beyond a limit is listed apart, and so is one whose
 figure is not known. The defaults hold no limit.
 
-**Near-copies** stand together and count once, by their average, with the largest number of tries among them. They are found as
+**Near-copies** stand together and count once, by their average, with the largest number of tries among them. The development result is
+then the average of each copy's weakest one, and the list says so. Near-copies are found as
 [`research strategies similar`](evaluation.md#similar-submissions) finds them, by what they hold, inside one job. The same strategy at half
 the size holds different weights, so it is not found.
 

@@ -21,6 +21,7 @@ import json
 import os
 import shutil
 import time
+from collections.abc import Iterator
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
@@ -242,8 +243,10 @@ def _market(job: tuple[Path, str, str, int, int]) -> str:
                 "seen_through": DEV_BARS, "signals": found["signals"], "params": {}, "run": run, "checksum": f"{seed:032d}{i:032d}",
                 "development": json.loads(json.dumps(found["development"], default=float)),
                 "trials": {"run": {"trials": found["tries"]}, "signals": {k: {"trials": 5} for k in found["signals"]}}}, "PARAMS = {}")[0]["strategy_id"]
-            rows[-1]["strategies"].append({"strategy_id": sid, "claim": found["claim"], "gates_verdict": found["later"]["gates_verdict"],
-                                           "gates_passed": found["later"]["gates_verdict"] == NOT_RELEASED, "unseen_measure": float(found["later"]["measure"])})
+            later = found["later"]
+            rows[-1]["strategies"].append({"strategy_id": sid, "claim": found["claim"], "gates_verdict": later["gates_verdict"],
+                                           "gates_passed": later["gates_verdict"] == NOT_RELEASED, "gates_faults": later["gates_faults"],
+                                           "unseen_measure": float(later["measure"])})
         shutil.rmtree(folder / ".git")
     # in place only once it is whole
     (trial / "rows.json.part").write_text(json.dumps({"settings": settings, "runs": rows}))
@@ -351,27 +354,37 @@ def weakest(out: Path, markets: int, sessions: int, seed: int, workers: int, cla
         with ProcessPoolExecutor(max_workers=workers) as pool:
             for i, name in enumerate(pool.map(_weakest_market, jobs), 1):
                 print(f"{name}: {i} of {len(jobs)} markets, {time.monotonic() - clock:.0f} s", flush=True)
-    by_market = [rows for f in sorted(out.glob(f"m*-{claim}.json")) if (rows := both_lists(f))]
+    print("\n".join(comparison([rows for f in sorted(out.glob(f"m*-{claim}.json")) if (rows := both_lists(f))], claim)))
+
+
+def comparison(by_market: list[list[dict]], claim: str) -> Iterator[str]:
+    """The two lists against each other; `by_market` holds the rows of `both_lists` for each market that has some."""
+    if not by_market:
+        yield f"{claim}: no strategy without a fault on any market, so there is nothing to compare."
+        return
+
+    def between(draws: list[float]) -> str:
+        some = [d for d in draws if np.isfinite(d)]
+        return f"({np.quantile(some, 0.05):+.3f} to {np.quantile(some, 0.95):+.3f})" if some else "(no range: not defined in any draw)"
+
     rows = [r for some in by_market for r in some]
     found, rng = lists_against_later(rows), np.random.default_rng(0)
     draws = [lists_against_later([r for i in rng.integers(len(by_market), size=len(by_market)) for r in by_market[i]]) for _ in range(1000)]
     later, passed = np.array([r["later"] for r in rows]), np.array([r["passed"] for r in rows])
-    print(f"{claim}: {len(rows)} strategies without a fault on {len(by_market)} markets, {(later <= 0).sum()} of them worthless (nothing or less in 5,000 later days). "
-          f"{passed.sum()} passed every check, {(later[passed] <= 0).sum()} of those worthless.")
-    print("90% ranges in brackets, from drawing whole markets again")
+    yield (f"{claim}: {len(rows)} strategies without a fault on {len(by_market)} markets, {(later <= 0).sum()} of them worthless "
+           f"(nothing or less in 5,000 later days). {passed.sum()} passed every check, {(later[passed] <= 0).sum()} of those worthless.")
+    yield "90% ranges in brackets, from drawing whole markets again"
     for name, value in found.items():
-        some = [d[name] for d in draws if name in d and np.isfinite(d[name])]
-        print(f"  {name:36s} {value:+.3f} ({np.quantile(some, 0.05):+.3f} to {np.quantile(some, 0.95):+.3f})")
+        yield f"  {name:36s} {value:+.3f} {between([d[name] for d in draws if name in d])}"
     pairs = [("order now", "order before, had it held all"), ("order now, those that passed", "order before, those that passed"),
              *((f"first {FIRST} now, {what}", f"first {FIRST} before, {what}") for what in ("later", "worthless"))]
     for a, b in pairs:
         if a in found and b in found:
-            some = [d[a] - d[b] for d in draws if a in d and b in d and np.isfinite(d[a] - d[b])]
-            print(f"  {a} less {b}: {found[a] - found[b]:+.3f} ({np.quantile(some, 0.05):+.3f} to {np.quantile(some, 0.95):+.3f})")
+            yield f"  {a} less {b}: {found[a] - found[b]:+.3f} {between([d[a] - d[b] for d in draws if a in d and b in d])}"
     for check in sorted({w for r in rows for w in r["weaknesses"]}):
         with_it = np.array([check in r["weaknesses"] for r in rows])
-        print(f"  weakness {check:20s} {with_it.sum():4d} strategies, later {later[with_it].mean():+.3f} a year on average; the others "
-              + (f"{later[~with_it].mean():+.3f}" if (~with_it).any() else "-"))
+        yield (f"  weakness {check:20s} {with_it.sum():4d} strategies, later {later[with_it].mean():+.3f} a year on average; the others "
+               + (f"{later[~with_it].mean():+.3f}" if (~with_it).any() else "-"))
 
 
 def main() -> None:

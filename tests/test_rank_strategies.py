@@ -23,7 +23,7 @@ from engine.gates.edge import standard_errors
 from engine.ledger import Ledger
 from engine.ranking import kept_runs, strategy_check, strategy_evidence
 from engine.ranking import strategies as listing
-from engine.ranking.strategies import ENOUGH, Listing, expect, figures_count, listed, report, settings_of, strategy_list, trusted
+from engine.ranking.strategies import ENOUGH, Listing, _points, expect, figures_count, listed, report, settings_of, strategy_list, trusted
 from engine.ranking.strategy_check import Case, NotReadable, check, check_text
 from engine.ranking.strategy_evidence import Side, Strategy, as_one, development_side, read
 from engine.ranking.strategy_model import RANGE, Settings, expected, lucky_best, together, worth
@@ -472,12 +472,18 @@ def test_an_older_evaluation_that_stopped_at_a_weakness_is_ranked_with_what_it_h
 
 
 def test_a_run_that_the_machine_stopped_gives_no_place_and_no_result(world):
-    slow = {"error": "StrategyError: TimeLimit: the strategy took more than 10 seconds"}
+    slow = {"error": "StrategyError: TimeLimit: the strategy took more than 10 seconds to decide on one bar and was stopped"}
     stopped = add(world, title="stopped", failed={"account_fit": {"account_rules": slow}})
     sid = add(world, HOLD.replace("AAA", "BBB"), title="in its final test")
     rewritten(world, stopped, verdict="rejected", failure_category="account_fit")          # as an older engine wrote it
     release(world, sid)
     rewritten(world, sid, verdict="not_finished", holdout_released=True)
+    # in a record of today those are words of the strategy's own, and a fault
+    words = add(world, HOLD.replace("AAA", "CCC"), title="raises them itself", failed={"account_fit": {"account_rules": slow}})
+    said = world.ledger.evaluations(words)[-1]["report"]
+    rewritten(world, words, verdict="rejected", failure_category="account_fit", report={**said, "verdict": "rejected", "stopped": None})
+    found = strategy_list(world.inst, cards_only=True)
+    assert found.faults == 1 and list(found.unranked) == [stopped]
     out = text(world, cards_only=True)
     assert (f"Without a fault, but not ranked:\n  {stopped}: the machine stopped its evaluation, so evaluate it again: research evaluate "
             f"--strategy {stopped} --no-holdout") in out
@@ -664,6 +670,23 @@ def test_near_copies_stand_together_and_count_once(world):
     assert re.search(r"Share of the money, were it split by expected result: \d+%", out) and "They are not advice" in out
 
 
+@pytest.mark.parametrize("claim", [RETURN, LOWER_RISK])
+def test_near_copies_show_the_result_they_are_ranked_by(world, claim):
+    """Each copy is weakest in another version, so no average of one version is what the place comes from."""
+    add(world, title="first", claim=claim, edge=0.06, dear=0.02)
+    add(world, HOLD + "\n# a copy\n", title="copy", claim=claim, edge=0.03, dear=0.05)
+    found = strategy_list(world.inst)
+    row, = found.jobs[claim]
+    s, line = row.strategy, next(x for x in report(found) if "Development: " in x)
+    if claim == RETURN:
+        assert s.sides["return"].development[1] == pytest.approx(0.025)
+        assert s.versions == pytest.approx({strategy_evidence.BUILT: 0.045, strategy_evidence.DEAR: 0.035})
+        assert "Development: +2.5 a year, the average of each copy's weakest result; averages of the copies: +4.5 as built, +3.5 at" in line
+    else:
+        used = sum(side.development[1] for side in s.sides.values())
+        assert f"Development: {_points(used)} a year, the average of each copy's weakest result" in line and s.sides["risk"].development[1]
+
+
 def test_near_copies_do_not_add_up_their_unseen_days():
     one, two = made("str-0001", unseen=(1.0, 0.06)), made("str-0002", unseen=(1.0, 0.02))
     assert as_one([one, two]).sides["return"].paper == pytest.approx((1.0, 0.04))
@@ -804,6 +827,21 @@ def test_the_check_leaves_out_a_strategy_with_a_fault_and_keeps_one_with_a_weakn
     found = check(folder)
     assert len(found.cases) == 17 and found.left_out["the checks found a fault, so the list would not hold them"] == 1
     assert sum(c.passed for c in found.cases) == 10
+    # a scorecard of today names the faults of every gate, where the first gate that found something found a weakness
+    told["cells"]["base"]["m2"]["runs"][0]["strategies"][0]["gates_faults"] = ["maximum_risk"]
+    (folder / "scorecard.json").write_text(json.dumps(told))
+    assert check(folder).left_out["the checks found a fault, so the list would not hold them"] == 2
+
+
+def test_the_study_of_the_two_lists_says_when_there_is_nothing_to_compare():
+    said = "\n".join(study.comparison([], RETURN))
+    assert "no strategy without a fault on any market" in said and "order now" not in said
+    # where no strategy held every check, the older list is empty in every draw of the markets
+    rows = [[{"later": 0.01 * i, "now": 0.02 * i, "before": 0.02, "passed": False, "weaknesses": ["costs"]} for i in (1, 2, 3)]]
+    lines = list(study.comparison(rows, RETURN))
+    assert "3 strategies without a fault on 1 markets" in lines[0]
+    said = {x[:38].strip(): x for x in lines}
+    assert "(no range: not defined in any draw)" in said["first 10 before, later"] and "(+0.020 to +0.020)" in said["first 10 now, later"]
 
 
 def test_a_folder_that_cannot_tell_the_truth_is_refused(tmp_path, world, capsys):

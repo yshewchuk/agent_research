@@ -45,7 +45,7 @@ from ..evaluation import _signal_values, changed_signals, evaluate_strategy, eva
 from ..gates.claims import CLAIMS, FALLING, LOWER_RISK, RETURN, STEADY, claim_of, compare as lr_compare
 from ..gates.core import INSUFFICIENT, NOT_RELEASED, REJECTED, cut_inputs, resolve_settings
 from ..gates.edge import average_weights, block_length, edge_of, fair_benchmark, holding_period
-from ..gates.findings import stopping_at_the_first
+from ..gates.findings import read, stopping_at_the_first
 from ..gates.jobs import CannotJudge, Judge
 from ..gates.settings import in_store
 from ..ledger import Ledger
@@ -458,6 +458,14 @@ def _load_full_inputs_from_private(private_dir: Path, inst: Instance, sim: dict)
     return data, inputs, local
 
 
+def _what_the_gates_say(evaluation: dict) -> dict:
+    """The verdict by the first gate that held something against the strategy, so that a scorecard compares with earlier ones. The
+    faults are those of every gate, since the first one can have found a mere weakness."""
+    verdict, failure = stopping_at_the_first(evaluation)
+    return {"gates_passed": verdict == NOT_RELEASED, "gates_verdict": verdict, "gates_failure_category": failure_category(failure),
+            "gates_failure": failure, "gates_faults": [check for _, check in read(evaluation).faults]}
+
+
 def _score_one_strategy_sandboxed(copy: Instance, ledger: Ledger, sid: str, answers: dict,
                                   private_dir: Path, full_data: JobData, full_inputs: SimInputs,
                                   local: dict, settings: dict, side_by_side=None) -> dict:
@@ -475,20 +483,14 @@ def _score_one_strategy_sandboxed(copy: Instance, ledger: Ledger, sid: str, answ
     stand_ins = read_stand_ins(code)
 
     # 1. Evaluator gates 1 to 5 (up to evidence, release=False)
-    gates_passed = False
-    gates_verdict = ERROR
-    gates_failure_category = None
-    gates_failure = None
     try:
         ev = evaluate_strategy(copy, sid, release=False, side_by_side=side_by_side, for_report=False)
-        # by the first gate that held something against it, so that a scorecard compares with earlier ones
-        gates_verdict, gates_failure = stopping_at_the_first(ev)
-        gates_passed = gates_verdict == NOT_RELEASED
-        gates_failure_category = failure_category(gates_failure)
+        gates = _what_the_gates_say(ev)
     except ScoringJobFailed:             # the machine's failure, not the strategy's: it must not look like a verdict
         raise
     except Exception as exc:  # noqa: BLE001
-        gates_failure_category = f"error:{type(exc).__name__}"
+        gates = {"gates_passed": False, "gates_verdict": ERROR, "gates_failure_category": f"error:{type(exc).__name__}", "gates_failure": None,
+                 "gates_faults": []}
 
     # 2. Long unseen stretch simulation in the sandbox
     runner = runner_for(copy)
@@ -566,10 +568,7 @@ def _score_one_strategy_sandboxed(copy: Instance, ledger: Ledger, sid: str, answ
         "title": spec.get("title"),
         "claim": claim,
         "signals": list(sig_ids),
-        "gates_passed": gates_passed,
-        "gates_verdict": gates_verdict,
-        "gates_failure_category": gates_failure_category,
-        "gates_failure": gates_failure,
+        **gates,
         "unseen_measure": unseen_measure,
         "oracle_measure": oracle_m,
         "unseen_details": unseen_details,
