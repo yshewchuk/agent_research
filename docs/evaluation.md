@@ -507,7 +507,8 @@ by `d` standard errors, whatever the claim ([web-access.md](web-access.md#the-di
 ### What the mix of the final test leaves out
 
 For the claim `return` the mix of the final test has the average weights of development, fixed before the test. It holds cash for
-a fund that the strategy never held in development, on both tracks. So what such a fund earns beyond cash counts as edge.
+a fund that the strategy never held in development, on both tracks. On five-minute bars it also does so on sessions of a length, such as
+half days, on which the strategy never held anything in development. So what such a holding earns beyond cash counts as edge.
 The final test's numbers say how much of the account was held that way on average (`held_beyond_the_mix`), and a note says so in one line
 when it is not zero. It decides nothing.
 
@@ -1037,9 +1038,7 @@ records and release rules. The reasons for each choice are in
   and at least as long as the average holding period.
 - **The benchmark** is the cost-free mix that holds the same funds at the same times of day, in the
   strategy's own average sizes (`engine/sim/time_of_day.py`). The developer's backtest uses the same function.
-  The final test uses the average sizes of development. The record keeps them as `sizes_by_time_of_day`. Sessions of a length
-  that the strategy never held through in development count as cash, like a fund it never held
-  ([what the mix leaves out](#what-the-mix-of-the-final-test-leaves-out)).
+  The final test uses the average sizes of development. The record keeps them as `sizes_by_time_of_day`.
 - **The stress gate** fills every order one five-minute bar late, and two bars late; both must keep a positive edge. Dearer costs
   raise the dearer spread after the open too. The check `short_days` asks for a positive edge with the
   short sessions left out.

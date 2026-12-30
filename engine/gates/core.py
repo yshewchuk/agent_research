@@ -38,7 +38,7 @@ from engine.sim.measured import funds_from, may_hold
 from engine.sim.schedule import MAX_OPEN_OFFSET, Schedule
 from engine.sim.stats import stats
 from engine.sim.time_of_day import Comparison as TimeOfDayMix
-from engine.sim.time_of_day import buy_hold, time_of_day, weight_beyond
+from engine.sim.time_of_day import buy_hold, time_of_day
 from .claims import CLAIMS, FALLING, LOWER_RISK, RETURN, Z90, Comparison, compare
 from .claims import figures as claim_figures
 from .costs import break_even_cost, scale_costs
@@ -831,7 +831,7 @@ def _holdout(r: _Run, full: Inputs) -> dict:
                                         "rules", **_error(exc))])
     if r.intraday:
         mix = time_of_day(full, run, r.mix.sizes)      # the average weights of development, fixed before the test
-        beyond = weight_beyond(full, run, r.mix.sizes)
+        beyond = r.mix.sizes.weight_beyond(full, run)
     else:
         mix = fair_benchmark(full, r.weights, starting_cash=r.starting_cash, start=start,
                              every=r.settings["edge"]["fixed_mix_every_bars"])
