@@ -317,6 +317,9 @@ TOOL_SPECS: dict[str, dict] = {
                           "description": "Return outcomes only: order (default) or payoff."},
             }, ("kind",)),
             "note": _text("Optional line for the record.", 500),
+            "short": {"type": "boolean", "description": "true: a short reply with the claimed statistic, what it adds beyond the "
+                                                        "baseline, periods of the same sign, high against low, delay, the closest "
+                                                        "signals and every warning. The record keeps everything."},
         }, ("code", "outcome")),
     },
     "register_signal": {

@@ -357,3 +357,39 @@ def displayed(measurements):
     if not isinstance(measurements, dict):
         return measurements
     return {k: _short(v) if k in SHORTENED else v for k, v in measurements.items()}
+
+
+NEAREST = 3                      # registered signals named in the short reply
+
+
+def in_short(measurements: dict) -> dict:
+    """The short reply: the statistic the signal claims, what it adds beyond the baseline, periods of the same sign, high
+    against low, later entries and the closest signals, under the names of the full reply and to four significant
+    figures. What warns stays: signals that could not be compared, an effect that is gone by hand, values that are not
+    finite, a group that rests on one fund, and a range that could not be given (null)."""
+    m, claimed = measurements, "mean_difference" if measurements.get("claim") == "payoff" else "rank_correlation"
+
+    def some(part, *names) -> dict | None:
+        return None if part is None else {k: part[k] for k in names if k in part}
+
+    ranged = ("rank_correlation", "rank_correlation_range_90")
+    partial = ("partial_rank_correlation", "partial_rank_correlation_range_90")
+    out = some(m, "claim", "bars", "usable_bars", "usable_sessions", "independent_observations",
+               *(ranged if claimed == "rank_correlation" else ()), "without_largest_contributor")
+    out["baseline"] = some(m["baseline"], *partial)
+    out["stability"] = some(m["stability"], "periods_measured", "periods_same_sign", "partial_periods_measured",
+                            "partial_periods_same_sign")
+    if sides := m.get("high_low"):
+        out["high_low"] = {**{side: some(sides[side], "bars", "separate_windows", "mean") for side in ("high", "low")},
+                           **some(sides, "mean_difference", "mean_difference_range_90")}
+    elif "high_low" in m:
+        out["high_low"] = None               # a signal with one value has no sides
+    if later := m.get("delay"):
+        out["delay"] = {"entered": [some(row, "opens_waited", "by_hand", claimed) for row in later["entered"]],
+                        **some(later, "needs_fast_action")}
+    known = m["registered"]
+    out["registered"] = {**some(known, "compared", "partial_rank_correlation", "could_not_recompute"),
+                         "rank_correlations": known["rank_correlations"][:NEAREST]}
+    if broken := m["coverage"]["signal_non_finite"]:
+        out["coverage"] = {"signal_non_finite": broken}
+    return _short(out)

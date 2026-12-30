@@ -137,6 +137,10 @@ What it can confirm is modest too. Where a signal fires on 10% of days and the o
 
 A plain percentile range, as the rank correlation has, confirmed up to 13% on the held-back bars in such markets, and blocks of *h* bars up to 8% at a horizon of 20; hence the studentised range and the longer blocks.
 
+## The short reply
+
+`"short": true` asks `test_signal` for a short reply (`in_short` in `engine/payoff.py`). It has the same field names and four significant figures: the statistic the signal claims with its range, what it adds beyond the baseline with its range, how many periods share the sign, the high and low side with their difference, the claimed statistic for each later entry, and the three closest registered signals. The outcome and the baseline's name are left out. Every warning stays: `registration` with too few windows, `could_not_recompute`, `needs_fast_action`, `without_largest_contributor`, values that are not finite, and a range that is `null`. The trial log keeps the whole measurement either way, and so does a card registered from it.
+
 ## Groups of funds
 
 The outcome `forward_group_return` (daily bars only) asks whether a signal puts several funds in the right order. It names 5 to 30 funds in `symbols` and a `horizon` *h*; their order in the list does not matter. `signal(data)` returns a DataFrame with one column per fund, and a fund's outcome is its `forward_return`. The code is in `engine/groups.py`.
@@ -212,6 +216,8 @@ The two numbers of bands are `lookahead_bands` and `lookahead_bands_at_registrat
 | `registered_unchecked` | Not too close to any signal it was compared with, but some registered signals could not be recomputed (their stored code no longer runs on this store), so nothing says it is new with respect to those. Their ids are in `not_compared_with`, on the card and in the reply. Later work is compared with it like with any registered signal. |
 
 The same formula asked about another fund, or about another outcome, is another prediction and no duplicate. `most_similar`, on the card and in the reply, names the closest registered signal of all, whatever that one predicts, so near-copies can still be recognised as relatives. Where the only earlier card for an outcome was itself marked a duplicate (before this rule it could be a copy of a signal for another fund), the new signal is compared with that card too.
+
+The reply is a receipt. It has what is new: the id and status, the closest signal, what was not compared, the trials behind it and how many bars are held back. The measurements are those of the test's own reply, so `card` only says where to read them again.
 
 A duplicate's card and reply carry `not_compared_with` too, when it applies. The engine never stores `registered` for a signal whose comparison was incomplete.
 

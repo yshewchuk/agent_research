@@ -179,7 +179,7 @@ def test_it_is_told_of_its_own_work(looked):
     assert stranger["rejection"]["message"].startswith("there is no trial")
     assert [d["result"]["most_similar"] for d in registered][0] is None
     assert [d["result"]["not_compared_with"] for d in registered] == [[], [], []]
-    assert [d["result"]["measurements"]["registered"]["compared"] for d in registered] == [0, 1, 2]
+    assert [d["result"]["measurements"]["registered"]["compared"] for d in by("test_signal") if d["status"] == "ok"][:3] == [0, 1, 2]
     assert second_claim["rejection"]["check"] == "claim" and copy["id"] in second_claim["rejection"]["message"]
 
 
