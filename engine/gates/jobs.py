@@ -130,8 +130,10 @@ class Judge:
 
     def figures(self, comparison: Comparison, run: Simulation, mix: Simulation, inputs: Inputs, block: int) -> dict:
         """Every claim's figures for one account, as plain data. Those of steady growth are None when the plain mix
-        cannot be formed."""
+        cannot be formed. Neither they nor those of falling markets are measured on five-minute bars."""
         found = claims.figures(comparison, block)
+        if run.interval == "5m":
+            return {**found, "steady": None, "declines": None}
         try:
             found["steady"] = self.measure(run, mix, inputs, block, STEADY).numbers
         except CannotJudge:

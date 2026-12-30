@@ -162,7 +162,7 @@ def _developer_summary(page, run, specs, declines, ideas=0):
         outlook = (spec.get("development") or {}).get("outlook")
         if run["store"] == intraday.TRACK:
             edge = (outlook or {}).get("edge") or {}
-            page.line(f"- {label} · time-of-day edge t {display(edge.get('t'))} · thresholds uncalibrated")
+            page.line(f"- {label} · time-of-day edge t {display(edge.get('t'))}")
             continue
         expected = _one_line(_expected_result(outlook))
         page.line(f"- {label}: expected {expected}, {_edge_vs_bar(outlook)}")
@@ -624,17 +624,12 @@ def _next(page, inst, run, ids, held=None, rule=None):
     page.section("What comes next")
     refused = ", ".join(f"`{sid}` ({confirmation.status_text(found)}{f', {confirmation.strength_text(rule, sid)}' if rule else ''})"
                         for sid, found in (held or {}).items())
-    if run["store"] == intraday.TRACK:
-        if run["role"] == "finder" and rule:
+    if run["store"] == intraday.TRACK and run["role"] == "finder":
+        if rule:
             page.line(f"With `developer_intraday_open.md` a developer may read {confirmation.may_read(rule)}."
                       + (f" Of this run's signals not: {refused}." if refused else ""))
-        elif run["role"] == "finder":
-            page.line("Developers can use confirmed five-minute signals with `developer_intraday_open.md`.")
         else:
-            page.line(intraday.EVALUATOR_REFUSAL)
-            for sid in ids:
-                page.block(shlex.join(["uv", "run", "research", "trace", "--instance", str(inst.path),
-                                       "--strategy", sid]), "sh")
+            page.line("Developers can use confirmed five-minute signals with `developer_intraday_open.md`.")
         return
     if held:
         page.line(f"Not offered to a developer, because a strategy may read {confirmation.may_read(rule)}: {refused}.\n")

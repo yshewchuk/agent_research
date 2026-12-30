@@ -4,9 +4,13 @@ Trading happens at opens. The previous holdings earn the gap to the next open
 (including overnight), then the new holdings earn the move from open to close.
 Averaging closing weights against that same bar's return would use the price
 move to choose exposure and credit an exit with a move it missed.
+
+The developer's backtest and the evaluator's gates both compare with it. The final test
+holds the average sizes of development, fixed before it starts (`Sizes`).
 """
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 import numpy as np
@@ -17,6 +21,40 @@ from .decisions import Holdings
 from .schedule import MAX_OPEN_OFFSET
 from .stats import performance_frame, summarize
 
+_WIDTH = MAX_OPEN_OFFSET + 1          # a slot is the length of the session times this, plus the bars since its open
+_SLOTS = _WIDTH * _WIDTH
+
+
+@dataclass(frozen=True)
+class Sizes:
+    """Average sizes by time of day, for sessions of each length apart: per fund, the weight held inside
+    each bar of the session (`inside`) and the weight carried from its close to the next open (`carried`).
+    A length of session that never occurred has none, which counts as cash."""
+    inside: dict[str, np.ndarray]
+    carried: dict[str, np.ndarray]
+
+    def as_dict(self) -> dict:
+        """{session length: {"inside": {fund: [a weight for each bar]}, "carried": ...}}, as a record holds it."""
+        out: dict = {}
+        for name in ("inside", "carried"):
+            for fund, table in getattr(self, name).items():
+                for length in np.unique(np.flatnonzero(table) // _WIDTH).tolist():
+                    row = table[length * _WIDTH + 1:length * _WIDTH + length + 1]
+                    out.setdefault(str(length), {"inside": {}, "carried": {}})[name][fund] = row.tolist()
+        return out
+
+    @classmethod
+    def from_dict(cls, found: Mapping) -> Sizes:
+        parts: dict = {"inside": {}, "carried": {}}
+        for length, by_name in found.items():
+            first = int(length) * _WIDTH + 1
+            for name, funds in by_name.items():
+                for fund, row in funds.items():
+                    table = parts[name].setdefault(fund, np.zeros(_SLOTS))
+                    table[first:first + len(row)] = row
+        funds = parts["inside"].keys() | parts["carried"].keys()
+        return cls(*({fund: parts[name].get(fund, np.zeros(_SLOTS)) for fund in sorted(funds)} for name in ("inside", "carried")))
+
 
 @dataclass
 class Comparison:
@@ -24,6 +62,7 @@ class Comparison:
     stats: dict
     holding_sessions: int
     frame: pd.DataFrame          # the mix's sessions, as `performance_frame` gives an account's
+    sizes: Sizes
 
 
 def session_returns(run: Simulation) -> np.ndarray:
@@ -32,9 +71,8 @@ def session_returns(run: Simulation) -> np.ndarray:
 
 
 def _mean_by_slot(values, slots):
-    counts = np.bincount(slots)
-    sums = np.bincount(slots, weights=values)
-    return sums[slots] / counts[slots]
+    counts = np.bincount(slots, minlength=_SLOTS)
+    return np.bincount(slots, weights=values, minlength=_SLOTS) / np.maximum(counts, 1)
 
 
 def _longest_holding(shares, sessions):
@@ -46,57 +84,62 @@ def _longest_holding(shares, sessions):
     return int(np.max(sessions[sold] - sessions[bought] + 1, initial=0))
 
 
-def time_of_day(inputs: Inputs, run: Simulation) -> Comparison:
-    """Average the starting weight of each interval over all its occurrences,
-    including zeros. Full and short sessions have separate profiles. Use the
-    previous close's slot for a gap, so an overnight weight belongs to the
-    session the position was carried out of. No gap precedes the measured start.
+def _average_sizes(run: Simulation, prices: Mapping, held: list[str], slots: np.ndarray) -> Sizes:
+    """The starting weight of each interval averaged over all its occurrences, including zeros."""
+    # Post-fill equity at the open, before the return whose exposure we want.
+    at_open = run.cash.to_numpy().copy()
+    values = {fund: run.shares[fund].to_numpy() * prices[fund][0] for fund in held}
+    for value in values.values():
+        at_open += value
+    inside, carried = {}, {}
+    for fund, value in values.items():
+        weight = np.divide(value, at_open, out=np.zeros_like(value), where=at_open > 0)
+        # Measurement starts at the first bar *end*. There is no preceding
+        # open in the comparison, even if this is a mid-session start.
+        inside[fund] = _mean_by_slot(weight[1:], slots[1:])
+        carried[fund] = _mean_by_slot(run.weights[fund].to_numpy()[:-1], slots[:-1])
+    return Sizes(inside, carried)
+
+
+def time_of_day(inputs: Inputs, run: Simulation, sizes: Sizes | None = None) -> Comparison:
+    """The mix that holds the run's own average weight in each fund at each time of day, or `sizes` when
+    they were fixed before. Full and short sessions have separate averages. Use the previous close's slot
+    for a gap, so an overnight weight belongs to the session the position was carried out of. No gap
+    precedes the measured start.
     """
     m = inputs.market
     start = run.start
     span = slice(start, start + len(run.equity))
     since = m.clock["since_open"][span]
-    length = since + m.clock["to_close"][span]
-    slots = length * (MAX_OPEN_OFFSET + 1) + since
+    slots = (since + m.clock["to_close"][span]) * _WIDTH + since
     starts = np.r_[0, np.flatnonzero(np.diff(m.clock["session"][span])) + 1]
     sessions = np.cumsum(since == 1)
     cash = run.cash_returns.to_numpy()
     gap = cash.copy()
     inside = np.zeros(len(slots))
     invested = np.zeros(len(slots))
-    holding = 0
-    # Post-fill equity at the open, before the return whose exposure we want.
-    at_open = run.cash.to_numpy().copy()
-    assets = {}
-    for fund in run.shares:
-        shares = run.shares[fund].to_numpy()
-        if not shares.any():
-            continue
-        holding = max(holding, _longest_holding(shares, sessions))
+    held = [fund for fund in run.shares if run.shares[fund].to_numpy().any()]
+    prices = {}
+    for fund in held if sizes is None else sizes.inside:
         # Missing quotes retain the same mark as the account. Events are already
         # placed at the first observed price, even if the session opens with a gap.
         close = pd.Series(m.column(fund, "raw_close")).ffill().to_numpy()[span]
         opening = m.column(fund, "raw_open")[span]
-        opening = np.where(np.isfinite(opening), opening, close)
-        assets[fund] = opening, close
-        at_open += shares * opening
+        prices[fund] = np.where(np.isfinite(opening), opening, close), close
+    sizes = sizes or _average_sizes(run, prices, held, slots)
 
-    for fund, (opening, close) in assets.items():
-        value = run.shares[fund].to_numpy() * opening
-        weight = np.divide(value, at_open, out=np.zeros_like(value), where=at_open > 0)
-        # Measurement starts at the first bar *end*. There is no preceding
-        # open in the comparison, even if this is a mid-session start.
-        profile = np.r_[0.0, _mean_by_slot(weight[1:], slots[1:])]
+    for fund, (opening, close) in prices.items():
+        profile = np.r_[0.0, sizes.inside[fund][slots[1:]]]
         invested += profile
-        inside += profile * (close / opening - 1)
+        inside += profile * np.nan_to_num(close / opening - 1)
 
-        prior = _mean_by_slot(run.weights[fund].to_numpy()[:-1], slots[:-1])
+        prior = sizes.carried[fund][slots[:-1]]
         paid = np.nan_to_num(m.column(fund, "dividend")[span][1:])
         proceeds = opening[1:] + paid
         for bar, splits in inputs.splits.items():
             if start < bar < span.stop and fund in splits:
                 proceeds[bar - start - 1] *= float(splits[fund])
-        gap[1:] += prior * (proceeds / close[:-1] - 1 - cash[1:])
+        gap[1:] += prior * np.nan_to_num(proceeds / close[:-1] - 1 - cash[1:])
 
     returns = np.multiply.reduceat((1 + gap) * (1 + inside), starts) - 1
     frame = performance_frame(run)
@@ -107,7 +150,8 @@ def time_of_day(inputs: Inputs, run: Simulation) -> Comparison:
     figures = summarize(frame)
     shown = ("total_return", "annualised_return", "annualised_volatility", "sharpe",
              "max_drawdown", "average_invested", "sessions")
-    return Comparison(returns, {**{k: figures[k] for k in shown}, "cost": 0.0}, holding, frame)
+    holding = max((_longest_holding(run.shares[fund].to_numpy(), sessions) for fund in held), default=0)
+    return Comparison(returns, {**{k: figures[k] for k in shown}, "cost": 0.0}, holding, frame, sizes)
 
 
 def buy_hold(inputs, fund, start, **options):

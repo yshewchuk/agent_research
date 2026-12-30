@@ -42,6 +42,11 @@ simulation, and every benchmark, on that bar. The record keeps it as `measured_f
 bar), and the holdout's own first bar under `holdout`. A strategy with a signal that never has
 a value on the development bars, and no stand-in that does, has no bar to be measured from: it
 is rejected before any gate runs, with the failure category `no_measured_bar`.
+
+A strategy of the five-minute track (engine/intraday.py) goes the same way, on the real store's
+five-minute bars. Its holdout is counted in sessions of the exchange's calendar and ends by a
+setting of its own. Its signals are also recomputed on histories cut inside its development bars, by the
+audit gate: a finder of that track has tried them on the discovery block alone.
 """
 from __future__ import annotations
 
@@ -59,28 +64,32 @@ import numpy as np
 import pandas as pd
 import yaml
 
-from . import confirmation, stock_groups
+from . import confirmation, intraday, stock_groups
 from .cache import Cache
 from .config import ConfigError, Instance
 from .gates import (CLAIMS, FUNDS_CHECK, GATES, NO_TESTS_LEFT, RISK_CHECK, TOO_FEW_DECLINES, CannotJudge, HoldoutRejected,
-                    Subject, claim_of, evaluate, in_store, render, resolve_settings)
+                    Subject, Timing, claim_of, evaluate, in_store, render, resolve_settings)
 from .gates.calibration import run_calibration
-from .gates.claims import DESCRIBED, figure_lines
+from .gates.claims import DESCRIBED, RETURN, figure_lines
+from .gates.core import FIVE_MINUTE_CLAIM, days_of
 from .gates.plain_rule import plain_lines
 from .gates.risk import checked, lines as risk_lines
+from .gates.settings import SESSIONS
 from .groups import by_fund, table
 from .ingest.market_days import MANIFEST_KEY as MARKET_DAYS_KEY
 from .ledger import Ledger, LedgerError
-from .lookahead import DEFAULT_BANDS, MAX_PARALLEL, choose_cutoffs, registration_bands, same_bars
+from .lookahead import DEFAULT_BANDS, MAX_PARALLEL, choose_cutoffs, registration_bands, same_bars, session_cutoffs
 from .outcomes import group_of
 from .runner import JobData, Runner, runner_for
 from .runs import matches_calendar, measured_with, store_cap, with_series
 from .series import names_in_store as series_in_store
+from .sessions import sessions_between
 from .sim.declared import DeclarationError, read_declarations, read_stand_ins
 from .sim.decisions import close_source
 from .sim.funds import OUTSIDE_FUNDS, allowed_funds, inverse_in_store
 from .sim.measured import NO_MEASURED_BAR, described, may_hold, measured_start, signals_from, without_value
 from .sim.sandboxed import sandbox_factory
+from .sim.schedule import ScheduleError, read_schedule
 from .simconfig import simulator_settings
 from .sources import discount, discount_factor, idea_behind
 from .storage import Storage, open_storage
@@ -111,7 +120,8 @@ def evaluation_config(inst: Instance) -> tuple[dict, object, bytes]:
     return settings, last, raw
 
 
-def _config(inst: Instance) -> tuple[dict, object, bytes, bool]:
+def _config(inst: Instance, store: str | None = None) -> tuple[dict, object, bytes, bool]:
+    """evaluation_config, with agent_may_release_holdout. The five-minute track has a holdout_last_day of its own."""
     f = inst.config_dir / EVALUATION_FILE
     if not f.is_file():
         raise ConfigError(f"{f} is missing: the evaluator reads its thresholds and holdout_last_day from it. Copy "
@@ -130,6 +140,12 @@ def _config(inst: Instance) -> tuple[dict, object, bytes, bool]:
     allowed = given.pop("agent_may_release_holdout", False)
     if not isinstance(allowed, bool):
         raise ConfigError(f"{f}: agent_may_release_holdout must be true or false")
+    if isinstance(given.get(SESSIONS), dict):
+        given[SESSIONS] = dict(given[SESSIONS])
+        own = given[SESSIONS].pop("holdout_last_day", None)
+        last = own if store == intraday.TRACK else last
+    elif store == intraday.TRACK:
+        last = None
     try:
         settings = resolve_settings(given)
     except ValueError as e:
@@ -155,13 +171,32 @@ class _Loaded:
 
 
 def _store_kind(store: str) -> str:
-    return "real" if store == "curated" else "disguised"
+    return "real" if store in ("curated", intraday.TRACK) else "disguised"
+
+
+def _load_sessions(inst: Instance, storage: Storage, cap, symbols: list[str] | None = None) -> _Loaded:
+    """_load for the five-minute track: from the first day of its discovery block, as its runs have them."""
+    names = series_in_store(inst, storage, "curated")
+    wc = build_working_copy(storage, Cache(inst), parse_date(cap), "curated", with_series(intraday.DATASETS, names or []),
+                            inst.all_tickers, start=intraday.blocks(inst)["discovery_start"], series=names)
+    try:
+        if not wc.rows.get("bars_5m"):
+            raise EvaluationError(f"the real store holds no five-minute bars up to {cap}")
+        tables = {ds: wc.table(ds) for ds in ("splits", "dividends")}
+        data = intraday.job_data(intraday.read_bars(wc.path, symbols), tables["splits"], tables["dividends"], "real",
+                                 through=parse_date(cap), series=wc.table(SERIES_DATASET) if names else None,
+                                 series_names=names, placement_bars=intraday.developer_settings(inst)["placement_bars"])
+    finally:
+        Cache.remove(wc.path)
+    return _Loaded(tables, data, wc.index_sha256)
 
 
 def _load(inst: Instance, storage: Storage, store: str, cap, symbols: list[str] | None = None) -> _Loaded:
     """Bars, splits and dividends known by `cap`, built the way a run's working copy is (the real
     store limited to the instance's universe). With `symbols`, only those symbols are kept, so a
     longer history has exactly the funds of the shorter one."""
+    if store == intraday.TRACK:
+        return _load_sessions(inst, storage, cap, symbols)
     tickers = inst.all_tickers if store == "curated" else None
     # the series a signal of this store may have read: every one a run could have been offered,
     # whatever block it had, cut at the same cap as the bars (engine/series.py)
@@ -196,15 +231,36 @@ def _market_days(storage: Storage) -> list[date]:
     return sorted(date.fromisoformat(d) for d, v in days.items() if (v or {}).get("status") == "ok")
 
 
-def web_discount(inst: Instance, storage: Storage, idea: dict | None, seen_through, last_day, holdout_bars: int) -> dict | None:
+def web_discount(inst: Instance, storage: Storage, idea: dict | None, seen_through, last_day, holdout_bars: int,
+                 store: str = "curated") -> dict | None:
     """What a web source behind a strategy takes off its holdout result (engine/sources.py), with `seen_bars`, the bars of the
     holdout on or before its date, counted from the calendar as holdout_span does. None without such a source; only
     signals and strategies of the real store can have one."""
     if idea is None:
         return None
     seen, last = parse_date(seen_through), min(parse_date(last_day), parse_date(idea["date"]))
-    bars = sum(seen < day <= last for day in _market_days(storage))
+    days = sessions_between(seen, last) if store == intraday.TRACK else _market_days(storage)
+    bars = sum(seen < day <= last for day in days)
     return {**discount(idea, bars, holdout_bars, discount_factor(inst)), "seen_bars": bars}
+
+
+def _sessions_span(storage: Storage, seen_through, last_setting) -> tuple[str, int]:
+    """holdout_span for the five-minute track: from the exchange's calendar and the store's index, so that
+    no price is read."""
+    seen = parse_date(seen_through)
+    index = json.loads(storage.get(f"{STORE_ROOTS['curated']}/index.json"))
+    ends = [parse_date(e["date_max"]) for e in index["files"] if e["dataset"] == "bars_5m"]
+    if not ends:
+        raise EvaluationError("the real store's index lists no five-minute bars")
+    try:
+        last = max(ends) if last_setting is None else parse_date(last_setting)
+    except (TypeError, ValueError):
+        raise ConfigError(f"{SESSIONS}.holdout_last_day in config/evaluation.yaml must be a date (YYYY-MM-DD)") from None
+    if last > max(ends):
+        raise EvaluationError(f"the five-minute bars end on {max(ends)}, before the holdout's last day {last}")
+    if last <= seen:
+        raise EvaluationError(f"the holdout's last day {last} is not after the seen-through day {seen}")
+    return last.isoformat(), len(sessions_between(seen + timedelta(days=1), last))
 
 
 def holdout_span(inst: Instance, storage: Storage, store: str, seen_through, last_setting, dev_market) -> tuple:
@@ -213,7 +269,10 @@ def holdout_span(inst: Instance, storage: Storage, store: str, seen_through, las
     calendar, never from its prices: day numbers for a disguised or noise store (one per
     trading day), the market-days calendar of the raw zone for the real store. The calendar must
     match the development bars exactly over the span it covers (engine.runs.matches_calendar), or
-    the count is not trusted."""
+    the count is not trusted. On the five-minute track it is a number of sessions, and the development
+    bars are laid on the same calendar when they are read."""
+    if store == intraday.TRACK:
+        return _sessions_span(storage, seen_through, last_setting)
     keys = dev_market.keys
     if store == "curated":
         seen = parse_date(seen_through)
@@ -294,7 +353,9 @@ def checked_spec(ledger: Ledger, strategy_id: str) -> tuple[dict, str]:
         # a spec frozen before stand-ins existed records none, and its code declares none
         if read_stand_ins(code) != (spec.get("stand_ins") or {}):
             problems.append("the code's stand-ins differ from the spec's")
-    except DeclarationError as e:
+        if spec.get("store") == intraday.TRACK and read_schedule(code).as_dict() != spec.get("schedule"):
+            problems.append("the code's decision times differ from the spec's")
+    except (DeclarationError, ScheduleError) as e:
         problems.append(f"the code's declarations cannot be read: {e}")
     # every field of the spec (the trial counts and ancestry too, which the checksum does not
     # cover) and the code must be exactly as committed when the strategy was frozen
@@ -306,6 +367,8 @@ def checked_spec(ledger: Ledger, strategy_id: str) -> tuple[dict, str]:
                             if frozen is not None else f"{name} was never committed to the ledger")
     if claim_of(spec) not in CLAIMS:
         problems.append(f"the claim {spec['claim']!r} is not one this engine knows")
+    if spec.get("store") == intraday.TRACK and (claim_of(spec) != RETURN or spec.get("max_risk") is not None):
+        problems.append(FIVE_MINUTE_CLAIM)
     try:
         checked(spec.get("max_risk"))
     except ValueError as e:
@@ -388,6 +451,32 @@ def _holdout_changes(runner: Runner, codes: dict, data: JobData, tag: str, group
         if days:
             changed[sid] = {"bars_differing": len(days), "first_day_differing": days[0], "days_differing": days}
     return changed
+
+
+def _cutoffs(market, first: int) -> list[int]:
+    """Where histories are cut to look for later data: the draw of the registration check over the bars from
+    `first` on. On five-minute bars half of them end inside a session and half at a session's close."""
+    cuts = [first + cut for cut in choose_cutoffs(len(market) - first, secrets.randbits(63), registration_bands(DEFAULT_BANDS))]
+    if market.clock is None:
+        return cuts
+    return [cut for cut in session_cutoffs(cuts, market.clock["since_open"], market.clock["to_close"]) if cut >= first]
+
+
+def _development_check(runner: Runner, codes: dict, data: JobData, tag: str, groups: dict, signals: dict, noted: dict) -> list[dict]:
+    """The audit gate's check on five-minute bars that no signal reads later data on the development bars. Where
+    it cut goes to `noted`, for the record, and not into the check."""
+    if not codes:
+        return []
+    started, cutoffs = time.perf_counter(), _cutoffs(data.market(), 0)
+    try:
+        changed = _holdout_changes(runner, codes, data, tag, groups, signals, cutoffs)
+    except ValueError as e:
+        return [{"name": "development_signals_recomputed", "passed": False, "rule": "every signal can be recomputed on "
+                 "histories cut inside development", "numbers": {"error": str(e)}}]
+    finally:
+        noted.update(signal_cutoffs=cutoffs, signal_check_seconds=time.perf_counter() - started)
+    return [{"name": "development_signals_unchanged", "passed": not changed, "rule": "withholding later development bars leaves "
+             "every earlier signal value unchanged", "numbers": {"changed": changed} if changed else {}}]
 
 
 def trials_behind(ledger: Ledger, spec: dict) -> dict:
@@ -479,8 +568,7 @@ class _Sources:
 def _failure_category(failure: dict | None) -> str | None:
     if not failure:
         return None
-    changed = {"signals_unchanged", "holdout_signals_unchanged"}
-    if failure["gate"] == "holdout" and changed.intersection(failure["checks"]):
+    if {"signals_unchanged", "holdout_signals_unchanged", "development_signals_unchanged"}.intersection(failure["checks"]):
         return SIGNAL_CHANGED
     if FUNDS_CHECK in failure["checks"]:
         return OUTSIDE_FUNDS
@@ -512,7 +600,8 @@ def unconfirmed_signals(ledger: Ledger, spec: dict, settings: dict) -> dict[str,
             card = ledger.read_signal(sid)
         except LedgerError as e:
             raise EvaluationError(str(e)) from None
-        how = {"after_cap": confirmation.measured_after(card, spec.get("seen_through"), no_later), "rule": spec.get("signal_rule")}
+        how = {"after_cap": confirmation.measured_after(card, spec.get("seen_through"), no_later), "rule": spec.get("signal_rule"),
+               "always": spec.get("store") == intraday.TRACK}
         if not confirmation.usable(card, settings, **how):
             found[sid] = confirmation.required(card, settings, **how)
     return found
@@ -563,9 +652,6 @@ def evaluate_strategy(inst: Instance, strategy_id: str, *, release: bool = True,
     if earlier is not None:
         refuse(earlier, stated)
     spec, code = checked_spec(ledger, strategy_id)
-    if spec.get("store") == "intraday":
-        from .intraday import EVALUATOR_REFUSAL
-        raise EvaluationError(EVALUATOR_REFUSAL)
     checksum = spec["checksum"]
     earlier = ledger.holdout_release(checksum)
     if earlier is not None:
@@ -576,7 +662,7 @@ def evaluate_strategy(inst: Instance, strategy_id: str, *, release: bool = True,
     # enforced and for the record of what the evaluation was measured with.
     frozen = measured_with(inst)
     research = frozen["settings"]
-    settings, last_setting, raw, allowed = _config(inst)
+    settings, last_setting, raw, allowed = _config(inst, spec.get("store"))
     frozen["config_sha256"]["evaluation"] = hashlib.sha256(raw).hexdigest()
     unconfirmed = unconfirmed_signals(ledger, spec, research)
     if unconfirmed:
@@ -611,7 +697,7 @@ def evaluate_strategy(inst: Instance, strategy_id: str, *, release: bool = True,
     if review is not None:
         release = release and allowed
     store, seen_through = spec["store"], spec["seen_through"]
-    if store not in STORE_ROOTS:
+    if store not in STORE_ROOTS and store != intraday.TRACK:
         raise EvaluationError(f"{strategy_id} names an unknown store {store!r}")
     storage = storage or open_storage(inst)
     runner = runner or runner_for(inst)
@@ -626,12 +712,12 @@ def evaluate_strategy(inst: Instance, strategy_id: str, *, release: bool = True,
     dev = _load(inst, storage, store, seen_through)
     frozen["store_index_sha256"] = dev.index_sha256
     development, local = _account(inst, store, dev, sim)
-    n_dev = len(development.market)
+    n_dev, dev_days = len(development.market), days_of(development.market)
     last_day, holdout_bars = holdout_span(inst, storage, store, seen_through, last_setting, development.market)
     if holdout_bars < 2:
         raise EvaluationError(f"the holdout after {seen_through} has {holdout_bars} bar(s); at least 2 are needed")
     idea = idea_behind(spec, [ledger.read_signal(sid) for sid in codes])
-    taken = web_discount(inst, storage, idea, seen_through, last_day, holdout_bars)
+    taken = web_discount(inst, storage, idea, seen_through, last_day, holdout_bars, store)
 
     tag = f"evaluate-{strategy_id}-{secrets.token_hex(4)}"     # this evaluation's own jobs, and no other's
     try:
@@ -678,10 +764,14 @@ def evaluate_strategy(inst: Instance, strategy_id: str, *, release: bool = True,
     if all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in (total_return, cash)):
         final_equity = float(cash) * (1 + float(total_return))
     reported = {"total_return": total_return, "orders": full_period.get("orders"), "final_equity": final_equity}
+    five, noted = {}, {}
+    if store == intraday.TRACK:
+        five = {"timing": Timing(read_schedule(code), spec["placement_bars"]),
+                "audit_checks": lambda: _development_check(runner, codes, dev_data, tag, groups, dev_signals, noted)}
     subject = Subject(make_source=sources, declared=dict(spec["params"]), code=code, reported=reported,
                       trials=trials["total"], prior_holdout_runs=prior, allowed_funds=allowed,
                       signals_from=signals_from(dev_signals, stand_ins), claim=claim_of(spec),
-                      max_risk=spec.get("max_risk"), **({"discount": taken["d"], "seen_bars": taken["seen_bars"]} if taken else {}))
+                      max_risk=spec.get("max_risk"), **five, **({"discount": taken["d"], "seen_bars": taken["seen_bars"]} if taken else {}))
 
     def each_closed(function, items):
         # a replay in a process of its own closes the strategies it started there itself
@@ -705,7 +795,7 @@ def evaluate_strategy(inst: Instance, strategy_id: str, *, release: bool = True,
         # From here on the holdout counts as used, whatever happens.
         full = _load(inst, storage, store, last_day, symbols=list(dev.market.symbols))
         state["holdout"] = {"store_index_sha256": full.index_sha256, "bars_loaded": len(full.market)}
-        if len(full.market) != n_dev + holdout_bars:
+        if days_of(full.market) != dev_days + holdout_bars:
             raise ValueError("the loaded holdout length does not match the calendar")
         state["label"] = full.market.label
         inputs, _ = _account(inst, store, full, sim)
@@ -723,8 +813,7 @@ def evaluate_strategy(inst: Instance, strategy_id: str, *, release: bool = True,
         if codes:
             started_check = time.perf_counter()
             # Use the registration draw on the new bars alone, with one batch of sandbox jobs.
-            cuts = choose_cutoffs(holdout_bars, secrets.randbits(63), registration_bands(DEFAULT_BANDS))
-            cutoffs = [n_dev + cut for cut in cuts]
+            cutoffs = _cutoffs(full.market, n_dev)
             try:
                 changed = _holdout_changes(runner, codes, full_data, tag, groups, full_signals, cutoffs)
             except ValueError as e:
@@ -749,6 +838,8 @@ def evaluate_strategy(inst: Instance, strategy_id: str, *, release: bool = True,
         "simulator_same_as_submission": spec.get("simulator") == sim, "measured_with": frozen,
         "started": started,
         **({"web_source": {**taken, "from": idea["from"]}} if taken else {}),
+        # what is counted in bars above and in the report is sessions there
+        **({**{k: spec[k] for k in ("interval", "schedule", "placement_bars")}, "counted_in": "sessions"} if five else {}),
     }
     if review is not None:
         record.update(review=review, run=review["run"])
@@ -776,6 +867,10 @@ def evaluate_strategy(inst: Instance, strategy_id: str, *, release: bool = True,
         sources.close()
         _remove_jobs(runner, tag)
     report = evaluation.as_dict()
+    if noted:
+        record["development_check"] = noted
+    if evaluation.sizes:
+        record["sizes_by_time_of_day"] = evaluation.sizes
     if evaluation.plain_rule:
         record["plain_rule"] = evaluation.plain_rule
     first = evaluation.measured_from
@@ -841,7 +936,8 @@ def report_text(record: dict, evaluation=None) -> str:
         f"{', '.join(record['signals']) or 'none'}; parameters: {json.dumps(record['params'], sort_keys=True)}",
         f"Claim: {DESCRIBED[claim_of(record)]}",
         *_measured_lines(record),
-        f"Holdout: {record['holdout']['bars']} bars to {record['holdout']['last_day']}"
+        *_timing_lines(record),
+        f"Holdout: {record['holdout']['bars']} {record.get('counted_in', 'bars')} to {record['holdout']['last_day']}"
         f"{'' if record['holdout_requested'] else ' (not requested: --no-holdout)'}",
         *_source_lines(record),
         f"Trials behind it: {t['total']} (developer run {t['run']}, signals "
@@ -864,6 +960,17 @@ def report_text(record: dict, evaluation=None) -> str:
         lines += plain_lines(record.get("plain_rule", {}))
         lines.append(render(evaluation if evaluation is not None else record["report"]))
     return "\n".join(lines) + "\n"
+
+
+def _timing_lines(record: dict) -> list[str]:
+    """When a five-minute strategy decides, and what its figures count."""
+    if record.get("interval") != "5m":
+        return []
+    times = record["schedule"]
+    asked = "at every bar" if times["decisions"] == "every" else "at " + ", ".join(times["decisions"])
+    return [f"Five-minute bars: decides {asked}; an order then takes {record['placement_bars']} bar(s) to place"
+            f"{'; ends every session without holdings' if times['flat'] else ''}. The gates count sessions: where a figure below "
+            "says bars or daily, one session is one. The fixed mix holds the strategy's average sizes by time of day and pays no costs."]
 
 
 def _source_lines(record: dict) -> list[str]:
