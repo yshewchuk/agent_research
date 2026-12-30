@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import date
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -14,6 +15,7 @@ from engine.evaluation import EvaluationError
 from engine.instance import init_instance
 from engine.intraday_market import Fund, make_market, write_market
 from engine.ledger import Ledger
+from engine.paper_intraday import FiveMinutePaper
 from engine.sessions import sessions_between
 from engine.sim.schedule import read_schedule
 from engine.tools.strategies import code_checksum
@@ -312,3 +314,69 @@ def test_the_page_shows_what_was_done_and_nothing_to_place(world):
     for name in ("The same funds at the same times of day, without costs", "Cash", "Every fill one bar later", "Buy and hold"):
         assert f"| {name}" in text
     assert "a day's five-minute bars arrive after its close" in text and " buy |" not in text
+
+
+# ---------- beside its holding spread over the whole day (engine/gates/whole_day.py) ----------
+
+SPREAD = "The same holding spread over the session, without costs"
+
+
+def growth_of(world, days, weight) -> list[float]:
+    """The equity after each day of a mix that holds `weight` of FABLE-01 from each open to the close, from the lake's own bars."""
+    five = MARKET[0]
+    equity, out = 100_000.0, []
+    for day in days:
+        bars = five[(five["date"] == day) & (five["ticker"] == "FABLE-01")]
+        assert len(bars) == 78
+        opens, closes = bars["open"].to_numpy(), bars["close"].to_numpy()
+        # the account's first session is measured from the close of its first bar
+        moves = np.concatenate([closes / opens - 1, opens[1:] / closes[:-1] - 1])[1 if day == days[0] else 0:]
+        equity *= np.prod(1 + weight * moves)
+        out.append(equity)
+    return out
+
+
+def test_the_spread_holding_is_worked_out_from_the_sizes_of_the_evaluation(world):
+    """A quarter in FABLE-01 in 68 of the 78 bars is 0.25 x 68 / 78 all day."""
+    sid = world.approve()
+    world.follow(sid)
+    for day in DAYS[:3]:
+        world.evening(day)
+    days = world.followed(sid).days
+    by_hand = growth_of(world, DAYS[:3], 0.25 * 68 / 78)
+    found = [d["comparisons"]["spread_over_session"]["equity"] for d in days]
+    cash = [d["comparisons"]["cash"]["equity"] / 100_000 for d in days]
+    assert found == pytest.approx([e * c for e, c in zip(by_hand, cash)], rel=1e-4)
+    assert found != pytest.approx([d["comparisons"]["fair_mix"]["equity"] for d in days], rel=1e-6)
+    assert "spread_over_day_and_night" not in days[0]["comparisons"]                 # nothing is carried over night
+    row = next(line for line in world.page().splitlines() if line.startswith(f"| {SPREAD}, return"))
+    assert row.count(f"{found[-1] / 100_000 - 1:+.2%}") == 2
+
+
+def test_an_account_from_before_gets_it_and_its_recorded_days_stay_as_written(world, tmp_path, monkeypatch):
+    """The first two days are recorded as the engine did before this comparison was there."""
+    sid = world.approve()
+    world.follow(sid)
+    now = FiveMinutePaper.comparisons
+    monkeypatch.setattr(FiveMinutePaper, "comparisons", lambda self, reinvest: {
+        name: equity for name, equity in now(self, reinvest).items() if not name.startswith("spread")})
+    for day in DAYS[:2]:
+        world.evening(day)
+    before, text = world.files(), world.page()
+    assert f"| {SPREAD}, return | not recorded | not recorded |" in text and "its next session brings the spread holding" in text
+    monkeypatch.setattr(FiveMinutePaper, "comparisons", now)
+    world.evening(DAYS[2])
+    after = world.files()
+    assert {name: after[name] for name in before} == before and len(after) == len(before) + 1
+    whole = World(tmp_path / "whole", monkeypatch)                                       # the same account with it from the start
+    whole.approve()
+    whole.follow(sid)
+    whole.evening(DAYS[2])
+    (first, _, last), other = world.followed(sid).days, whole.followed(sid).days[-1]
+    assert "spread_over_session" not in first["comparisons"]
+    assert last["comparisons"]["spread_over_session"] == other["comparisons"]["spread_over_session"]
+    made = last["comparisons"]["spread_over_session"]["equity"] / 100_000 - 1
+    text = world.page()
+    assert f"| {SPREAD}, return | {made:+.2%} | not known |" in text
+    assert f"The spread holding was added on {DAYS[2]}." in text and "stay as written" in text
+    assert not any(n["kind"] == "revision" for n in world.followed(sid).notes)

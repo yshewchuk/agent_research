@@ -50,8 +50,14 @@ Stopping leaves the record as it stands. Starting again opens a fresh account an
 One record holds one session: every decision, order and fill with its New York time, the holdings, cash and equity at the close, and the prices the orders were filled at. Beside the account run:
 
 - the same funds at the same times of day, in the average sizes the evaluation measured in development, without costs;
+- the same holding [spread over the whole day](evaluation.md#beside-the-holding-spread-over-the-whole-day), without costs. It decides nothing;
 - the same account with every fill one bar later;
 - buy and hold, and cash.
+
+The spread holding came on 30 December 2026. It needs no new evaluation, because it is worked out from the sizes that the evaluation's record
+already holds. An account from before gets it with its next session. Every update works the comparison out from the account's first session,
+so that session's record holds what it made since the account opened. The days recorded before stay as they were written. So the page
+gives its whole return, and says that what it made on each of those days is not known.
 
 The page shows the last session's orders under "after the fact". They were filled hours before, on paper. There is nothing to place.
 

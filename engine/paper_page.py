@@ -18,6 +18,7 @@ from .intraday import TRACK
 from .ledger import read_ledger
 from .owner import Page
 from .paper import FAIR_MIX, Account, Outcome, Record, accounts, follow, now, refresh_steps, store_end, update
+from .paper_intraday import DAY_AND_NIGHT, SESSION
 from .sessions import EXCHANGE_TZ, last_completed, next_session, opens, sessions_between
 from .simconfig import simulator_settings
 from .storage import Storage, open_storage
@@ -33,6 +34,7 @@ RESULTS = {"strategy": "Strategy", "late": "Every fill one session late", FAIR_M
 # of an account on five-minute bars (engine/paper_intraday.py)
 SESSION_RESULTS = {"strategy": "Strategy", "late": "Every fill one bar later", FAIR_MIX: "The same funds at the same times of day, without costs",
                    "buy_and_hold": "Buy and hold", "cash": "Cash"}
+SPREADS = {SESSION: "The same holding spread over the session, without costs", DAY_AND_NIGHT: "The same holding spread over day and night, without costs"}
 
 
 def by_session(days: list[dict]) -> bool:
@@ -156,6 +158,26 @@ def _holdings(page: Page, last: dict):
     _table(page, ["Fund", "Shares", "Value", "Of the account"], [*rows, row("Total", "", last["equity"])])
 
 
+def _spreads(days: list[dict], start: float, kept: np.ndarray) -> tuple[list[list[str]], str | None]:
+    """(the rows of a five-minute account's holding spread over the whole day, a line on the days recorded without it). Its
+    equity is worked out from the account's first session at every update, so the newest day says what it made since then."""
+    rows, said = [], None
+    for name, title in SPREADS.items():
+        entries = [d["comparisons"].get(name) for d in days]
+        first = next((i for i, e in enumerate(entries) if e is not None), None)
+        if first is None:
+            if name == SESSION:
+                rows.append([f"{title}, return", "not recorded", "not recorded"])
+                said = "While the account is followed, its next session brings the spread holding, with what it made since the account opened."
+            continue
+        found = [result(entries[first:], start, np.ones(len(days) - first, dtype=bool)), None if first else result(entries, start, kept)]
+        if first:
+            said = (f"The spread holding was added on {days[first]['day']}. That day's record holds its equity since the account opened, worked out from "
+                    "the sizes of the evaluation. The sessions recorded before stay as written, so what it made on each of them is not known.")
+        rows.append([f"{title}, return", *("not known" if r is None else _percent(r["return"]) for r in found)])
+    return rows, said
+
+
 def _result(page: Page, record: Record, start: float, *, forward: bool = False):
     days, kept = record.days, in_time(record.days)
     every, five = np.ones(len(days), dtype=bool), by_session(days)
@@ -171,6 +193,8 @@ def _result(page: Page, record: Record, start: float, *, forward: bool = False):
     fills = [[f for d, k in zip(days, keep) if k for f in d["fills"]] for keep in (every, kept)]
     rows = [["Sessions", len(days), int(kept.sum())]]
     rows += [[f"{title}, return", *cells(name, "return", _percent)] for name, title in titles.items()]
+    spreads, added = _spreads(days, start, kept) if five else ([], None)
+    rows += spreads
     rows += [["Strategy, largest fall", *cells("strategy", "fall", "{:.2%}".format)],
              ["The same times of day, largest fall" if five else "Fair benchmark, largest fall", *cells(FAIR_MIX, "fall", "{:.2%}".format)],
              ["Trades", *(len(f) for f in fills)], ["Costs", *(f"${sum(x['cost'] for x in f):,.2f}" for f in fills)]]
@@ -178,6 +202,8 @@ def _result(page: Page, record: Record, start: float, *, forward: bool = False):
         rows.append(["Of the return, corrections of revised data"]
                     + [_percent(float(np.prod(growth(days, start)[1])) - 1)] * 2)
     _table(page, ["", "All sessions", "Recorded in time"], rows)
+    if added:
+        page.line(added)
     page.line(("A session counts as recorded in time when it was written down before the next one opened. Its trades had "
                "been filled by then, on paper: a day's five-minute bars arrive after its close. " if five else
                "A session counts as recorded in time when its trades were written down before they could be filled. ")

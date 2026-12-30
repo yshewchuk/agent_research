@@ -6,8 +6,9 @@ record shows is what the frozen strategy would have done on bars nobody had when
 
 The rest is the daily account's: a replay from its first session at every update, in which the recorded
 decisions and orders stand. Beside it run the same account with every fill one bar later, the evaluation's
-comparison (the same funds at the same times of day, in the average sizes of development, without costs), buy and
-hold, and cash.
+comparison (the same funds at the same times of day, in the average sizes of development, without costs), the same
+holding spread over the whole day, buy and hold, and cash. The spread holding was added on 30 December 2026: a day recorded
+before that lacks it and stays as written, and the next one holds its equity since the account opened.
 """
 from __future__ import annotations
 
@@ -24,6 +25,8 @@ from .sim.schedule import read_schedule
 from .sim.time_of_day import Sizes, buy_hold, time_of_day
 
 CASH = "cash"
+# the average holding of that comparison spread evenly (engine/gates/whole_day.py says what for): it decides nothing
+SESSION, DAY_AND_NIGHT = "spread_over_session", "spread_over_day_and_night"
 
 
 @dataclass
@@ -90,9 +93,11 @@ class FiveMinutePaper(_Paper):
                 return None
 
         idle = simulate(self.inputs, Nothing(), stop=self.stop, schedule=self.schedule, **self._money())
-        mix = time_of_day(self.inputs, idle, Sizes.from_dict(self.fair["sizes"]))
+        sizes = Sizes.from_dict(self.fair["sizes"])
+        mixes = {FAIR_MIX: sizes, SESSION: sizes.spread(), **({DAY_AND_NIGHT: sizes.spread(night=True)} if sizes.over_night else {})}
         held, _ = self._whole_sessions(lambda stop: buy_hold(self.inputs, fund, stop=stop, **self._money()), self.stop)
-        return {FAIR_MIX: mix.frame["equity"].tolist(), CASH: idle.session_equity.tolist(),
+        return {**{name: time_of_day(self.inputs, idle, held).frame["equity"].tolist() for name, held in mixes.items()},
+                CASH: idle.session_equity.tolist(),
                 "buy_and_hold": [] if held is None else held.session_equity.tolist()}
 
     def days(self, main, late, comparisons: dict, prints: list[str]) -> list[dict]:
