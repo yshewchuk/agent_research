@@ -95,7 +95,7 @@ dividends, and `list_universe`, `explore`, `chart`, `test_signal`, `register_sig
 signal-test block (to the day before `intraday.strategy_test_start`; 2021 and 2022) and given
 its confirmation; the finder is not told. Measurements resample whole sessions. A
 [developer on five-minute bars](#a-developer-on-five-minute-bars) sees both blocks and can
-submit strategies. The evaluator stays closed on this track pending calibration. See
+submit strategies. The evaluator takes them through [the same checks](docs/evaluation.md#five-minute-strategies) as daily ones. See
 [docs/measurements.md](docs/measurements.md#five-minute-bars) and the
 [intraday design](docs/intraday-design.md).
 
@@ -133,7 +133,7 @@ read its terms and turned it on. See [docs/series.md](docs/series.md).
 | `research install-hook [--repo PATH]` | Install `check-repo` as a git pre-commit hook. |
 | `research setup-runner [--dir PATH] [--user NAME] [--python PATH] [--copy-from-engine]` | As root: build the runtime and the system user that submitted code runs as. Safe to repeat. Only for a runtime [installed by hand](#runner-setup): by default the engine prepares its own. |
 | `research check-runner` | Report the runner's isolation layers, then prove them with hostile probes. Exit 1 if any probe gets through. |
-| `research run start --role finder\|developer\|evaluator --store curated\|disguised\|noise\|intraday [--assignment FILE]` | Create a run with one capped working copy. Prints the run id. `intraday`: five-minute bars for finders and developers. |
+| `research run start --role finder\|developer\|evaluator --store curated\|disguised\|noise\|intraday [--assignment FILE]` | Create a run with one capped working copy. Prints the run id. `intraday`: five-minute bars. |
 | `research run end RUN` | Delete the run's working copy and close its record. |
 | `research run list` | List runs. |
 | `research run looked RUN` | Which funds, fields and outcomes the run's code read, call by call summed up. For the owner. For strategies it knows less: only the funds whose names stand written out in the code, no fields, and nothing of a name the code puts together while it runs. |
@@ -385,7 +385,8 @@ For an agent run, set the developer model and use
 `uv run research agent run --role developer --store intraday --assignment developer_intraday_open.md`.
 Use `research handoff --latest --role developer` and `research trace --strategy ID` to review the record.
 See [five-minute developer tools](docs/intraday-simulator.md#developer-tools) for strategy declarations,
-session windows, the benchmark and the stress results. Evaluation on this track is still closed.
+session windows, the benchmark and the stress results. `research evaluate` and the evaluator take a submission
+through [the checks](docs/evaluation.md#five-minute-strategies).
 
 ### The tool server
 
