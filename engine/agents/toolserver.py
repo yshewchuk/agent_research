@@ -318,12 +318,10 @@ TOOL_SPECS: dict[str, dict] = {
             }, ("kind",)),
             "note": _text("Optional line for the record.", 500),
             "beyond": {"type": "array", "minItems": 1, "maxItems": MAX_BEYOND, "items": {"type": "string"},
-                       "description": "What else to take out beside the baseline: registered signals' ids (sig-0001:AAA for one fund "
-                                      "of a group signal), names of offered series, or one second formula as code. The reply's "
-                                      "`beyond` is the partial rank correlation left, with range and periods. No extra trial."},
-            "short": {"type": "boolean", "description": "true: a short reply with the claimed statistic, what it adds beyond the "
-                                                        "baseline, periods of the same sign, high against low, delay, the closest "
-                                                        "signals and every warning. The record keeps everything."},
+                       "description": "What to take out beside the baseline: signal ids (sig-0001:AAA for one fund of a group "
+                                      "signal), offered series, or one second formula as code. The reply's `beyond` says what "
+                                      "is left. No extra trial."},
+            "short": {"type": "boolean", "description": "true: only the main figures and every warning. The record keeps everything."},
         }, ("code", "outcome")),
     },
     "register_signal": {
