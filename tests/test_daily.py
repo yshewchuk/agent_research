@@ -403,13 +403,13 @@ def test_hard_error_stops_paper(world, monkeypatch):
     assert "4 hard errors" in world.latest.read_text() and "paper update skipped" in world.latest.read_text()
 
 
-def test_the_update_ends_with_a_copy_of_the_ledger(world, tmp_path):
+def test_the_update_ends_with_a_copy_of_the_ledger(world, tmp_path_factory):
     world.strategy(HOLD)
     assert daily() == 0
     page, store = world.latest.read_text(), open_storage(world.inst)
     first, = ledger_copies.own_good(world.inst, store)
     assert f"Last good ledger copy**  {first.when}, 1 kept on this machine (local storage)" in page
-    folder, _ = ledger_copies.unpack(world.inst, store, first.name, tmp_path / "out")
+    folder, _ = ledger_copies.unpack(world.inst, store, first.name, tmp_path_factory.mktemp("out"))
     with read_ledger(folder / "ledger") as ledger:
         assert (ledger.path / "paper").is_dir() and ledger.commit_messages() == world.ledger.commit_messages()
     assert daily() == 0 and len(ledger_copies.own_good(world.inst, store)) == 1      # the newest of the day

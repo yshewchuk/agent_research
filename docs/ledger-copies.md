@@ -10,7 +10,7 @@ uv run research ledger-copies unpack NAME ~/restored  # into an empty folder, or
 
 ## What a copy is
 
-A copy is one packed file, `ledger_copies/<mark>-<time>.tar.gz` in the lake folder. The time is in UTC. The mark is the instance's own, so instances that share a storage never write over or tidy away each other's copies. An instance that moves to another folder gets a new mark, and so does a duplicate of the whole folder.
+A copy is one packed file, `ledger_copies/<mark>-<time>.tar.gz` in the lake folder. The time is in UTC. The mark is the instance's own, so instances that share a storage never write over or tidy away each other's copies. It comes from a random value in `config/copies_mark` and the instance's path, so an instance that moves to another folder gets a new mark, and so does a duplicate of the whole folder. Only a duplicate at the same path on another machine keeps it: delete its `config/copies_mark`.
 
 **A copy counts only once it has been checked.** After the upload the whole file is read back, and its size and checksum are compared. Then a small note with both is written beside it (`.json`). A packed file without a note does not count, and `list` says so.
 
@@ -34,7 +34,7 @@ Older copies are removed only after a new one has been checked. The newest good 
 
 ## While agents are at work
 
-The ledger is packed under the lock that its writers use, so a copy never holds half a write. It can be read and written like the ledger itself. Reading goes on meanwhile. A tool call that writes waits until the packing is over: seconds as a rule, a little over a minute for 600 MB in 30,000 files on a busy machine. The upload holds nobody up.
+The ledger is packed under the lock that its writers use, so a copy never holds half a write. It can be read and written like the ledger itself. Reading goes on meanwhile. A tool call that writes waits until the packing is over: seconds as a rule, a little over a minute for 600 MB in 30,000 files on a busy machine. The upload holds nobody up. S3 takes a file of up to 5 GB in one piece; a larger copy fails, and the report says so.
 
 A copy taken during a session lacks what the session wrote after the packing began: later calls in the trial log, a signal registered a minute later, the end of the run. The run is in the copy as `open`.
 

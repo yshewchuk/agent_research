@@ -250,7 +250,7 @@ def cmd_make(args) -> int:
             note = _read_note(storage, copy)
             print(f"{copy.name}: {note['files']:,} files, {megabytes(note['size'])}, kept {place(storage)}, read back and checked.")
             if gone := tidy(inst, storage):
-                print(f"Removed {gone} older ones.")
+                print(f"Older copies removed: {gone}.")
     except BlockingIOError:
         raise CopyError("a daily update or another copy is at work for this instance; a daily update ends with a copy") from None
     return 0
@@ -260,7 +260,7 @@ def cmd_list(args) -> int:
     inst = resolve_instance(args.instance)
     storage = open_storage(inst)
     mark, found = own_mark(inst), copies(storage)
-    print(f"{len(found)} copies {place(storage)}, the oldest first.")
+    print(f"Copies {place(storage)}, the oldest first: {len(found)}")
     for c in found:
         what = "not checked: it does not count"
         if c.checked:

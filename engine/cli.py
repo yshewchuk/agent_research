@@ -724,10 +724,11 @@ def cmd_purge(args) -> int:
     n = purge_data(inst, open_storage(inst), args.ledger_copies)
     print(f"Removed {n['lake_objects']} lake objects and {n['cache_entries']} cache entries.")
     if args.ledger_copies:
-        print(f"Removed {n['copies_removed']} copies of this instance's ledger.")
+        print(f"Copies of this instance's ledger removed: {n['copies_removed']}.")
     if n["copies_kept"]:
-        print(f"Kept {n['copies_kept']} ledger copies" + (" of other instances." if args.ledger_copies else
-              ": they hold measurements, not market data. --ledger-copies removes this instance's too."))
+        print(f"Copies of other instances' ledgers kept: {n['copies_kept']}." if args.ledger_copies else
+              f"Copies of the ledger kept: {n['copies_kept']}. They hold measurements, not market data; "
+              "--ledger-copies removes this instance's too.")
     return 0
 
 

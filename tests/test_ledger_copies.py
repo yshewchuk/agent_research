@@ -285,7 +285,7 @@ def test_a_trial_copy_puts_nothing_in_its_source_s_storage(inst, lake):
 
 def test_the_commands(inst, tmp_path, capsys):
     I = ["--instance", str(inst.path)]
-    assert cli.main(["ledger-copies", "list", *I]) == 0 and "0 copies on this machine" in capsys.readouterr().out
+    assert cli.main(["ledger-copies", "list", *I]) == 0 and "Copies on this machine (local storage), the oldest first: 0" in capsys.readouterr().out
     assert cli.main(["ledger-copies", "make", *I]) == 0
     name, _, rest = capsys.readouterr().out.partition(":")
     assert "on this machine (local storage), read back and checked" in rest
@@ -301,7 +301,7 @@ def test_the_commands(inst, tmp_path, capsys):
     with inst.alone():
         assert cli.main(["ledger-copies", "make", *I]) == 2 and "at work" in capsys.readouterr().err
     assert cli.main(["purge-data", *I]) == 2 and "copies of the ledger stay" in capsys.readouterr().err
-    assert cli.main(["purge-data", *I, "--yes"]) == 0 and "Kept 2 ledger copies: they hold measurements" in capsys.readouterr().out
+    assert cli.main(["purge-data", *I, "--yes"]) == 0 and "Copies of the ledger kept: 2. They hold measurements" in capsys.readouterr().out
     assert cli.main(["purge-data", *I, "--yes", "--ledger-copies"]) == 0
     out = capsys.readouterr().out
-    assert "Removed 1 copies" in out and "Kept 1 ledger copies of other instances" in out
+    assert "this instance's ledger removed: 1." in out and "other instances' ledgers kept: 1." in out
