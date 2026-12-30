@@ -398,7 +398,7 @@ A strategy moves through these states: drafted, submitted, evaluated (rejected f
 ## Agent runs
 
 - **One run, one assignment, fresh context.** A run ends by writing its output to the ledger. There are no long-lived conversations to drift toward one cluster of ideas. This applies to the research director too.
-- **Diversity comes from the assignment.** The base instructions for each role are fixed and versioned. Assignments vary the horizon, the territory (asset class, data type, what is predicted), the starting material (a paper, a dataset, a past result) and the method (from the literature, from measurements, from an economic reason, from a past failure).
+- **Diversity comes from the assignment.** The base instructions for each role are fixed and versioned. Assignments vary the horizon, the territory (asset class, data type, what is predicted), the starting material (a paper, a dataset, a past result) and the method (from the literature, from measurements, from an economic reason, from a past failure). A round of them is drawn from building blocks, each assignment fixing a few of the factors, by `research draw-assignments` ([docs/assignments.md](docs/assignments.md)). The draw never reads the ledger.
 - **Avoiding repeats without narrowing.** Each run receives the index of past work and the topic summary for its assignment.
 - **Continuity attaches to the signal.** Notes live on the signal card, so any fresh run can continue the work.
 

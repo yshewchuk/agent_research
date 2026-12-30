@@ -1,0 +1,5 @@
+Some dates are known well in advance: `list_universe` offers series that count the trading days to and since them. Among the funds in this store, find anything that can be computed from where a day stands among these dates, alone or together with prices, volumes and any other data your tools offer, and that predicts a later outcome from the menu: a fund's return, the return of one fund relative to another, how the returns of a group of funds will rank against each other, a fund's volatility or its volume, over a horizon of 1 to 20 bars.
+
+These dates come only a few times a year, so an effect rests on few separate cases, however many days it covers. Count the cases, look at whether the effect shows in most of them, and say so on the card.
+
+No candidate is given. The territory is every date and every fund that `list_universe` shows, and where to look is yours to choose. The ledger shows which questions have been asked, not that the subject is used up. Register each distinct signal that holds up, with its reason. If nothing holds up, report that: it is a useful result too.

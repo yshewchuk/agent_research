@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import secrets
 import shlex
 import sys
 import time
@@ -19,6 +20,7 @@ import yaml
 
 from .agents import AgentError
 from .agents.cli import add_parsers as add_agent_parsers
+from .assignments import draw, for_instance, load_sets, report as round_report, write_round
 from .cache import Cache, CacheLimitExceeded
 from .calibration import build_calibration_store
 from .config import ENV_VAR, ConfigError, Instance, resolve_instance
@@ -274,6 +276,15 @@ def build_parser() -> argparse.ArgumentParser:
     _add_instance(r)
     r.add_argument("run")
     r.set_defaults(func=cmd_run_looked)
+
+    p = sub.add_parser("draw-assignments", help="put a round of assignments together from the building blocks of one set, "
+                                                "so that the sessions spread out")
+    _add_instance(p)
+    p.add_argument("--set", required=True, dest="set_name", metavar="NAME", help="a set in config/assignment_sets.yaml")
+    p.add_argument("--sessions", required=True, type=int, metavar="N", help="how many assignments to draw")
+    p.add_argument("--seed", type=int, metavar="S", help="the same seed and settings give the same round (default: chosen, and shown)")
+    p.add_argument("--dry-run", action="store_true", help="show the round and its first text without writing anything")
+    p.set_defaults(func=cmd_draw_assignments)
 
     p = sub.add_parser("tool", help="call one of a run's tools; prints one JSON document")
     _add_instance(p)
@@ -782,6 +793,29 @@ def cmd_run_looked(args) -> int:
 
     for line in report(Ledger(resolve_instance(args.instance).ledger_dir), args.run):
         print(line)
+    return 0
+
+
+def cmd_draw_assignments(args) -> int:
+    inst = resolve_instance(args.instance)
+    sets = load_sets(inst)
+    if args.set_name not in sets:
+        raise ConfigError(f"there is no set {args.set_name!r}; the sets are {', '.join(sets)}")
+    seed = secrets.randbelow(1_000_000) if args.seed is None else args.seed
+    if seed < 0:
+        raise ValueError("--seed must be at least 0")
+    chosen, without = for_instance(inst, sets[args.set_name])
+    drawn = draw(chosen, args.sessions, seed)
+    listed = None if args.dry_run else write_round(inst, chosen, drawn, seed)
+    for line in round_report(chosen, drawn, seed):
+        print(line)
+    if without:
+        print(f"Not drawn, because sessions of this instance are not offered the data: {', '.join(without)}.")
+    if listed:
+        print(f"Written to {listed.parent}: the texts, and the list {listed.name}")
+    else:
+        print(f"The first text:\n\n{chosen.text(drawn.rows[0])}\nNothing was written. To write this round, run the command again "
+              f"with --seed {seed} and without --dry-run.")
     return 0
 
 
