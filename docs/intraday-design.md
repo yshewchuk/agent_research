@@ -50,8 +50,8 @@ like any other. The limit on orders a week is the instance's own, as in the simu
 
 **No look-ahead.** The strategy sees one bar at a time. Its signals are worked out again on histories cut
 inside a session and at a session's close, on the development bars and again in the final test. A value that
-changes rejects the strategy. On daily bars the first part is done when a signal is registered. There a
-finder's signal has only been tried on the discovery block, so the checks do it again up to the last development day.
+changes rejects the strategy. Registration does the first part too, when the card is written. The checks do it
+again on cuts of their own, because a card may be older than that rule and the draw of the cuts is random.
 
 **Blocks.** Development runs up to the strategy's `seen_through`, the end of the signal test. The final test runs
 from the next session to `intraday.holdout_last_day` in `config/evaluation.yaml`. Empty means the newest day

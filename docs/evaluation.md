@@ -1019,6 +1019,33 @@ crash in the test can raise a fund's terrible day and so break the limit without
 On a disguised store the reply to an agent leaves out each fund's kind and floor, which would hint at what it is. The owner's record has them.
 Maximum risk is not measured on five-minute bars yet.
 
+## Five-minute strategies
+
+A strategy of the `intraday` store goes through the same six gates, in the same order, with the same
+records and release rules. The reasons for each choice are in
+[intraday-design.md](intraday-design.md), "Decided in slice 4". What differs:
+
+- **A session is the unit.** Every return, count of days, resampling block and t-statistic is of whole
+  sessions. The report's `bars` are sessions there, and it says so. Blocks are at least ten sessions,
+  and at least as long as the average holding period.
+- **The benchmark** is the cost-free mix that holds the same funds at the same times of day, in the
+  strategy's own average sizes (`engine/sim/time_of_day.py`). The developer's backtest uses the same function.
+  The final test uses the average sizes of development. The record keeps them as `sizes_by_time_of_day`.
+- **The stress gate** fills every order one five-minute bar late, and two bars late; both must keep a positive edge. Dearer costs
+  raise the dearer spread after the open too. The check `short_days` asks for a positive edge with the
+  short sessions left out.
+- **The audit gate** also works out every signal again on development histories cut inside sessions and
+  at their close (`development_signals_unchanged`). A value that changes gives the failure
+  category `signal_used_later_data`. The final test does the same on its own sessions.
+- **A strategy that declares `FLAT`** is rejected when a session ends with a holding, in gate 1, the audit
+  and the final test. In the stress runs such a night is recorded and the run goes on.
+- **The final test** ends on `intraday.holdout_last_day`, or on the newest day with five-minute bars.
+  Its length is counted from the exchange's calendar, so no price is read before the release.
+- **Thresholds** come from the section `intraday` of `config/evaluation.yaml`. What it does not hold is
+  shared: `bars_per_year`, the audit's tolerance and the tests a signal family gets.
+- **Only the claim `return`** is checked, and no maximum risk is measured. A strategy with another claim or a
+  declared maximum risk is refused before anything runs.
+
 ## The shared function: `engine.gates.outlook`
 
 Gates 4 and 5 see only the development run, its fair benchmark, the earlier holdout runs on

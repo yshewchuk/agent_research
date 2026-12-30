@@ -4,7 +4,7 @@ figures in docs/evaluation.md, "Five-minute strategies", come from here. From th
 
     uv run python -m tests.study_intraday_checks worthless|planted|daily|daily-planted --out DIR [--markets A B] [--cheap]
     uv run python -m tests.study_intraday_checks report --out DIR
-    uv run python -m tests.study_intraday_checks speed
+    uv run python -m tests.study_intraday_checks speed --out DIR
 
 Every market is made up, and no real strategy, price or record is read. Each strategy is one line of a file in
 DIR, written as soon as it is done. A run that was broken off goes on where it stopped, and several may share DIR
@@ -496,16 +496,62 @@ def report(folder: Path) -> str:
 
 # ---------- speed ----------
 
-def speed() -> str:
-    """Gates 1 to 5 of one strategy, in this process, on 1,510 sessions with 19 funds."""
+ECHO = '''def signal(data):
+    c = data.clock()
+    x = data.series("FABLE-01") / data.series("FABLE-01", "open").shift(5) - 1
+    return x.where(c.bars_since_open == 6).groupby(c.session).ffill().where(c.bars_to_close == 7)
+'''
+HOLDS_IT = '''PARAMS = {"size": 0.9, "level": 0.0001, "days": 1}
+SIGNALS = ["sig-0001"]
+DECISIONS = ["close-7", "close-2"]
+FLAT = True
+
+
+def decide(data, state, params):
+    readings = data.signal("sig-0001", bars=1 + 78 * (params["days"] - 1))
+    return {"FABLE-01": params["size"]} if readings.iloc[-1] > params["level"] else {}
+'''
+
+
+def speed(folder: Path, funds: int = 19) -> str:
+    """Gates 1 to 5 of one strategy from the ledger, with its code in the sandbox, on 1,510 sessions."""
     import resource
 
-    m = made(0, Plant("times", 0.4), funds=19)
-    cut, started = cut_inputs(m.inputs, m.cap), time.perf_counter()
-    result = evaluate(on_plant(m, "times"), cut, release_holdout=None, constraints=CONSTRAINTS, starting_cash=CASH,
-                      holdout_bars=days_of(m.inputs.market, m.cap))
-    return (f"{days_of(cut.market)} sessions, {len(cut.tradeable)} funds: {result.verdict} in {time.perf_counter() - started:.0f} s, "
-            f"at most {resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024 ** 2:.1f} GB")
+    from engine.config import Instance
+    from engine.evaluation import evaluate_strategy
+    from engine.instance import init_instance
+    from engine.intraday_market import Fund, make_market, write_market
+    from engine.runs import end_run, start_run
+    from engine.storage import open_storage
+    from engine.tools import call_tool
+
+    inst = Instance(init_instance(folder / "speed", "calibration"))
+    universe = {f"FABLE-{i:02d}": Fund(planted=2.5 if i == 1 else 0.0) for i in range(1, funds + 1)}
+    write_market(inst, *make_market(universe, FIRST, date(2023, 12, 29), 0))
+
+    def use(run, name, **args):
+        reply = call_tool(inst, run, name, args)
+        if reply["status"] != "ok":
+            raise RuntimeError(f"{name}: {reply}")
+        return reply
+
+    finder = start_run(inst, open_storage(inst), "finder", "intraday")["id"]
+    test = use(finder, "test_signal", code=ECHO, outcome={"kind": "forward_return", "symbol": "FABLE-01", "window": "to_close"})
+    use(finder, "register_signal", trial_id=test["trial_id"], title="Echo", predicts="FABLE-01 to the close", reason="planted")
+    end_run(inst, finder)
+    developer = start_run(inst, open_storage(inst), "developer", "intraday")["id"]
+    started = time.perf_counter()
+    use(developer, "run_research_backtest", code=HOLDS_IT)
+    backtest = time.perf_counter() - started
+    strategy = use(developer, "submit_strategy", code=HOLDS_IT, title="Echo", description="d", rationale="r")["result"]["strategy_id"]
+    end_run(inst, developer)
+    started, spent = time.perf_counter(), time.process_time()
+    record = evaluate_strategy(inst, strategy, release=False)
+    used = [resource.getrusage(who).ru_maxrss / 1024 ** 2 for who in (resource.RUSAGE_SELF, resource.RUSAGE_CHILDREN)]
+    audit = next(g for g in record["report"]["gates"] if g["name"] == "audit")["numbers"]
+    return (f"{audit['bars']} sessions, {funds} funds: {record['verdict']} in {time.perf_counter() - started:.0f} s, {time.process_time() - spent:.0f} s "
+            f"of them this process's own work (the backtest took {backtest:.0f} s); at most {used[0]:.1f} GB here, the market's making "
+            f"included, and {used[1]:.1f} GB in the largest sandboxed process")
 
 
 def main() -> None:
@@ -516,7 +562,7 @@ def main() -> None:
     parser.add_argument("--cheap", action="store_true", help="with a third of the costs")
     args = parser.parse_args()
     if args.part == "speed":
-        print(speed())
+        print(speed(args.out))
         return
     if args.part == "report":
         print(report(args.out))
