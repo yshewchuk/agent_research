@@ -323,9 +323,10 @@ def test_steady_skill_passes_the_claim_it_makes(leaning):
 
 
 @pytest.mark.parametrize("kind", ["leans moved", "mix always", "shelter moved", "bonds always"])
-def test_accounts_with_no_skill_are_rejected(kind):
+def test_accounts_with_no_skill_are_weak(kind):
     done = evaluated(*simulated(kind, 1), FAST)
-    assert done.verdict == "rejected" and not done.holdout_released
+    assert done.verdict == "holdout_not_released" and not done.holdout_released
+    assert "screen" in [w["gate"] for w in done.weaknesses]
 
 
 def test_a_plain_mix_that_cannot_be_formed_stops_the_evaluation_before_anything_is_released(leaning):
@@ -372,16 +373,17 @@ def test_earning_in_every_decline_passes_the_falling_markets_claim():
     assert "beyond_mix=" in text and "growth during the declines" in text
 
 
-def test_too_few_declines_are_insufficient_evidence_in_either_period():
+def test_too_few_declines_are_a_weakness_in_development_and_leave_the_claim_open_in_the_test():
     done = evaluated(*timed_account(falls=(3, 4)), FAST)
-    assert done.verdict == "insufficient_evidence" and not done.holdout_released
-    assert done.failure == {"gate": "evidence", "checks": ["enough_declines"]}
-    assert [g["name"] for g in done.gates] == ["account_fit", "audit", "evidence"]
-    # in the test the holdout is spent, and the verdict is still not a rejection
+    assert done.verdict == "holdout_not_released" and done.failure is None and not done.holdout_released
+    assert "enough_declines" in [w["check"] for w in done.weaknesses]
+    assert [g["name"] for g in done.gates][:5] == ["account_fit", "audit", "stress", "screen", "evidence"]
+    # in the test the holdout is spent, and that is still no fault
     low = {**FAST, "evidence": {"samples": 300, "threshold": 0.0, "min_position_changes": 1}}
     done = evaluated(*timed_account(falls=(6, 1)), low)
-    assert done.verdict == "insufficient_evidence" and done.holdout_released
-    assert done.failure == {"gate": "holdout", "checks": ["enough_declines"]}
+    assert done.verdict == "tested" and done.failure is None and done.holdout_released
+    few = next(c for c in done.gates[-1]["checks"] if c["name"] == "enough_declines")
+    assert few["numbers"]["clears_bar"] is False and not done.gates[-1]["numbers"]["clears_bar"]
 
 
 # ---------- a small part of the study ----------
