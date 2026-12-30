@@ -13,8 +13,7 @@ import json
 import re
 import secrets
 import tarfile
-from collections.abc import Iterator
-from contextlib import contextmanager, nullcontext, suppress
+from contextlib import nullcontext, suppress
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -71,9 +70,10 @@ def settings(inst: Instance) -> dict:
     for name in folders:
         # one plain name, so neither `.env` nor a way out of the instance; a link is judged by where it leads
         plain = isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", name)
-        if not plain or name.lower() in ("secrets", "cache", "lake") or _overlaps((inst.path / name).resolve(), never):
-            raise ConfigError(f"ledger_copies.folders in config/storage.yaml: {name!r} cannot be copied. Name folders of the "
-                              "instance, never its secrets, .env, cache or lake")
+        path = (inst.path / name).resolve() if plain else inst.path
+        if str(name).lower() in ("secrets", "cache", "lake") or inst.path not in path.parents or _overlaps(path, never):
+            raise ConfigError(f"ledger_copies.folders in config/storage.yaml: {name!r} cannot be copied. Name folders that lie "
+                              "in the instance, never its secrets, .env, cache or lake")
     for key in ("keep_daily", "keep_monthly"):
         if type(found[key]) is not int or found[key] < 0:
             raise ConfigError(f"ledger_copies.{key} in config/storage.yaml must be a whole number, 0 or more")
@@ -111,8 +111,13 @@ def _own(inst: Instance, storage: Storage) -> list[Copy]:
 
 
 def own_good(inst: Instance, storage: Storage) -> list[Copy]:
-    """This instance's copies that count, the oldest first."""
-    return [c for c in _own(inst, storage) if c.checked]
+    """This instance's copies that count, the oldest first: those with a note that can be read."""
+    good = []
+    for c in _own(inst, storage):
+        with suppress(CopyError):
+            if c.checked and _read_note(storage, c):
+                good.append(c)
+    return good
 
 
 def _pack(inst: Instance, folders: list[str], dest: Path) -> int:
@@ -137,16 +142,6 @@ def _pack(inst: Instance, folders: list[str], dest: Path) -> int:
     return files
 
 
-@contextmanager
-def _workdir(inst: Instance) -> Iterator[Path]:
-    cache = Cache(inst)
-    work = cache.new_workdir("ledger-copy")
-    try:
-        yield work
-    finally:
-        cache.remove(work)
-
-
 def make(inst: Instance, storage: Storage, at: datetime) -> Copy:
     """Pack the folders, store the file, read it back and note it as good. Call it with the instance's lock held."""
     if inst.load_config("instance").get("trial_copy_of"):
@@ -159,18 +154,25 @@ def make(inst: Instance, storage: Storage, at: datetime) -> Copy:
         copy = Copy(copy.mark, copy.made + timedelta(seconds=1))
     for left in inst.cache_dir.glob("ledger-copy-*"):                     # by a copy that was killed
         Cache.remove(left)
-    with _workdir(inst) as work:
+    work = Cache(inst).new_workdir("ledger-copy")
+    try:
         files = _pack(inst, folders, work / "packed")
         sha, size = storage.put_large(copy.packed, work / "packed")
-    storage.put(copy.note, pretty_json({"sha256": sha, "size": size, "files": files, "folders": folders}))
+    finally:
+        Cache.remove(work)
+    try:
+        storage.put(copy.note, pretty_json({"sha256": sha, "size": size, "files": files, "folders": folders}))
+    except BaseException:                       # it may be there all the same, and wrong
+        with suppress(Exception):
+            storage.delete(copy.note)
+        raise
     return copy
 
 
 def tidy(inst: Instance, storage: Storage) -> int:
     """Remove this instance's older copies: all but the newest good one of each of the last days and months that have
-    one. What was never checked goes too, once a good copy has followed it. Returns how many were removed."""
-    kept, own = settings(inst), _own(inst, storage)
-    good = [c for c in own if c.checked]
+    one. What does not count goes too, once a good copy has followed it. Returns how many were removed."""
+    kept, own, good = settings(inst), _own(inst, storage), own_good(inst, storage)
     if not good:
         return 0
     keep = {good[-1]}
@@ -206,30 +208,42 @@ def _read_note(storage: Storage, copy: Copy) -> dict:
 
 
 def unpack(inst: Instance, storage: Storage, name: str, folder: str | Path) -> tuple[Path, int]:
-    """Unpack a copy of any instance into an empty folder, or a new one. Returns the folder and the number of files."""
+    """Unpack a copy of any instance into an empty folder, or a new one. Returns the folder and the number of files.
+
+    All the work is done in `.unpacking` inside that folder. Only one call can create it, so it claims the folder."""
     target = Path(folder).expanduser().resolve()
+    refused = CopyError(f"{target} is not an empty folder; nothing was unpacked")
     if target.exists() and (not target.is_dir() or any(target.iterdir())):
-        raise CopyError(f"{target} is not an empty folder; nothing was unpacked")
+        raise refused
     if target == inst.path or inst.path in target.parents:
         raise CopyError("name a folder outside the instance; nothing was unpacked")
     copy = next((c for c in copies(storage) if c.name == name and c.checked), None)
     if copy is None:
         raise CopyError(f"no good copy is called {name!r} (research ledger-copies list)")
     note = _read_note(storage, copy)
-    with _workdir(inst) as work:
+    created, work, placed = not target.exists(), target / ".unpacking", []
+    target.mkdir(mode=0o700, parents=True, exist_ok=True)
+    try:
+        work.mkdir(mode=0o700)
+    except FileExistsError:
+        raise refused from None
+    try:
+        if list(target.iterdir()) != [work]:    # filled since it was looked at
+            raise refused
         if storage.get_large(copy.packed, work / "packed") != (note["sha256"], note["size"]):
             raise CopyError(f"{name} is no longer what was stored: its size or checksum differs; nothing was unpacked")
-        created = not target.exists()
-        target.mkdir(mode=0o700, parents=True, exist_ok=True)
-        try:
-            with tarfile.open(work / "packed", "r:gz") as tar:
-                tar.extractall(target, filter="data")
-        except BaseException:                   # leave it empty, so that a second try is not refused
-            for child in target.iterdir():
-                Cache.remove(child) if child.is_dir() else child.unlink()
-            if created:
+        with tarfile.open(work / "packed", "r:gz") as tar:
+            tar.extractall(work / "files", filter="data")
+        for child in sorted((work / "files").iterdir()):
+            placed.append(child.rename(target / child.name))
+        Cache.remove(work)
+    except BaseException:                       # only what was made here, so that a second try is not refused
+        for path in (*placed, work):
+            Cache.remove(path)
+        if created:
+            with suppress(OSError):             # somebody else has put something into it
                 target.rmdir()
-            raise
+        raise
     return target, note["files"]
 
 

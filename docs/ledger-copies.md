@@ -12,7 +12,7 @@ uv run research ledger-copies unpack NAME ~/restored  # into an empty folder, or
 
 A copy is one packed file, `ledger_copies/<mark>-<time>.tar.gz` in the lake folder. The time is in UTC. The mark is the instance's own, so instances that share a storage never write over or tidy away each other's copies. It comes from a random value in `config/copies_mark` and the instance's path, so an instance that moves to another folder gets a new mark, and so does a duplicate of the whole folder. Only a duplicate at the same path on another machine keeps it: delete its `config/copies_mark`.
 
-**A copy counts only once it has been checked.** After the upload the whole file is read back, and its size and checksum are compared. Then a small note with both is written beside it (`.json`). A packed file without a note does not count, and `list` says so.
+**A copy counts only once it has been checked.** After the upload the whole file is read back, and its size and checksum are compared. Then a small note with both is written beside it (`.json`). A packed file without a note that can be read does not count, and `list` says so.
 
 `research daily` says when the last good copy was made and how many are kept. A copy that fails is listed under "Needs attention", and the update itself goes on. With `backend: local` the copies lie in the local lake folder, and the report says that they are on this machine. They then help against a mistake, not against a lost disk.
 
@@ -27,7 +27,7 @@ ledger_copies:
   keep_monthly: 12
 ```
 
-- **`folders`** are folders of the instance, by name. `ledger` must be among them. `secrets`, `.env`, `cache` and the lake are refused, also through a link. `config`, `roles` and `assignments` can be added: they are not in a copy otherwise. Only the ledger is locked while it is packed.
+- **`folders`** are folders of the instance, by name. `ledger` must be among them. `secrets`, `.env`, `cache` and the lake are refused, also through a link, and so is a link that leads out of the instance. `config`, `roles` and `assignments` can be added: they are not in a copy otherwise. Only the ledger is locked while it is packed.
 - **`keep_daily`** keeps the newest good copy of each of the last 14 days that have one, and **`keep_monthly`** the newest of each of the last 12 months. Days are in UTC, so an evening's copy in New York gives way to the next morning's.
 
 Older copies are removed only after a new one has been checked. The newest good copy always stays, and so does any file that this feature did not write.
@@ -42,7 +42,7 @@ A copy never holds what is not in the ledger, such as the sessions' transcripts 
 
 ## Going on from a copy
 
-`unpack` checks the file against its note once more. It refuses a folder that is not empty or that lies inside the instance, so it never writes over a ledger. To put an unpacked ledger to use:
+`unpack` checks the file against its note once more. It refuses a folder that is not empty or that lies inside the instance, so it never writes over a ledger. It works in `.unpacking` inside the folder you name, and a second unpacking into the same folder is refused. If it was killed, delete that folder and start again. To put an unpacked ledger to use:
 
 1. If the instance is lost, create a new one with `research init` and fill in `.env` and `config/storage.yaml` with the same storage as before.
 2. Run `research ledger-copies list` and unpack the copy you want. Copies of the lost instance are marked as another instance's.
@@ -56,4 +56,4 @@ Without the engine, `tar -xzf` unpacks the file. The folder `ledger` in it is an
 
 ## Deleting the data
 
-`research purge-data --yes` empties the lake folder and leaves the copies, because they hold measurements and not market data. With `--ledger-copies` it removes this instance's copies too. Those of other instances always stay.
+`research purge-data --yes` empties the lake folder and leaves the copies, because they hold measurements and not market data. With `--ledger-copies` it removes this instance's copies too, unless a daily update or a copy is at work: then it says so and removes nothing. Those of other instances always stay.

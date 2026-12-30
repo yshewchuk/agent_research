@@ -143,6 +143,32 @@ def test_a_broken_upload_does_not_count(inst, store, monkeypatch, bad):
     assert tidy(inst, store) == bool(bad) and copies(store) == [good, later]
 
 
+@pytest.mark.parametrize("stays", [False, True])
+def test_a_note_that_was_stored_wrong_does_not_count(inst, store, monkeypatch, stays):
+    good = make(inst, store, AT)
+    put, delete = store._put, store._delete
+
+    def breaks(key, data, sha):
+        if key.endswith(".json"):
+            data = b"{" + data[1:-3] + b"!!"
+            sha = hashlib.sha256(data).hexdigest()
+        put(key, data, sha)
+
+    def refuses(key):
+        raise OSError("connection lost")
+
+    monkeypatch.setattr(store, "_put", breaks)
+    if stays:                                                             # and it cannot be taken away again
+        monkeypatch.setattr(store, "_delete", refuses)
+    with pytest.raises(ChecksumMismatch):
+        make(inst, store, AT + timedelta(days=1))
+    assert [c.checked for c in copies(store)] == [True, stays] and own_good(inst, store) == [good]
+    monkeypatch.setattr(store, "_put", put)
+    monkeypatch.setattr(store, "_delete", delete)
+    later = make(inst, store, AT + timedelta(days=2))
+    assert tidy(inst, store) == 1 and copies(store) == [good, later]
+
+
 def test_a_copy_that_changed_in_the_storage_is_not_unpacked(inst, store, tmp_path):
     copy = make(inst, store, AT)
     store.put(copy.packed, store.get(copy.packed)[:-1])
@@ -168,7 +194,7 @@ def test_tidying_keeps_days_months_and_the_newest(research_instance, lake):
         for month, day, hour in times:
             copy = ledger_copies.Copy(mark, datetime(2026, month, day, hour, tzinfo=timezone.utc))
             lake.put(copy.packed, b"packed")
-            lake.put(copy.note, b"{}")
+            lake.put(copy.note, b'{"sha256": "", "size": 0, "files": 0}')
 
     put((1, 5, 1), (1, 31, 1), (1, 31, 13), (2, 1, 1), (2, 27, 1), (3, 2, 1), (3, 2, 13), (3, 9, 1), (3, 10, 1))
     assert tidy(inst, lake) == 5 and stamps() == ["02-27 01", "03-02 13", "03-09 01", "03-10 01"]
@@ -206,9 +232,11 @@ def test_purge_leaves_the_copies_unless_asked(inst, store):
 
 @pytest.mark.parametrize("folders", [["ledger", "secrets"], ["ledger", ".env"], ["ledger", "Secrets"], ["ledger", "./secrets"],
                                      ["ledger", "."], ["ledger", ".."], ["ledger", "secrets/"], ["ledger", "cache"], ["ledger", "lake"],
-                                     ["ledger", "way-in"], ["ledger", "way-out"], ["ledger", "ledger"], ["config"], [], "ledger", ["ledger", 1]])
-def test_folders_that_are_refused(research_instance, lake, folders):
+                                     ["ledger", "way-in"], ["ledger", "way-out"], ["ledger", "elsewhere"], ["ledger", "ledger"], ["config"], [], "ledger", ["ledger", 1]])
+def test_folders_that_are_refused(research_instance, lake, folders, tmp_path):
     inst = research_instance
+    (tmp_path / "not the instance's").mkdir()
+    (inst.path / "elsewhere").symlink_to(tmp_path / "not the instance's")
     inst.secrets_dir.mkdir()
     (inst.path / "way-in").symlink_to(inst.secrets_dir)
     (inst.path / "way-out").symlink_to(inst.path)
@@ -275,6 +303,73 @@ def test_unpacking_only_into_an_empty_folder_outside_the_instance(inst, lake, tm
     assert list(empty.iterdir()) == [] and not (tmp_path / "out").exists()
     monkeypatch.undo()
     assert unpack(inst, lake, name, empty)[0] == empty
+
+
+def test_an_unpacking_has_its_folder_to_itself_and_a_copy_leaves_it_alone(inst, lake, tmp_path, monkeypatch):
+    name, out = make(inst, lake, AT).name, tmp_path / "out"
+    fetching, go_on, get = Event(), Event(), LocalStorage.get_large
+
+    def slow(self, key, path):
+        found = get(self, key, path)
+        fetching.set()
+        assert go_on.wait(20)
+        return found
+
+    monkeypatch.setattr(LocalStorage, "get_large", slow)
+    with ThreadPoolExecutor(1) as pool:
+        first = pool.submit(unpack, inst, lake, name, out)
+        try:
+            assert fetching.wait(20)
+            before = content(out)
+            with pytest.raises(CopyError, match="nothing was unpacked"):
+                unpack(inst, lake, name, out)
+            make(inst, lake, AT + timedelta(days=1))
+            assert content(out) == before and list(before) == [".unpacking/packed"]
+        finally:
+            go_on.set()
+        assert first.result(20)[0] == out
+    assert [p.name for p in out.iterdir()] == ["ledger"] and content(out / "ledger") == content(inst.ledger_dir)
+
+
+@pytest.mark.parametrize("claimed", [False, True])
+def test_a_second_unpacking_that_looked_before_the_first_began(inst, lake, tmp_path, monkeypatch, claimed):
+    name, out = make(inst, lake, AT).name, tmp_path / "out"
+    read = ledger_copies._read_note
+
+    def first_comes_in(*a):                                               # after the look into the folder, before the claim
+        (out / (".unpacking" if claimed else "ledger")).mkdir(parents=True)
+        return read(*a)
+
+    monkeypatch.setattr(ledger_copies, "_read_note", first_comes_in)
+    with pytest.raises(CopyError, match="nothing was unpacked"):
+        unpack(inst, lake, name, out)
+    assert [p.name for p in out.iterdir()] == [".unpacking" if claimed else "ledger"]
+
+
+def test_a_failed_unpacking_removes_only_its_own(inst, lake, tmp_path, monkeypatch):
+    set_copies(inst, folders=["ledger", "config"])
+    name, out, extract = make(inst, lake, AT).name, tmp_path / "out", tarfile.TarFile.extractall
+
+    def meanwhile(tar, path, **k):
+        extract(tar, path, **k)
+        (out / "ledger").mkdir()
+        (out / "ledger" / "mine").write_text("somebody else's")
+
+    monkeypatch.setattr(tarfile.TarFile, "extractall", meanwhile)
+    with pytest.raises(OSError):
+        unpack(inst, lake, name, out)
+    assert content(out) == {"ledger/mine": b"somebody else's"} and [p.name for p in out.iterdir()] == ["ledger"]
+
+
+def test_purging_the_copies_waits_for_nobody_and_removes_nothing_beside_a_copy(inst, lake):
+    lake.put("raw/a", b"market data")
+    copy = make(inst, lake, AT)
+    with inst.alone():
+        with pytest.raises(CopyError, match="at work for this instance; nothing was removed"):
+            purge_data(inst, lake, ledger_copies=True)
+        assert lake.list() == [copy.note, copy.packed, "raw/a"]
+        assert purge_data(inst, lake)["copies_kept"] == 1                 # the copies are not touched: no need to be alone
+    assert purge_data(inst, lake, ledger_copies=True)["copies_removed"] == 1
 
 
 def test_a_trial_copy_puts_nothing_in_its_source_s_storage(inst, lake):

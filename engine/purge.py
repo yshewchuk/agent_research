@@ -7,11 +7,21 @@ import shutil
 
 from .cache import Cache
 from .config import ConfigError, Instance
-from .ledger_copies import FOLDER, copies, remove_own
+from .ledger_copies import FOLDER, CopyError, copies, remove_own
 from .storage import Storage
 
 
 def purge_data(inst: Instance, storage: Storage, ledger_copies: bool = False) -> dict[str, int]:
+    if not ledger_copies:
+        return _purge(inst, storage, False)
+    try:
+        with inst.alone():                      # or a copy that is being made could lose its file and be noted as good
+            return _purge(inst, storage, True)
+    except BlockingIOError:
+        raise CopyError("a daily update or a ledger copy is at work for this instance; nothing was removed") from None
+
+
+def _purge(inst: Instance, storage: Storage, ledger_copies: bool) -> dict[str, int]:
     if inst.load_config("instance").get("trial_copy_of"):
         # a trial's throwaway instance reads another instance's lake; emptying it would empty that one
         raise ConfigError("this instance is a trial copy that shares its data lake with another instance; "

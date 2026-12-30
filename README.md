@@ -32,7 +32,7 @@ Switching the source of an instance that already has a curated zone: download wi
 
 ## Setup, from a clean clone to a built curated zone
 
-Requirements: [uv](https://docs.astral.sh/uv/) and Python 3.11 or newer.
+Requirements: [uv](https://docs.astral.sh/uv/) and Python 3.11.4 or newer.
 
 ```sh
 git clone https://github.com/yshewchuk/agent_research.git
