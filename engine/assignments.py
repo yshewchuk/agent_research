@@ -412,6 +412,27 @@ def write_round(inst: Instance, s: AssignmentSet, r: Round, seed: int) -> Path:
     return listed
 
 
+def drawn_from(source: Path, text: str) -> dict | None:
+    """The choices behind a text of a round, from the list beside it: {"set", "list", "seed", "factors": {each factor of the
+    set: the block that was fixed, or None}}. None for any other text, and for one that was changed since its list was written. Any list in the
+    form of `write_round` will do, one without a seed too."""
+    digest = hashlib.sha256(text.encode()).hexdigest()
+    for f in sorted(source.parent.glob("*.csv")):
+        try:
+            with open(f, newline="", encoding="utf-8") as lines:
+                table = csv.DictReader(lines)
+                names = table.fieldnames or []
+                if tuple(names[:len(COLUMNS)]) != COLUMNS:
+                    continue
+                for row in table:
+                    if (row["file"], row["sha256"]) == (source.name, digest):
+                        return {"set": row["set"], "list": f.name, "seed": int(row["seed"]) if row["seed"] else None,
+                                "factors": {x: row[x] or None for x in names[len(COLUMNS):]}}
+        except (OSError, ValueError, csv.Error):     # some other list of the owner's
+            continue
+    return None
+
+
 def report(s: AssignmentSet, r: Round, seed: int) -> Iterator[str]:
     """The round for the owner: its list, how often each block comes up, and the pairs it leaves out."""
     n = len(r.rows)

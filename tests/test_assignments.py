@@ -11,7 +11,7 @@ import pytest
 import yaml
 
 from engine.agents.launcher import NEEDS_RECORD, resolve_assignment, without_marks
-from engine.assignments import FILE, draw, enough_sessions, for_instance, load_sets, on_store, report
+from engine.assignments import COLUMNS, FILE, draw, drawn_from, enough_sessions, for_instance, load_sets, on_store, report, write_round
 from engine.cli import main
 from engine.config import ConfigError, Instance
 from engine.curated import save_index
@@ -357,6 +357,26 @@ def test_a_round_is_written_once_and_never_over_a_file(inst, capsys, quick):
     assert main([*command, "--seed", "7"]) == 2
     assert "developers_daily_7_02.md is there already, and nothing is overwritten" in capsys.readouterr().err
     assert files(inst) == now
+
+
+def test_a_text_of_a_round_is_known_by_its_list(inst, tmp_path):
+    s = load_sets(inst)["developers_daily"]
+    r = draw(s, 5, 9)
+    folder = write_round(inst, s, r, 9).parent
+    (folder / "another.csv").write_text("file,sha256\ndevelopers_daily_9_01.md,x\n")           # some other list of the owner's
+    (folder / "a.csv").write_bytes(b"\xff\xfe\x00")
+    change(inst, lambda about: about["sets"].pop("developers_daily"))                          # the list knows it all the same
+    for n, row in enumerate(r.rows, 1):
+        f = folder / f"developers_daily_9_{n:02d}.md"
+        found = drawn_from(f, f.read_text())
+        assert found == {"set": "developers_daily", "list": "developers_daily_9.csv", "seed": 9, "factors": {x: row.get(x) for x in s.factors}}
+        assert None in found["factors"].values()                                               # those it does not fix
+    assert drawn_from(f, f.read_text() + "One more thing.\n") is None                          # no longer the drawn text
+    assert drawn_from(tmp_path / f.name, f.read_text()) is None
+    # a round of the owner's own, written down in the same form
+    (folder / "mine.md").write_text("Look here.\n")
+    (folder / "mine.csv").write_text(f"{','.join(COLUMNS)},place\n1,mine.md,finder,curated,own,,{hashlib.sha256(b'Look here.' + bytes([10])).hexdigest()},here\n")
+    assert drawn_from(folder / "mine.md", "Look here.\n") == {"set": "own", "list": "mine.csv", "seed": None, "factors": {"place": "here"}}
 
 
 def test_a_seed_is_chosen_and_shown(inst, capsys, quick):

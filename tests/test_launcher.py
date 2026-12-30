@@ -1,6 +1,7 @@
 """The launcher, with a stub executable standing in for `claude`. Nothing here calls a model
 or the network. The stub's tool calls are ones that run no submitted code, so these tests do
 not need the runner's sandbox."""
+import csv
 import hashlib
 import json
 import os
@@ -13,10 +14,13 @@ from engine import runs
 from engine.agents import AgentError
 from engine.agents import launcher as launcher_module
 from engine.agents.launcher import ALLOWED_EXTRA_TOOLS, check_init, run_agent, without_pictures
+from engine.agents.toolserver import ToolSession
+from engine.assignments import drawn_from
 from engine.cli import main
 from engine.instance import TEMPLATES
 from engine.ledger import Ledger
 from engine.runner import NotReady
+from engine.storage import open_storage
 from tests import agent_stub
 from tests.agentkit import FINDER_TOOLS, MODEL, make_instance, set_budget, use_stub
 from tests.stores import set_config
@@ -61,6 +65,83 @@ def nothing_left(inst, work) -> bool:
 
 def sha(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
+
+
+# ---------- where a result comes from ----------
+
+def test_the_record_keeps_the_choices_behind_a_drawn_text_and_how_the_session_ended(inst, work, tmp_path, monkeypatch):
+    assert main(["draw-assignments", "--instance", str(inst.path), "--set", "finders_daily", "--store", "disguised",
+                 "--sessions", "2", "--seed", "5"]) == 0
+    use_stub(inst, tmp_path / "stub", SESSION, work)
+    drawn = run_agent(inst, "finder", "disguised", "finders_daily_5_02.md")
+    record = Ledger(inst.ledger_dir).read_run(drawn["run"])
+    with open(inst.path / "assignments" / "finders_daily_5.csv", newline="") as f:
+        listed = list(csv.DictReader(f))[1]
+    assert record["round"] == {"set": "finders_daily", "list": "finders_daily_5.csv", "seed": 5,
+                               "factors": {name: listed[name] or None for name in ("predict", "data", "how_far")}}
+    assert record["assignment"]["text"].strip() == (inst.path / "assignments" / listed["file"]).read_text().strip()
+    kept = record["session"]
+    assert kept == {**{key: drawn.get(key) for key in ("ended", "detail", "lost_to_provider", "provider", "cost_usd", "credits", "turns", "role_file")},
+                    "minutes": round(drawn["wall_seconds"] / 60, 1)}
+    assert (kept["ended"], kept["provider"], kept["lost_to_provider"]) == ("finished", "claude", None) and kept["cost_usd"] and kept["turns"]
+    assert record["totals"]["calls"] == drawn["tool_calls"]["total"] == 3 and record["assignment_closed"]["by"] == "report_nothing_found"
+    head, modified = record["measured_with"]["engine_commit"], record["measured_with"]["engine_modified"]
+    assert (head, modified) == runs.engine_commit()
+
+    # a text from no round, and an engine without git
+    monkeypatch.setattr(runs, "engine_commit", lambda: (None, None))
+    other = Ledger(inst.ledger_dir).read_run(run_agent(inst, "finder", "disguised", "finder_open.md")["run"])
+    assert "round" not in other and other["session"]["ended"] == "finished"
+    assert (other["measured_with"]["engine_commit"], other["measured_with"]["engine_modified"]) == (None, None)
+
+
+def test_a_run_started_by_hand_keeps_the_choices_too(inst, capsys):
+    assert main(["draw-assignments", "--instance", str(inst.path), "--set", "finders_daily", "--store", "disguised", "--sessions", "2", "--seed", "5"]) == 0
+    file = inst.path / "assignments" / "finders_daily_5_02.md"
+
+    def started() -> dict:
+        capsys.readouterr()
+        assert main(["run", "start", "--instance", str(inst.path), "--role", "finder", "--store", "disguised", "--assignment", str(file)]) == 0
+        return runs.end_run(inst, capsys.readouterr().out.strip())
+
+    known = drawn_from(file, file.read_text())
+    assert known["seed"] == 5 and started()["round"] == known
+    file.write_text(file.read_text() + "One more thing.\n")
+    assert "round" not in started()                                          # no longer the drawn text
+
+
+def test_the_record_of_a_lost_session_says_so(inst, work, tmp_path, monkeypatch):
+    use_stub(inst, tmp_path / "stub", {"mode": "fake", "tools": FINDER_TOOLS, "then": "exit"}, work)
+    kept = Ledger(inst.ledger_dir).read_run(run_agent(inst, "finder", "disguised", "finder_open.md")["run"])
+    assert kept["status"] == "closed" and kept["session"]["ended"] == "error" and kept["session"]["detail"] and kept["session"]["cost_usd"] is None
+
+    # what a provider's session says of itself is kept as it is
+    summary = {"ended": "error", "detail": "the service failed", "lost_to_provider": True, "provider": "codex", "cost_usd": None, "credits": 4.5,
+               "turns": 7, "wall_seconds": 90.0, "role_file": {"file": "finder.md"}, "final_text": "left out"}
+    assert launcher_module._for_record(summary) == {
+        "ended": "error", "detail": "the service failed", "lost_to_provider": True, "provider": "codex", "cost_usd": None, "credits": 4.5,
+        "turns": 7, "minutes": 1.5, "role_file": {"file": "finder.md"}}
+
+
+def test_no_agent_is_shown_where_a_result_comes_from(inst):
+    word = "zebra"
+    about = {"set": word, "list": f"{word}.csv", "seed": 77123, "factors": {word: word}}
+    storage = open_storage(inst)
+    earlier = runs.start_run(inst, storage, "finder", "disguised", drawn=about)["id"]
+    ToolSession(inst, earlier).call("report_nothing_found", {"summary": "s", "reasons": "r"})
+    runs.end_run(inst, earlier, {"ended": word, "detail": word, "cost_usd": 77123})
+    record = Ledger(inst.ledger_dir).read_run(earlier)
+    assert record["round"] == about and record["session"]["ended"] == word and record["status"] == "closed"
+    searches = [("search_ledger", args) for args in ({}, {"group": "nothing_found"}, {"id": "nf-0001"})]
+    last = {"finder": ("report_nothing_found", {"summary": "s", "reasons": "r"}), "developer": ("decline", {"signal_ids": [], "reasons": "r"}),
+            "evaluator": ("list_submissions", {})}
+    for role, closing in last.items():
+        session = ToolSession(inst, runs.start_run(inst, storage, role, "disguised", drawn=about)["id"])
+        assert Ledger(inst.ledger_dir).read_run(session.run_id)["round"] == about
+        calls = [("list_universe", {}), *searches, ("request_tool", {"need": "n", "why": "w"}), closing]
+        replies = [session.call(name, args).text() for name, args in calls if name in session.tool_names]
+        assert len(replies) > 1 and not [r for r in replies if word in r or "77123" in r], role
+        runs.end_run(inst, session.run_id)
 
 
 # ---------- a normal session ----------
@@ -336,11 +417,11 @@ def test_a_stale_git_lock_left_by_a_killed_tool_server_does_not_keep_the_run_ope
     real_end = launcher_module.end_run
     calls = []
 
-    def end_run_with_lock(instance, run_id):
+    def end_run_with_lock(instance, run_id, session):
         calls.append(run_id)
         if len(calls) == 1:                    # what a tool server killed inside a ledger write leaves behind
             (instance.ledger_dir / ".git" / "index.lock").write_text("")
-        return real_end(instance, run_id)
+        return real_end(instance, run_id, session)
 
     launcher_module.end_run = end_run_with_lock
     try:
@@ -348,7 +429,8 @@ def test_a_stale_git_lock_left_by_a_killed_tool_server_does_not_keep_the_run_ope
     finally:
         launcher_module.end_run = real_end
     assert len(calls) == 2 and summary["run_ended"] is True
-    assert Ledger(inst.ledger_dir).read_run(summary["run"])["status"] == "closed"
+    record = Ledger(inst.ledger_dir).read_run(summary["run"])
+    assert record["status"] == "closed" and record["session"]["ended"] == "time_limit"
 
 
 # ---------- refusals before anything is started ----------

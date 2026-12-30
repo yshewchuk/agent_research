@@ -270,11 +270,19 @@ def _clear_stale_git_lock(ledger_dir: Path) -> None:
         os.close(fd)
 
 
-def _end_run(inst: Instance, run_id: str) -> str | None:
+def _for_record(summary: dict) -> dict:
+    """What the run's record keeps of the summary, which lies outside the ledger: how the session ended, what it took, and
+    the role text it had. `cost_usd` is a list price and `credits` are of a plan; what a provider does not say is None, also
+    whether the session was lost to it. Calls and tests are in the record's `totals`."""
+    return {**{key: summary.get(key) for key in ("ended", "detail", "lost_to_provider", "provider", "cost_usd", "credits", "turns")},
+            "minutes": round(summary["wall_seconds"] / 60, 1), "role_file": summary["role_file"]}
+
+
+def _end_run(inst: Instance, run_id: str, session: dict) -> str | None:
     """End the run; returns what went wrong, if anything did."""
     for attempt in (1, 2):
         try:
-            end_run(inst, run_id)
+            end_run(inst, run_id, session)
             return None
         except Exception as e:  # noqa: BLE001 - reported in the summary; cleanup goes on
             if attempt == 1:
@@ -533,8 +541,10 @@ def run_agent(inst: Instance, role: str, store: str, assignment: str | Path, var
     on_web = has_web({"web": web})
     if on_web and provider != "claude" and not engine_web({"web": web}):
         raise AgentError("web access works with Claude Code only, unless web_tools is engine in config/agents.yaml")
+    from ..assignments import drawn_from         # here, since that module reads this one's marks
     prefix = text_prefix(role, store)
     assignment_source, assignment_text = resolve_assignment(inst, assignment)
+    drawn = drawn_from(assignment_source, assignment_text)
     assignment_text, marks = without_marks(assignment_text)
     if NEEDS_WEB in marks and not on_web:
         raise AgentError("this assignment needs web access ({needs_web}), which only `research agent run` on your own store can give: "
@@ -584,7 +594,7 @@ def run_agent(inst: Instance, role: str, store: str, assignment: str | Path, var
         prompt_file = private / (assignment_source.stem + (f"+{variant}" if variant else "") + assignment_source.suffix)
         prompt_file.write_text(prompt, encoding="utf-8")
         record = start_run(inst, open_storage(inst), role, store, prompt_file, strategy_id=strategy_id, max_turns=turns,
-                           model=model, effort=effort, signal_id=signal_id, fresh_eyes=fresh_eyes, web=web)
+                           model=model, effort=effort, signal_id=signal_id, fresh_eyes=fresh_eyes, web=web, drawn=drawn)
         run_id = record["id"]
         out_dir = inst.reports_dir / "runs" / run_id
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -714,7 +724,7 @@ def _finish(inst: Instance, run_id: str | None, out_dir: Path | None, private: P
         with contextlib.suppress(OSError):
             summary["work_dir_left_behind"] = sorted(p.name for p in work.iterdir())
     if run_id is not None:
-        problem = _end_run(inst, run_id)
+        problem = _end_run(inst, run_id, _for_record(summary))
         summary["run_ended"] = problem is None
         if problem:
             summary["run_end_problem"] = problem
