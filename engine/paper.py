@@ -762,7 +762,10 @@ def accounts(ledger: Ledger) -> tuple[list[Account | Outcome], list[Account | Ou
             forward.append(Outcome(sid, why, True, True))
     for spec, evaluation in passed(ledger):
         sid = spec["strategy_id"]
-        if why := FOLLOWED_ONLY if spec.get("store") == TRACK else kept_out(ledger, spec):
+        if spec.get("store") == TRACK:
+            approved.append(Outcome(sid, FOLLOWED_ONLY))
+            continue
+        if why := kept_out(ledger, spec):
             approved.append(Outcome(sid, why, refused(spec) is None))
             continue
         try:

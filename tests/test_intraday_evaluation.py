@@ -90,7 +90,7 @@ def setup(tmp_path_factory):
     end_run(inst, finder)
     developer = start_run(inst, open_storage(inst), "developer", "intraday")["id"]
     ids = {}
-    for name, code in (("good", CODE), ("again", CODE.replace("0.9", "0.8"))):
+    for name, code in (("good", CODE), ("again", CODE.replace("0.9", "0.8")), ("followed", CODE.replace("0.9", "0.7"))):
         use(inst, developer, "run_research_backtest", code=code)
         ids[name] = use(inst, developer, "submit_strategy", code=code, **FORM)["result"]["strategy_id"]
     end_run(inst, developer)
@@ -248,7 +248,7 @@ def test_an_evaluator_reviews_and_judges_a_strategy_of_the_track(setup, loads):
 def test_a_strategy_that_went_through_the_gates_is_followed_on_paper(setup):
     """From a real evaluation, with the code in the sandbox: the sessions after the last day of its final test."""
     inst, ids = setup
-    sid, after = ids["again"], sessions_between(date(2020, 12, 24), date(2020, 12, 31))
+    sid, after = ids["followed"], sessions_between(date(2020, 12, 24), date(2020, 12, 31))
     try:
         set_last_day(inst, "2020-12-23")
         assert evaluate_strategy(inst, sid, release=False)["verdict"] == "holdout_not_released"
