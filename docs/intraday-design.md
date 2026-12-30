@@ -4,8 +4,74 @@
 (slice 1), and so are the finder's tools on five-minute bars (slice 2, see "Built in
 slice 2" below). Slice 2b adds finder agents and trials. The simulator and
 [developer tools](intraday-simulator.md#developer-tools) are built in slices 3a and 3b.
-Evaluation on five-minute bars is still a proposal. The daily tools, simulator, gates
+The checks are built in slice 4, just below. The daily tools, simulator, gates
 and role instructions work as before.
+
+## Decided in slice 4: the checks
+
+The six gates of the [strategy evaluation](evaluation.md) run on five-minute strategies too, in the same
+order, with the same records and the same rules for a final test. Only what is below differs. It replaces
+what the proposal further down says about evaluation. Only the `return` claim is checked on this track.
+
+**One unit is one session.** A session runs from the previous close to its own close, so the night before
+it belongs to it. The first session starts from cash at the first measured bar. Every t-statistic, every
+resampled history, the evidence check and the length of the final test count sessions. The 78 bars of a day
+are never treated as 78 observations.
+
+**The comparison** holds the same funds at the same times of day, in the strategy's own average sizes, and
+pays no costs. Full and short sessions have average sizes of their own. The developer's backtest and the
+checks work it out with one function (`engine/sim/time_of_day.py`). The final test uses the average sizes
+of development, fixed before the test starts, as the daily track does. A kind of short session that
+development never had counts as cash. It follows that a strategy which trades the same amount at the same times every
+day has no edge here, only its costs, even where that time of day itself pays.
+
+**Holding overnight** links neighbouring sessions. So sessions are resampled in blocks: at least 10, and at
+least as long as the strategy holds its positions on average. That average is worked out as on daily bars: twice the
+money invested over the money traded in a session, between 1 and 126 sessions. The developer's backtest used
+the longest unbroken position before. For a strategy that is always invested and only changes its size, that
+was the whole history, which left no t-statistic at all. The backtest and the checks now share the rule. The
+longest position is still shown.
+
+**Stress.**
+
+| Check | What must hold |
+|---|---|
+| Dearer costs | a positive edge at twice spread and slippage, the dearer spread after the open included. Commissions do not change |
+| Later fills | a positive edge with every order filled one five-minute bar late, and two bars late |
+| Missed orders | a positive edge in at least 80% of 20 runs in which each order is missed with a chance of 10% |
+| Nearby settings | as on daily bars |
+| Short days | a positive edge with the short sessions left out, so that a handful of half days cannot carry a result |
+
+An order that comes too late for its session behaves as in the simulator: it waits for the next open, or it
+lapses if the strategy promised to end the day flat. Then the position stays overnight. That is what being
+late does to a person, so the stress runs record such a night and go on. In the first gate, the audit and
+the final test it breaks the promise, and the strategy is rejected. A short session must be handled there
+like any other. The limit on orders a week is the instance's own, as in the simulator: any five sessions in a row.
+
+**No look-ahead.** The strategy sees one bar at a time. Its signals are worked out again on histories cut
+inside a session and at a session's close, on the development bars and again in the final test. A value that
+changes rejects the strategy. On daily bars the first part is done when a signal is registered. There a
+finder's signal has only been tried on the discovery block, so the checks do it again up to the last development day.
+
+**Blocks.** Development runs up to the strategy's `seen_through`, the end of the signal test. The final test runs
+from the next session to `intraday.holdout_last_day` in `config/evaluation.yaml`. Empty means the newest day
+with five-minute bars. The daily setting does not touch this track.
+
+**Thresholds.** They stand in a section of their own, `intraday`, in `config/evaluation.yaml`. Its keys are those
+of the daily settings, and what is called a bar there counts one session. They are set on made-up five-minute
+markets alone, never on a real strategy:
+
+1. Worthless strategies of the kinds developers build: one fund at fixed times, a pair, sizes by a
+   volatility forecast, and positions held overnight or for days. Each is the best of many tries, as on the daily track.
+2. The same kinds with a planted effect of several known sizes.
+3. The daily gates are measured in the same way under today's daily settings, since `docs/evaluation.md`
+   has no measurement of them.
+4. The settings are chosen so that worthless strategies pass gates 1 to 5, and clear the final bar, about as often as on the
+   daily track. Then the share of real ones that pass is reported beside the daily one, with
+   margins of error, and what the daily thresholds would have done on this track.
+
+**Not built:** the other three claims, a declared maximum risk, the comparison with the plain volatility rule, and
+the ranking of strategies. Each needs measures of its own on five-minute bars.
 
 ## Built in slice 2: finder tools
 
@@ -19,7 +85,7 @@ boundary may be used, positions may be held overnight, and the blocks are 2017-2
   blocks are `intraday.discovery_start`, `signal_test_start` and `strategy_test_start` in
   `config/data.yaml`, each optional. The finder's cap is a date, the day before
   `signal_test_start`; the bars are cut physically at both ends of the discovery block.
-  Slice 3b adds developers through the end of the signal test. Evaluation stays closed.
+  Slice 3b adds developers through the end of the signal test, slice 4 the evaluator.
 - **The grid** is every scheduled regular slot of every XNYS session in the run's span;
   a missing bar is NaN. Keys are bar ends in New York wall-clock minutes, and the schedule
   travels with the job (no calendar package in the child). The daily view is unchanged;
