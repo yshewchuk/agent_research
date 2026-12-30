@@ -306,11 +306,12 @@ def planted_flaws(inputs: Inputs, cap: int, *, seed: int = 0, fund: str | None =
 KNOWN_GOOD_PLANT = Planted(fund="SC", strength=0.45, persistence=0.8)
 
 
-def known_good(n_bars: int = 2520, *, seed: int = 0, plant: Planted = KNOWN_GOOD_PLANT) -> tuple[Inputs, Subject]:
+def known_good(n_bars: int = 2520, *, seed: int = 0, plant: Planted = KNOWN_GOOD_PLANT,
+               costs: dict | None = None) -> tuple[Inputs, Subject]:
     """A made-up market with a planted relationship, and a strategy that uses it honestly:
     hold the planted fund while the reference series' short mean is above its 250-bar mean."""
     market = synthetic_market(n_bars, seed=seed, planted=plant)
-    inputs = market.inputs()
+    inputs = market.inputs(costs)
     ctx = Context.of(inputs, market.reference)
     index = ctx.funds.index(plant.fund)
 
