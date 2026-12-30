@@ -478,8 +478,14 @@ fault nor a weakness.
 - **Gates 1 to 5:** the run is tried once more, alone. If it is stopped again, the evaluation ends with "not finished: the machine was
   too busy, or the strategy is too slow". There is no verdict and no record, so the evaluation can simply be run again.
 - **After the release** nothing is tried again. The record gets the verdict `not_finished`, with the figures of gates 1 to 5 and none of
-  the final test. The test counts as used.
-- **An error raised by the strategy's own code** stays a fault.
+  the final test. The test counts as used. [Paper trading](paper-trading.md#following-a-strategy-without-approving-it) does not
+  follow such a strategy, because nobody knows whether the test would have found a fault.
+- **An error raised by the strategy's own code** stays a fault, whatever its words and its class are called, and also beside a stop in
+  the same check. The one way found to pass such an error off as a stop is in `PLAN.md`, "With the next change to the sandbox". It
+  brings a strategy no verdict, no result of a final test and no paper account.
+
+What stopped a run is a field of its own, `stopped`, in the report and in the record of an evaluation that ended with an error. Only
+in a record without that field is a stop told by its text, which must then be, whole, one that the engine writes.
 
 ### Records from before these rules
 
@@ -1242,7 +1248,7 @@ that every other number matched the reports pinned before.
 ## Verdicts and the report
 
 - `rejected`: a fault, with `failure = {"gate": name, "checks": [the checks that found one]}`.
-- `holdout_not_released`: no fault, and the final test was not run. `weaknesses` lists what was found, if anything.
+- `holdout_not_released`: no fault, and the final test was not run. `Evaluation.weaknesses` lists what was found, if anything.
 - `tested`: the [final test](#the-final-test-is-evidence) was read to its end without a fault, whatever its figures.
 - `not_finished`: [the machine stopped](#a-run-stopped-by-the-machine) the final test after its release.
 - `error`: something else ended the evaluation after the release.
@@ -1250,8 +1256,10 @@ that every other number matched the reports pinned before.
 Records from before 29 December 2026 can also say `passed`, and those from before 30 December `insufficient_evidence`.
 
 `Evaluation.as_dict()` is plain data (dicts, lists, numbers, strings, booleans, None):
-the verdict, the failure, the weaknesses, every gate with its checks and numbers, the thresholds
-in force and whether the holdout was released. `render` prints it as text.
+the verdict, the failure, every gate with its checks and numbers, the thresholds in force, whether the
+holdout was released and what `stopped` the final test, if anything did. The weaknesses are beside it, in
+`Evaluation.weaknesses` and in the `weaknesses` of the ledger's record. `render` prints the report as text. It takes the label of
+each gate and check from `labels` in `engine/gates/tested.py`, as the hand-off page does.
 
 ## Agreement with the architecture's rough guide
 

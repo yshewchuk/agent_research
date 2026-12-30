@@ -5,10 +5,13 @@ import numpy as np
 import pytest
 
 from engine.gates import (NOT_RELEASED, REJECTED, TESTED, HoldoutAlreadyReleased, Subject, cut_inputs,
-                          evaluate, in_process_factory, release_once, render, resolve_settings)
+                          evaluate, in_process_factory, read, read_verdict, release_once, render, resolve_settings)
 from engine.gates.calibration import Context, TargetSource, factory, known_good
-from engine.gates.market import Planted, synthetic_market
+from engine.gates.claims import CLAIMS
 from engine.gates.findings import WEAKNESSES
+from engine.gates.market import Planted, synthetic_market
+from engine.gates.report import chance_line
+from engine.gates.settings import default_settings
 from engine.runner import RunnerError, StrategyError
 from engine.sim.accounting import simulate
 from engine.sim.stats import stats
@@ -259,9 +262,39 @@ def test_a_final_test_that_the_machine_stopped_is_neither_a_fault_nor_a_result()
     assert evaluation.verdict == "not_finished" and evaluation.failure is None and evaluation.holdout_released and release.calls == 1
     assert evaluation.gates[-1]["passed"] is None and "neither a fault nor a result" in evaluation.gates[-1]["numbers"]["note"]
     assert set(evaluation.figures) == set(evaluation.maximum_risk) == {"development"}
+    assert evaluation.as_dict()["stopped"] == evaluation.stopped == str(f"StrategyError: {SLOW}")
     assert "Verdict: not_finished" in render(evaluation) and "Holdout released: yes" in render(evaluation)
     broken, _ = run(*troubled({LAST + 1: CODE}))
     assert broken.verdict == REJECTED and broken.failure == {"gate": "holdout", "checks": ["account_rules"]}
+
+
+# the words of the runner itself, raised by the strategy: its error names a line of its code
+WORDS = StrategyError({"type": "TimeLimit", "line": 6, "message": SLOW.error["message"]})
+
+
+@pytest.mark.parametrize("at, gate_name, name", [(FIRST, "account_fit", "account_rules"), (COSTS_2, "stress", "costs"), (LATE, "stress", "late_fills"),
+                                                 (LAST + 1, "holdout", "account_rules")])
+def test_a_strategy_that_raises_the_words_of_a_stop_has_a_fault(at, gate_name, name):
+    evaluation, _ = run(*troubled({at: WORDS}))
+    assert str(WORDS) == str(SLOW) and evaluation.verdict == REJECTED and evaluation.failure == {"gate": gate_name, "checks": [name]}
+    report = evaluation.as_dict()
+    assert report["stopped"] is None and str(SLOW) in json.dumps(report)
+    # read again from its record, where only the text of the error is left
+    kept = json.loads(json.dumps({"verdict": evaluation.verdict, "failure_category": gate_name, "holdout_released": evaluation.holdout_released,
+                                  "report": report}))
+    assert read_verdict(kept) == (REJECTED, gate_name) and read(kept).faults == ((gate_name, name),)
+
+
+@pytest.mark.parametrize("claim, part", [("return", "its edge shrank to 0.25"), ("lower_risk", "what it claims shrank to 0.65"),
+                                         ("steady_growth", "what it claims shrank to 0.5"), ("falling_markets", "what it claims shrank to 0.4")])
+def test_the_line_before_a_final_test_takes_the_kept_share_of_its_own_claim(claim, part):
+    settings = {**default_settings(), "evidence": {**default_settings()["evidence"], "edge_share": 0.25}}
+    settings["falling_markets"] = {**settings["falling_markets"], "carried_share": 0.4}
+    gates = [{"name": "evidence", "checks": [{"name": "edge_shows" if claim == "return" else "claim_shows", "numbers": {"share": 0.3}}]}]
+    wanted = f"If {part} of what development shows, the unseen years would show it with a chance of 30%."
+    # before the test with every claim's settings, and in the report with its own alone
+    assert chance_line(gates, settings, claim) == wanted
+    assert chance_line(gates, {k: v for k, v in settings.items() if k not in CLAIMS or k == claim}, claim) == wanted
 
 
 def test_without_a_release_the_evaluation_stops_before_the_holdout_and_says_so():

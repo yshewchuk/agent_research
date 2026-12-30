@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shlex
 import sys
 import time
 from datetime import date, datetime, timedelta, timezone
@@ -910,7 +911,8 @@ def cmd_evaluate(args) -> int:
     print(f"Recorded as {record['evaluation_id']} in the ledger; report: {record['report_path']}")
     weak = [w["check"] for w in record.get("weaknesses") or []]
     if record["verdict"] == NOT_RELEASED and weak and not args.no_holdout and NO_TESTS_LEFT not in weak:
-        print(f"The final test was not opened, because of the weaknesses. To open it all the same: research evaluate --strategy {args.strategy} --final-test")
+        print("The final test was not opened, because of the weaknesses. To open it all the same: research evaluate "
+              f"--instance {shlex.quote(str(inst.path))} --strategy {args.strategy} --final-test")
     return 0
 
 

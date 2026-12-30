@@ -88,6 +88,8 @@ def as_pinned(report: dict, pinned: dict) -> dict:
     """The report in the form of the pinned ones: with the gates up to the first that failed and the verdict it gave, and
     from when the final test still passed or failed a strategy: each check of its strength with whether it clears its
     bar as its answer, and the gate's numbers of then."""
+    assert report["stopped"] is None                          # a field of today's report
+    report = {k: v for k, v in report.items() if k != "stopped"}
     nearby = report["gates"][2]["checks"][-2]
     assert nearby["name"] == "nearby_parameters"
     nearby["rule"] += THEN

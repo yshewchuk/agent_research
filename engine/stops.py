@@ -15,9 +15,15 @@ from .runner import RunnerError, StrategyError
 
 LIMITS = ("TimeLimit", "CpuLimit", "Killed")     # the runner's names for a time limit and for a killed process
 MESSAGE = "not finished: the machine was too busy, or the strategy is too slow"
-# the same in the texts that older records kept: of a strategy's run, of the runner's own failure, and of a signal's job
-_RECORDED = re.compile(rf"^(StrategyError: ({'|'.join(LIMITS)}):|RunnerError:|NotReady:)"
-                       r"|the code ran past the time limit of |seconds of processor time and was stopped|the process was killed \(")
+# The same in the texts of older records, which hold no origin: the whole text has to be one that the engine wrote. It is that of a
+# strategy's run, of the runner's own failure, or of a signal's job, whose name the error of its evaluation can carry in front.
+_N = r"[\d.e+-]+"
+_JOB = (rf"the code ran past the time limit of {_N} seconds and was stopped"
+        rf"|the code used more than {_N} seconds of processor time and was stopped|the process was killed \(processor time or memory limit\)")
+_RUN = (rf"TimeLimit: the strategy (ran past the time limit of {_N} seconds for one simulation|took more than {_N} seconds to (decide on one bar"
+        rf"|take the next bar)) and was stopped|({'|'.join(LIMITS)}): ({_JOB})")
+_RECORDED = re.compile(rf"StrategyError: ({_RUN})|(RunnerError|NotReady): .*"
+                       rf"|((ValueError|SignalFailed): )?sig-\d+ could not be recomputed: ({_JOB})", re.S)
 
 
 class NotFinished(Exception):
@@ -52,8 +58,16 @@ def stopped(exc: BaseException) -> str | None:
 
 
 def was_stopped(text) -> bool:
-    """`stopped` for the text of an error in a record."""
-    return isinstance(text, str) and _RECORDED.search(text) is not None
+    """`stopped` for the text of an error in a record from before 30 December 2026, which says nothing else of its origin. A newer
+    record says it in a field of its own, `stopped`, and its texts are never asked: the submitted code can raise any words."""
+    return isinstance(text, str) and _RECORDED.fullmatch(text) is not None
+
+
+def by_machine(evaluation: Mapping) -> Callable[[object], bool]:
+    """Which error texts of an evaluation stand for a stop by the machine. None where its record says so in `stopped`: what the
+    machine stops in gates 1 to 5 leaves no record, and what it stops in the final test is kept in that field alone."""
+    newer = "stopped" in evaluation or "stopped" in (evaluation.get("report") or {})
+    return (lambda text: False) if newer else was_stopped
 
 
 def unless_stopped(run: Callable, *args):

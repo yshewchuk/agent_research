@@ -12,9 +12,11 @@ from engine import evaluation, paper, tools
 from engine.agents import earlier_market
 from engine.agents.review_scoring import load_review_answers
 from engine.evaluation import EvaluationError
-from engine.gates import GATES, NOT_FINISHED, NOT_RELEASED, REJECTED, TESTED, clears_bar, for_agents, read, read_verdict
+from engine.gates import (GATES, NOT_FINISHED, NOT_RELEASED, REJECTED, TESTED, clears_bar, for_agents, read, read_verdict, render, report_for_agents,
+                          stopping_at_the_first)
 from engine.gates.findings import WEAKNESSES
-from engine.gates.tested import STRENGTH, faults
+from engine.gates.settings import default_settings
+from engine.gates.tested import STRENGTH, faults, labels
 from engine.ledger import Ledger
 from engine.runs import end_run, start_run
 from engine.sessions import next_session
@@ -98,12 +100,23 @@ def stopped_at(gate, checks, verdict="rejected", category=None) -> dict:
             "report": {"verdict": verdict, "failure": failure, "holdout_released": False, "gates": gates}}
 
 
-SLOW, NO_START, CODE = "StrategyError: TimeLimit: the strategy took more than 10 seconds", "RunnerError: the sandbox did not start", "KeyError: 'x'"
+SLOW = "StrategyError: TimeLimit: the strategy took more than 10 seconds to decide on one bar and was stopped"
+NO_START, CODE = "RunnerError: the sandbox did not start", "KeyError: 'x'"
 AT_2 = {"runs": [{"multiple": 1, "annual_edge": 0.02}, {"multiple": 2, "annual_edge": -0.01}, {"multiple": 3, "error": CODE}]}
 
 
 def costs(**at_2) -> dict:
     return {"runs": [{"multiple": 1, "annual_edge": 0.02}, {"multiple": 2, **at_2}, {"multiple": 3, "annual_edge": -0.01}]}
+
+
+def missed_orders(error, times, other) -> dict:
+    """`error` in so many of the twenty runs, and `other` in one more. Five that broke off are too many."""
+    return stopped_at("stress", {"missed_orders": {"runs_missed": [{"error": error}] * times + [{"error": other}] + [{}] * (19 - times)}})
+
+
+def newer(found) -> dict:
+    """The same record as today's engine writes it: where a stop came from is a field, and here there was none."""
+    return {**found, "report": {**found["report"], "stopped": None}}
 
 
 def neighbour(**numbers) -> dict:
@@ -133,6 +146,14 @@ STILL_FAULTS = {
     "too many missed orders broke off": stopped_at("stress", {"missed_orders": {"runs_missed": [{"error": CODE}] * 5}}),
     "its maximum risk": stopped_at("stress", {"maximum_risk": {}, "costs": AT_2}, category="over_declared_risk"),
     "a fault beside a stop by the machine": stopped_at("stress", {"costs": costs(error=SLOW), "maximum_risk": {}}),
+    "its code fails in five runs of a check and the machine stopped a sixth": missed_orders(CODE, 5, SLOW),
+    "its code fails with one late fill and the machine stopped the other": stopped_at("stress", {"late_fills": {"delays": [
+        {"bars_late": 1, "positive": False, "error": NO_START}, {"bars_late": 2, "positive": False, "error": CODE}]}}),
+    "its code fails at dearer costs in the words of a stop": newer(stopped_at("stress", {"costs": costs(error=SLOW)})),
+    "its signal fails in the words of a stop": newer(stopped_at("audit", {"development_signals_recomputed": {
+        "error": "sig-0001 could not be recomputed: the code ran past the time limit of 60 seconds and was stopped"}})),
+    "two faults and a weakness in one gate": stopped_at("stress", {
+        "late_fills": {"annual_edge": -0.02}, "maximum_risk": {}, "costs": costs(error=CODE)}),
     "an unconfirmed signal": {"verdict": "rejected", "failure_category": "unconfirmed_signal", "report": {"gates": []},
                               "failure": {"gate": "signal_confirmation", "checks": ["confirmed"]}},
     "a code review": {"verdict": "rejected", "failure_category": "code_review", "report": {"gates": []}},
@@ -143,6 +164,7 @@ BY_THE_MACHINE = {
     "at dearer costs": stopped_at("stress", {"costs": costs(error=SLOW)}),
     "a late fill": stopped_at("stress", {"late_fills": {"delays": [{"bars_late": 1, "positive": False, "error": NO_START}]}}),
     "a neighbour": stopped_at("stress", {"nearby_parameters": neighbour(error=SLOW)}),
+    "one missed order too many": missed_orders(CODE, 4, SLOW),
     "a signal on a cut history": stopped_at("audit", {"development_signals_recomputed": {
         "error": "sig-0001 could not be recomputed: the code ran past the time limit of 60 seconds and was stopped"}}),
 }
@@ -172,12 +194,63 @@ def test_an_older_record_of_a_run_that_the_machine_stopped_is_no_verdict(name):
     assert read_verdict(BY_THE_MACHINE[name]) == (NOT_FINISHED, None) and not read(BY_THE_MACHINE[name]).faults
 
 
+# one record of each kind, and the labels of its last gate and of that gate's checks
+LABELS = {
+    "weaknesses, one of them no failure by today's rules": (stopped_at("stress", {"costs": AT_2, "nearby_parameters": {
+        "parameters_without_permitted_neighbour": ["a"], "neighbours": []}}), "weaknesses", ["weakness", "held"]),
+    "nothing but a refused neighbour": (stopped_at("stress", {"nearby_parameters": {
+        "parameters_without_permitted_neighbour": ["a"], "neighbours": []}}), "every check held", ["held"]),
+    "a stop by the machine": (stopped_at("stress", {"costs": costs(error=SLOW), "late_fills": {"annual_edge": -0.02}}), "stopped by the machine",
+                              ["stopped by the machine", "weakness"]),
+    "a fault beside a weakness and a stop": (
+        stopped_at("stress", {"maximum_risk": {}, "late_fills": {"annual_edge": -0.02}, "costs": costs(error=SLOW)}),
+        "fault", ["fault", "weakness", "stopped by the machine"]),
+    "a weak final test": (WITHOUT_FAULT["older, short"][0], "tested", ["below its bar"]),
+    "a fault in a final test": (FAULTS["maximum risk"], "fault", ["below its bar", "fault"]),
+}
+
+
+@pytest.mark.parametrize("name", LABELS)
+def test_every_page_takes_its_labels_from_what_was_found_and_not_from_the_record(name, inst, capsys):  # noqa: F811
+    found, gate, checks = LABELS[name]
+    found = {**found, "strategy_id": "str-0001", "run": "owner", "claim": "return", "figures": None, "maximum_risk": None}
+    last, label, named = labels(found)[-1]
+    assert (label, [word for _, word in named]) == (gate, checks) and [c for c, _ in named] == last["checks"]
+    text = render({"settings": default_settings(), **found["report"]})
+    assert f"Gate {last['gate']}: {last['name']}: {gate}\n" in text and f"Verdict: {read_verdict(found)[0]}\n" in text
+    ledger = Ledger(inst.ledger_dir)
+    ledger.write_evaluation(found)
+    handoff_run(ledger, "owner", "evaluator", status="closed", submissions=["str-0001"])
+    page = handoff_page(inst, capsys, "owner")
+    assert f"{last['name']} · {gate}\n" in page
+    for (check, word) in zip(last["checks"], checks):
+        assert f"- {check['name']}: {word.upper() if word == 'fault' else word}. a rule" in text and f"**{check['name']}**  {word}\n" in page
+
+
+@pytest.mark.parametrize("name", [*NO_FAULT, *BY_THE_MACHINE, *(n for n in STILL_FAULTS if "review" not in n and "unconfirmed" not in n)])
+def test_the_report_that_an_agent_sees_has_one_verdict(name):
+    found = {**NO_FAULT, **BY_THE_MACHINE, **STILL_FAULTS}[name]
+    found = (found[0] if name in NO_FAULT else found)
+    before, seen = copy.deepcopy(found), for_agents(found)
+    report = report_for_agents(found)
+    assert report["verdict"] == seen["verdict"] and "stopped" not in report and report["gates"] == found["report"]["gates"]
+    if seen["verdict"] == REJECTED:
+        # the faults alone, and not the weaknesses that an older record has beside them
+        assert report["failure"] == {"gate": read(found).faults[0][0], "checks": [check for _, check in read(found).faults]}
+    else:
+        assert report["failure"] is None
+    assert found == before
+
+
 def test_the_other_verdicts_are_read_as_written_but_for_a_test_that_the_machine_stopped():
     for verdict, category in (("holdout_not_released", None), ("not_finished", None), ("error", "error")):
         assert read_verdict({"verdict": verdict, "failure_category": category}) == (verdict, category)
     released = {"verdict": "error", "failure_category": "error", "holdout_released": True, "report": None}
     assert read_verdict({**released, "error": NO_START}) == (NOT_FINISHED, None)
     assert read_verdict({**released, "error": CODE}) == ("error", "error")
+    # today's record says itself whether it was the machine, and its words are not asked
+    assert read_verdict({**released, "error": SLOW, "stopped": None}) == ("error", "error")
+    assert read_verdict({**released, "error": "anything", "stopped": "the sandbox did not start"}) == (NOT_FINISHED, None)
     assert read_verdict(record("insufficient_evidence", {"enough_declines": False}, category="too_few_declines")) == (TESTED, None)
 
 
@@ -189,6 +262,23 @@ def test_the_checks_of_strength_are_those_of_every_job():
     names = {c["name"] for r in old for c in r["gates"][-1]["checks"]}
     assert len(old) == 4 and names == STRENGTH
     assert all(read_verdict(r) == (TESTED, None) and clears_bar(r) for r in old)
+
+
+def test_an_evaluation_with_a_final_test_keeps_its_verdict_in_the_words_of_before():
+    """The owner can open a test in spite of too few declines in development, which once ended an evaluation."""
+    few = {"name": "enough_declines", "passed": False, "rule": "a rule", "numbers": {}}
+    for released, said in ((True, ("tested", None)), (False, ("insufficient_evidence", {"gate": "evidence", "checks": ["enough_declines"]}))):
+        found = record("tested" if released else "holdout_not_released", {}, released=released)
+        found["report"]["gates"][3].update(passed=False, checks=[few])
+        assert stopping_at_the_first(found) == said
+
+
+@pytest.mark.parametrize("where, spotless", [("holdout", True), ("audit", False)])
+def test_what_a_final_test_finds_does_not_count_among_the_checks_before_it(where, spotless):
+    found = record("rejected", {"maximum_risk": False} if where == "holdout" else {})
+    if where == "audit":
+        found["report"]["gates"][1].update(passed=False, checks=[{"name": "repeatable", "passed": False, "numbers": {}}])
+    assert read(found).faults and read(found).spotless is spotless
 
 
 # ---------- nothing of the outcome reaches an agent ----------

@@ -11,11 +11,12 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from engine.stops import was_stopped
+from engine.stops import by_machine
 from .core import PASSED
-from .findings import GATES, INSUFFICIENT, NOT_FINISHED, NOT_RELEASED, REJECTED, STRENGTH, TESTED, read
+from .findings import FAULT, GATES, INSUFFICIENT, NOT_FINISHED, NOT_RELEASED, REJECTED, STRENGTH, TESTED, WEAKNESS, read
 
 ERROR = "error"                            # the verdict recorded when an evaluation fails after its release
+BY_MACHINE = "stopped by the machine"      # the label of a check of which nothing is known
 UNSEEN_NOTE = "Tested on the unseen years. How it went is not shown to any agent."
 
 
@@ -31,16 +32,18 @@ def faults(evaluation: Mapping) -> list[str]:
 def read_verdict(evaluation: Mapping) -> tuple[str | None, str | None]:
     """(the verdict, the failure category) of a recorded evaluation as they are read today. An older `passed` is `tested`. An
     older `rejected` is no fault where nothing but weaknesses, or a weak result of the final test, stood against the strategy;
-    nor is an older `insufficient_evidence`. Where the machine stopped a run it is `not_finished`."""
-    verdict, category = evaluation.get("verdict"), evaluation.get("failure_category")
-    unread = TESTED if evaluation.get("holdout_released") else NOT_RELEASED
+    nor is an older `insufficient_evidence`. Where the machine stopped a run it is `not_finished`. Also for
+    `{"report": Evaluation.as_dict()}`."""
+    report = evaluation.get("report") or {}
+    verdict, category = evaluation.get("verdict", report.get("verdict")), evaluation.get("failure_category")
+    unread = TESTED if evaluation.get("holdout_released", report.get("holdout_released")) else NOT_RELEASED
     if verdict == INSUFFICIENT:
         verdict = unread
     elif verdict == REJECTED:
         found = read(evaluation)
         if not found.faults:
             verdict = NOT_FINISHED if found.stopped else unread
-    elif verdict == ERROR and was_stopped(evaluation.get("error")):
+    elif verdict == ERROR and (evaluation.get("stopped") or by_machine(evaluation)(evaluation.get("error"))):
         verdict = NOT_FINISHED
     elif verdict == PASSED:
         verdict = TESTED
@@ -67,6 +70,23 @@ def clears_bar(evaluation: Mapping) -> bool | None:
     return all(cleared(c) is not False for c in _last_gate(evaluation).get("checks") or [])
 
 
+def labels(evaluation: Mapping) -> list[tuple[Mapping, str, list[tuple[Mapping, str]]]]:
+    """(gate, its label, [(check, its label)]) for each gate of an evaluation. The report and the hand-off page both take their
+    words from here. They follow what `read` found and never the raw `passed` of a record, which can be from before today's rules."""
+    found, verdict, out = read(evaluation), read_verdict(evaluation)[0], []
+    for gate in (evaluation.get("report") or {}).get("gates") or []:
+        name, final = gate["name"], gate["name"] == GATES[-1]
+        said = {**{w["check"]: WEAKNESS for w in found.weaknesses if w["gate"] == name},
+                **{check: BY_MACHINE for where, check in found.stopped if where == name},
+                **{check: FAULT for where, check in found.faults if where == name}}
+        checks = [(c, said.get(c["name"]) or (final and state(c)) or ("reported" if c.get("passed") is None else "held"))
+                  for c in gate.get("checks") or []]
+        label = (TESTED if final and verdict == TESTED else FAULT if FAULT in said.values() else BY_MACHINE if BY_MACHINE in said.values()
+                 else "weaknesses" if said else "not run" if gate["passed"] is None else "every check held")
+        out.append((gate, label, checks))
+    return out
+
+
 def for_agents(evaluation: Mapping) -> dict:
     """All that an agent may learn of an evaluation: {"evaluation_id", "verdict", "failure_category", "weaknesses"}, never a
     figure. The weaknesses are the names of checks on development bars. Of a final test an agent learns that there was one, or
@@ -78,14 +98,15 @@ def for_agents(evaluation: Mapping) -> dict:
 
 
 def report_for_agents(evaluation: Mapping) -> dict:
-    """The report of the gates for the agent that asked for the evaluation, without anything of the unseen years. A
-    fault keeps the names of the checks that found it."""
-    report, seen = evaluation["report"], for_agents(evaluation)
+    """The report of the gates for the agent that asked for the evaluation, without anything of the unseen years. Its verdict
+    is the one of `for_agents`. A fault keeps the names of the checks that found it."""
+    seen, found = for_agents(evaluation), read(evaluation)
+    report = {k: v for k, v in evaluation["report"].items() if k != "stopped"}
+    report.update(verdict=seen["verdict"], failure=found.failure if seen["verdict"] == REJECTED else None)
     if not evaluation.get("holdout_released"):
         return report
     fault = seen["verdict"] == REJECTED
     note = ("The final test found a fault. Nothing else of it is shown to any agent." if fault else
             UNSEEN_NOTE if seen["verdict"] == TESTED else "The machine stopped the final test. Nothing is known of it.")
     last = {"gate": len(GATES), "name": GATES[-1], "passed": False if fault else None, "checks": [], "numbers": {"note": note}}
-    return {**report, "verdict": seen["verdict"], "failure": {"gate": GATES[-1], "checks": faults(evaluation)} if fault else None,
-            "gates": [*(g for g in report["gates"] if g["name"] != GATES[-1]), last]}
+    return {**report, "gates": [*(g for g in report["gates"] if g["name"] != GATES[-1]), last]}

@@ -137,10 +137,12 @@ class Evaluation:
     sizes: dict = field(default_factory=dict)
     # what the checks before the final test held against it, without being a fault (engine/gates/findings.py)
     weaknesses: list[dict] = field(default_factory=list)
+    # what stopped the final test, for `not_finished` (engine/stops.py). Any error among the checks is the strategy's own.
+    stopped: str | None = None
 
     def as_dict(self) -> dict:
         return _plain({"verdict": self.verdict, "failure": self.failure, "gates": self.gates,
-                       "settings": self.settings, "holdout_released": self.holdout_released})
+                       "settings": self.settings, "holdout_released": self.holdout_released, "stopped": self.stopped})
 
 
 class HoldoutAlreadyReleased(RuntimeError):
@@ -986,23 +988,21 @@ def evaluate(subject: Subject, development: Inputs, *, release_holdout: Callable
     gates = []
 
     def found():
-        return read({"claim": subject.claim, "report": {"gates": _plain(gates), "settings": shown}})
+        return read({"claim": subject.claim, "report": {"gates": _plain(gates), "settings": shown, "stopped": None}})
 
-    def finish(verdict, released=False):
+    def finish(verdict, released=False, stopped=None):
         # Only after the verdict, so the extra development runs cannot affect a gate,
         # the order of the simulations it uses or whether the holdout is released.
         reading = found()
-        first = reading.faults[0][0] if reading.faults else None
-        failure = first and {"gate": first, "checks": [check for gate, check in reading.faults if gate == first]}
         for gate in gates:
             if gate["name"] == "stress" and for_report:
                 costs = next(c["numbers"] for c in gate["checks"] if c["name"] == "costs")
                 costs.update(break_even_cost(development, lambda _params: r.source(), claim=subject.claim, start=r.start,
                                              starting_cash=starting_cash, settings=s, base_edge=r.edge.annual_mean,
                                              runs=costs["runs"], timing=r.timing()))
-        return Evaluation(verdict, failure, _plain(gates), shown, released, r.start, subject.claim, _plain(r.figures),
+        return Evaluation(verdict, reading.failure, _plain(gates), shown, released, r.start, subject.claim, _plain(r.figures),
                           _plain(r.risks), _plain(r.plain_rule),
-                          r.mix.sizes.as_dict() if isinstance(r.mix, TimeOfDayMix) else {}, list(reading.weaknesses))
+                          r.mix.sizes.as_dict() if isinstance(r.mix, TimeOfDayMix) else {}, list(reading.weaknesses), stopped)
 
     for step in (_account_fit, _audit, _stress, _screen, lambda r: _evidence(r, holdout_bars)):
         gates.append(_with_funds_check(r, step(r)))
@@ -1043,5 +1043,5 @@ def evaluate(subject: Subject, development: Inputs, *, release_holdout: Callable
             for period in [p for p in kept if p != "development"]:
                 del kept[period]
         not_run(f"the machine stopped the final test, which is neither a fault nor a result: {why}")
-        return finish(NOT_FINISHED, released=True)
+        return finish(NOT_FINISHED, released=True, stopped=why)
     return finish(REJECTED if found().faults else TESTED, released=True)

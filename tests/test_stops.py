@@ -1,4 +1,5 @@
 """What counts as a stop by the machine, and the jobs of signals that it stopped (engine/stops.py)."""
+import signal
 from types import SimpleNamespace
 
 import numpy as np
@@ -6,17 +7,18 @@ import pytest
 
 from engine import stock_groups
 from engine.evaluation import SignalFailed, _holdout_changes
-from engine.runner import JobResult, RunnerError, StrategyError
-from engine.stops import NotFinished, stopped, twice, was_stopped
+from engine.runner import JobResult, Limits, RunnerError, StrategyError, _signal_error
+from engine.stops import NotFinished, by_machine, stopped, twice, was_stopped
 from tests.test_stock_groups import definition, lake  # noqa: F401 - a fixture
 
-TIME = {"type": "TimeLimit", "message": "the code ran past the time limit of 10 s"}
+TIME = {"type": "TimeLimit", "message": "the code ran past the time limit of 10 seconds and was stopped"}
+KILLED, CPU = _signal_error(signal.SIGKILL, Limits()), _signal_error(signal.SIGXCPU, Limits())
 CODE = {"type": "ZeroDivisionError", "message": "division by zero"}
 
 
 @pytest.mark.parametrize("exc, machine", [
     (RunnerError("the sandbox did not start within 60 seconds"), True), (StrategyError(TIME), True),
-    (StrategyError({"type": "CpuLimit", "message": "30 s"}), True), (StrategyError({"type": "Killed", "message": "signal 9"}), True),
+    (StrategyError(CPU), True), (StrategyError(KILLED), True),
     (SignalFailed("sig-0001 could not be recomputed", TIME), True), (stock_groups.GroupError("TimeLimit"), True),
     (StrategyError({**TIME, "line": 12}), False),            # an exception of its own, by the same name
     (StrategyError(CODE), False), (StrategyError({"type": "BadDecision", "message": "no such fund"}), False),
@@ -25,6 +27,25 @@ def test_only_a_limit_or_a_sandbox_that_fails_is_a_stop_by_the_machine(exc, mach
     assert (stopped(exc) is not None) is machine
     if isinstance(exc, (RunnerError, StrategyError)) and "line" not in getattr(exc, "error", {}):
         assert was_stopped(f"{type(exc).__name__}: {exc}") is machine              # as older records keep it
+
+
+JOB = "sig-0001 could not be recomputed: "
+
+
+@pytest.mark.parametrize("text", [
+    "StrategyError: TimeLimit: the strategy ran past the time limit of 300 seconds for one simulation and was stopped",
+    "StrategyError: TimeLimit: the strategy took more than 0.5 seconds to decide on one bar and was stopped",
+    "StrategyError: TimeLimit: the strategy took more than 10 seconds to take the next bar and was stopped",
+    "RunnerError: the sandbox did not start within 60 seconds", "NotReady: the sandbox is not set up",
+    f"{JOB}{TIME['message']}", f"{JOB}{CPU['message']}", f"ValueError: {JOB}{KILLED['message']}"])
+def test_an_older_record_is_read_by_the_whole_text_of_a_stop(text):
+    assert was_stopped(text) and by_machine({"report": {}})(text)
+    # the same words around or inside another text, or raised by another name, are the strategy's own
+    for other in (f"{text.replace('NotReady', 'Error').replace('RunnerError', 'Error')}, it seems", f"StrategyError: ValueError: {text}",
+                  f"{JOB}no luck: {text}"):
+        assert not was_stopped(other), other
+    # and a newer record says it in a field of its own
+    assert not by_machine({"report": {"stopped": None}})(text) and not by_machine({"stopped": None, "report": None})(text)
 
 
 def test_a_run_is_tried_twice_and_no_more():

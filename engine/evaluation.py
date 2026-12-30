@@ -915,7 +915,7 @@ def evaluate_strategy(inst: Instance, strategy_id: str, *, release: bool = True,
                               starting_cash=local["starting_cash"], holdout_bars=holdout_bars,
                               benchmark_fund=local["benchmark_fund"], side_by_side=side_by_side and each_closed or replays,
                               for_report=for_report, despite_weaknesses=final_test,
-                              before_release=say and (lambda gates: say(chance_line(gates, settings))))
+                              before_release=say and (lambda gates: say(chance_line(gates, settings, claim_of(spec)))))
     except Exception as exc:
         if isinstance(exc, CannotJudge) and state["released"] is None:
             raise EvaluationError(f"the claim {claim_of(spec)} of {strategy_id} cannot be judged: {exc}") from None
@@ -925,6 +925,7 @@ def evaluate_strategy(inst: Instance, strategy_id: str, *, release: bool = True,
             # the holdout is spent: what happened is recorded, then the error goes on
             record.update(verdict=ERROR, failure_category=ERROR, failure=None, report=None, thresholds=settings,
                           holdout_released=True, release=state["released"], error=f"{type(exc).__name__}: {exc}"[:500],
+                          stopped=stopped(exc),
                           finished=_now(), seconds=time.perf_counter() - clock)
             record["holdout"].update(state["holdout"] or {})
             _write(inst, ledger, record, None)

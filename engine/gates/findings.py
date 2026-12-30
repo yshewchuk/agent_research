@@ -8,10 +8,10 @@ rewritten: `read` says what they mean, and `tested.read_verdict` gives the verdi
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
-from engine.stops import was_stopped
+from engine.stops import by_machine
 from .claims import CLAIMS, FALLING, LOWER_RISK, RETURN, STEADY
 from .settings import default_settings
 
@@ -54,8 +54,14 @@ class Reading:
 
     @property
     def spotless(self) -> bool:
-        """Whether every check before the final test was made and held, and a test is left."""
-        return not (self.faults or self.weaknesses or self.stopped or self.missing)
+        """Whether every check before the final test was made and held, and a test is left. What the final test found does not count."""
+        return not (self.weaknesses or self.missing or any(gate != GATES[-1] for gate, _ in (*self.faults, *self.stopped)))
+
+    @property
+    def failure(self) -> dict | None:
+        """{"gate", "checks"}: the first gate that found a fault, and only its faults."""
+        first = self.faults[0][0] if self.faults else None
+        return first and {"gate": first, "checks": [check for gate, check in self.faults if gate == first]}
 
     @property
     def words(self) -> list[str]:
@@ -67,8 +73,9 @@ def _errors(row: Mapping) -> list:
     return [row[key] for key in ("error", "breach") if row.get(key)]
 
 
-def _deciding(check: Mapping, stress: Mapping) -> list[Mapping]:
-    """The runs at the strategy's own settings that decided the check: a break-off in one of them is a fault."""
+def _deciding(check: Mapping, stress: Mapping, leaving_out: Callable[[object], bool] = lambda error: False) -> list[Mapping]:
+    """The runs at the strategy's own settings that decided the check: a break-off in one of them is a fault. Runs with
+    missed orders decide it only where enough of them broke off, not counting errors that are `leaving_out`."""
     name, numbers = check["name"], check.get("numbers") or {}
     if name == "costs" and "runs" in numbers:
         return [row for row in numbers["runs"] if row.get("multiple") == stress["cost_pass_multiple"]]
@@ -76,7 +83,7 @@ def _deciding(check: Mapping, stress: Mapping) -> list[Mapping]:
         return numbers["delays"]
     if name == "missed_orders":
         rows = numbers.get("runs_missed", numbers.get("errors")) or []
-        broke, seeds = [row for row in rows if _errors(row)], stress["missed_order_seeds"]
+        broke, seeds = [row for row in rows if any(not leaving_out(e) for e in _errors(row))], stress["missed_order_seeds"]
         return broke if 1 - len(broke) / seeds < stress["missed_order_pass_share"] else []
     if name == "nearby_parameters":              # not its own settings
         return []
@@ -113,14 +120,16 @@ def _only_refused(claim: str, numbers: Mapping, settings: Mapping) -> bool:
             and all(not _errors(row) and _holds(claim, row, settings) for row in kept if row.get("positive_required")))
 
 
-def _side(check: Mapping, claim: str, settings: Mapping) -> str | None:
-    """Which list a failed check is on; None for one that is no failure by today's rules."""
-    numbers = check.get("numbers") or {}
-    broke = [e for row in _deciding(check, settings["stress"]) for e in _errors(row)]
+def _side(check: Mapping, claim: str, settings: Mapping, machine: Callable[[object], bool]) -> str | None:
+    """Which list a failed check is on; None for one that is no failure by today's rules. `machine` says which errors stand
+    for a stop by the machine. An error of the strategy that is a fault by itself stays one beside such a stop."""
+    numbers, stress = check.get("numbers") or {}, settings["stress"]
+    if any(not machine(e) for row in _deciding(check, stress, machine) for e in _errors(row)):
+        return FAULT
     near = [row for row in numbers.get("neighbours") or [] if row.get("permitted")]
-    if any(was_stopped(e) for e in [*broke, *(e for row in near for e in _errors(row))]):
+    if any(machine(e) for row in [*_deciding(check, stress), *near] for e in _errors(row)):
         return STOPPED
-    if check["name"] not in WEAKNESSES or broke:
+    if check["name"] not in WEAKNESSES:
         return FAULT
     if check["name"] == "nearby_parameters" and _only_refused(claim, numbers, settings):
         return None
@@ -146,10 +155,10 @@ def read(evaluation: Mapping) -> Reading:
     report = evaluation.get("report") or {}
     gates, settings = report.get("gates") or [], _settings(report, evaluation)
     claim = evaluation.get("claim") or next((c for c in CLAIMS if c in (report.get("settings") or {})), RETURN)
-    faults, weaknesses, stopped = [], [], []
+    faults, weaknesses, stopped, machine = [], [], [], by_machine(evaluation)
     failed = [(gate, check) for gate in gates for check in gate.get("checks") or [] if check.get("passed") is False]
     for gate, check in failed:
-        side = _side(check, claim, settings)
+        side = _side(check, claim, settings, machine)
         if side == FAULT:
             faults.append((gate["name"], check["name"]))
         elif side == STOPPED:
@@ -174,9 +183,9 @@ def stopping_at_the_first(evaluation: Mapping) -> tuple[str, dict | None]:
     gates = report.get("gates") or []
     failed = {gate["name"]: names for gate in gates
               if (names := [c["name"] for c in gate["checks"] if c["passed"] is False])}
-    if TOO_FEW_DECLINES in failed.get("screen", ()) and not failed.keys() & set(GATES[:2]):
-        return INSUFFICIENT, {"gate": "evidence", "checks": [TOO_FEW_DECLINES]}
     if evaluation.get("holdout_released", report.get("holdout_released")) or not failed:
         return verdict, failure
+    if TOO_FEW_DECLINES in failed.get("screen", ()) and not failed.keys() & set(GATES[:2]):
+        return INSUFFICIENT, {"gate": "evidence", "checks": [TOO_FEW_DECLINES]}
     first = next(name for name in GATES if name in failed)
     return INSUFFICIENT if first in GATES[-2:] else REJECTED, {"gate": first, "checks": failed[first]}

@@ -140,7 +140,7 @@ def test_run_calibration_reports_shares_by_gate_and_verdict():
                              known_good_market=partial(_small_good, 0), ranked=partial(figure_of, Settings()))
     summary, rows = result["summary"], result["rows"]
     # how often one without an edge has no weakness, and how high such strategies would stand
-    spotless = [r for r in rows if r["kind"] == "random" and not r["weaknesses"] and not r["faults"]]
+    spotless = [r for r in rows if r["kind"] == "random" and not r["weaknesses"] and (not r["faults"] or r["holdout_released"])]
     assert summary["false_pass"]["reach_holdout"]["count"] == len(spotless) == summary["ranked"]["spotless"]["n"]
     assert summary["ranked"]["n"] == 4 and summary["ranked"]["known_good"] > summary["ranked"]["highest"]
     assert summary["ranked"]["above_known_good"] == 0 and set(summary["ranked"]["flaws"]) == set(summary["flaws"])

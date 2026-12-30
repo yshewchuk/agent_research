@@ -67,6 +67,7 @@ def test_owner_decisions_are_append_only_and_restart_from_cash(world, monkeypatc
     ("missing", "does not fit"), ("released", "already released"),
     ("checksum", "checksum"), ("weights", "development weights"), ("date", "holdout end"),
     ("ran", "unused holdout"), ("error", "without a verdict"), ("account rule", "rejected it before"), ("machine", "a new one can repeat"),
+    ("machine in the test", "the machine stopped its final test"),
     ("sealed", "holdout that was not released"),
 ])
 def test_only_the_latest_evaluation_and_an_unused_test_qualify(world, change, reason):
@@ -82,6 +83,10 @@ def test_only_the_latest_evaluation_and_an_unused_test_qualify(world, change, re
         why = {"breach": "no_margin"} if change == "account rule" else {"error": "RunnerError: the sandbox did not start"}
         ev["verdict"] = report["verdict"] = "rejected"
         report["gates"] = [{**report["gates"][0], "passed": False, "checks": [{"name": "account_rules", "passed": False, "numbers": why}]}]
+    elif change == "machine in the test":
+        world.ledger.record_holdout_release({"strategy_id": sid, "checksum": ev["checksum"]})
+        for part in (ev, report):
+            part.update(verdict="not_finished", holdout_released=True)
     elif change == "sealed":
         report["gates"][-1]["checks"] = [{"name": "edge_t", "passed": True, "numbers": {}}]
     elif change == "missing":
@@ -115,7 +120,7 @@ NO_FAULT = {
     "weaknesses in every gate": ("holdout_not_released", [weak("stress", ["costs", "late_fills"]), weak("evidence", ["edge_shows"])], 6, False),
     "an older stop at the stress": ("rejected", [weak("stress", ["nearby_parameters"])], 3, False),
     "an older stop at the evidence": ("insufficient_evidence", [weak("evidence", ["edge_shows"])], 5, False),
-    "a test that the machine stopped": ("not_finished", [], 6, True),
+    "a test that was read to its end": ("tested", [], 6, True),
 }
 
 

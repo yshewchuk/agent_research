@@ -114,7 +114,7 @@ def development_findings(evaluation: Mapping) -> Reading:
     none_left = evaluation.get("failure_category") == NO_TESTS or any(w["check"] == NO_TESTS_LEFT for w in evaluation.get("weaknesses") or [])
     gates = [g for g in report["gates"] if g["name"] != GATES[-1] or none_left]
     return findings({"claim": claim_of(evaluation), "thresholds": evaluation.get("thresholds"),
-                     "report": {"gates": gates, "settings": report.get("settings")}})
+                     "report": {"gates": gates, **{k: report[k] for k in ("settings", "stopped") if k in report}}})
 
 
 def final_test(ledger: Ledger, spec: Mapping, evaluation: Mapping) -> dict | None:

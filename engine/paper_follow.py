@@ -33,8 +33,9 @@ def development_weights(evaluation: dict) -> dict:
 
 
 def check_evaluation(ledger: Ledger, spec: dict, evaluation: dict) -> None:
-    """Accept every evaluation that found no fault (engine/gates/findings.py): with the final test not run, read to its end
-    whatever its figures, or stopped by the machine. An older record may end at the first gate that found a weakness."""
+    """Accept every evaluation that found no fault (engine/gates/findings.py), with the final test not run or read to its end
+    whatever its figures. Not one that the machine stopped, before the final test or in it: nobody knows what it would have found,
+    and a strategy can bring such a stop about. An older record may end at the first gate that found a weakness."""
     original = ledger.first_committed(f"evaluations/{evaluation['evaluation_id']}.json")
     if original is None or json.loads(original) != evaluation:
         raise EvaluationError("the evaluation changed after it was recorded")
@@ -45,12 +46,13 @@ def check_evaluation(ledger: Ledger, spec: dict, evaluation: dict) -> None:
         if evaluation.get("holdout_released") or (evaluation.get("failure") or {}).get("gate") == "holdout":
             raise EvaluationError("it was rejected at the holdout test, for a fault")
         raise EvaluationError("its latest evaluation rejected it before the holdout test")
-    released = evaluation.get("holdout_released") is True and found in (TESTED, NOT_FINISHED)
-    if found == NOT_FINISHED and not released:
-        raise EvaluationError("the machine stopped its latest evaluation, which a new one can repeat")
+    released = evaluation.get("holdout_released") is True and found == TESTED
+    if found == NOT_FINISHED:
+        raise EvaluationError("the machine stopped its final test, so nobody knows whether that would have found a fault"
+                              if evaluation.get("holdout_released") else "the machine stopped its latest evaluation, which a new one can repeat")
     if not released and (evaluation.get("holdout_released") is not False or evaluation.get("release") is not None):
         raise EvaluationError("the evaluation does not show an unused holdout")
-    if found not in (TESTED, NOT_FINISHED, NOT_RELEASED):
+    if found not in (TESTED, NOT_RELEASED):
         raise EvaluationError("its latest evaluation ended without a verdict")
     if evaluation.get("checksum") != spec["checksum"] or evaluation.get("strategy_id") != spec["strategy_id"]:
         raise EvaluationError("the evaluation does not match the frozen strategy and checksum")

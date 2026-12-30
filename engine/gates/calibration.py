@@ -346,7 +346,7 @@ def _init(state):
 def _summary(evaluation, kind: str, **extra) -> dict:
     """One strategy's row. `stopped_at` is the first gate that held something against it, a fault or a weakness, with the
     checks that did; the gates themselves stop nothing. For the holdout it means that the result there does not clear the
-    bar, which the verdict does not say. `spotless`: gates 1 to 5 found neither a fault nor a weakness."""
+    bar, which the verdict does not say. `spotless`: gates 1 to 5 found neither a fault nor a weakness, whatever the holdout then found."""
     report = evaluation.as_dict()
     found, first = read({"report": report}), stopping_at_the_first({"report": report})[1]
     last = report["gates"][-1]
