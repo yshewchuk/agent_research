@@ -478,8 +478,8 @@ TOOL_SPECS.update({
             "required, the position changes expected there against the minimum, and roughly the length that would "
             "be enough; for `steady_growth` and `falling_markets` the part is `kept_share`, of `kept_of`. `family_tests`: the holdout tests already used by strategies that share a signal with this "
             "one, the most a family gets, how many are left, and the holdout bar for the next test. "
-            "`expected_result`: rejected at the screen, parked as insufficient evidence (also when the family has "
-            "no test left), or on to the holdout, if the other checks pass. A part that cannot be worked out says "
+            "`expected_result`: weak at the screen, unlikely to show in the holdout, no test left in the family, or on to "
+            "the holdout, if the other checks find nothing. Only a fault keeps a strategy out. A part that cannot be worked out says "
             "why.\n\n"
             "`overlap` says how closely the strategy's daily results follow those of the recorded strategies, over the days "
             "they share: the correlation of the daily edge over each one's own fixed mix, and of the daily returns, for "
@@ -544,7 +544,7 @@ _STRATEGY_ID = _text("The submitted strategy id.", 40)
 TOOL_SPECS.update({
     "list_submissions": {
         "description": "List the submissions awaiting a verdict in this assignment, oldest first. "
-                       "Earlier evaluations show only verdict and failure category.",
+                       "Earlier evaluations show only the verdict, the failure category and the names of the weaknesses.",
         "schema": _object({}),
     },
     "read_submission": {
@@ -571,8 +571,8 @@ TOOL_SPECS.update({
     "evaluate": {
         "description": "After review_code, call once per strategy. A rejection stops here. A clean finding runs "
                        "the fixed gates. Only the owner's settings can allow the one-time holdout. Returns the "
-                       "verdict, failure category, the claim judged, what the strategy earns and loses beside its fixed "
-                       "mix (`figures`), its maximum risk and the report of the gates reached. Counts zero trials.",
+                       "verdict, failure category, weaknesses, the claim judged, what the strategy earns and loses beside its fixed "
+                       "mix (`figures`), its maximum risk and the report of the gates. Counts zero trials.",
         "schema": _object({"strategy_id": _STRATEGY_ID}, ("strategy_id",)),
     },
     "nothing_to_evaluate": {
@@ -740,11 +740,11 @@ DEVELOPER_INTRADAY = {
         "Each walk-forward test uses the best training Sharpe and starts from cash. Returns full and yearly "
         "results, manual order times, buy and hold, a cost-free time-of-day mix, walk-forward beside that mix, neighbours and "
         "stress at immediate and delayed fills, doubled costs and without the five best sessions. Outlook gives "
-        "session edge and its t-statistic. Evaluation thresholds are uncalibrated. Counts one trial per distinct "
+        "session edge and its t-statistic; the evaluator's other checks run after submission. Counts one trial per distinct "
         "grid point or one without a grid, even on failure once code runs. Stress adds no trials.",
     "submit_strategy": "Send exact code from a successful backtest with all numbers declared, title, description "
-                       "and rationale. Freezes schedule, FLAT, bar interval and placement delay. Evaluation remains "
-                       "closed. " + _IDEAS + " No trials.",
+                       "and rationale. Freezes schedule, FLAT, bar interval and placement delay. The evaluator "
+                       "checks it afterwards. " + _IDEAS + " No trials.",
 }
 
 

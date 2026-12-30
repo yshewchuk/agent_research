@@ -238,7 +238,7 @@ def backtest(ctx, code: str, p: Prepared, grid, apart=None) -> Reply:
         "outlook": {"edge": _edge_of(dev),
                     "benchmark": "time_of_day",
                     "note": "Net session returns less a cost-free mix at average weights by time of day, "
-                            "including cash and overnight gaps. Five-minute evaluation thresholds are uncalibrated."},
+                            "including cash and overnight gaps. The evaluator's checks for five-minute strategies run after submission and are not part of this."},
     }
     record.update(simulations=simulations, grid_points_tried=wf.grid_points_tried, undeclared_numbers=len(undeclared),
                   backtest=result, funds=_funds_record(p.funds))
