@@ -20,7 +20,7 @@ from ..similar import HOLDING_OVERLAP, _groups, _replay, held, replay
 from .listing import _line, ranking
 from .model import RETURN as RETURNS
 from .model import family
-from .strategy_evidence import (BUILT, DEAR, LATE, NEAR, RISK_APART, Strategy, add_paper, add_test, as_one, development_findings,
+from .strategy_evidence import (DEAR, LATE, NEAR, RISK_APART, Strategy, add_paper, add_test, as_one, development_findings,
                                 development_side, final_test, new_days_are_safe, read)
 from .strategy_model import PARTS, RANGE, Expected, Settings, expected, together
 

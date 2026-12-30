@@ -264,7 +264,7 @@ def test_the_owner_opens_the_final_test_once(setup, loads, capsys):
         evaluate_strategy(inst, ids["good"])
 
 
-def test_the_list_ranks_the_strategies_of_the_track(setup):
+def test_the_list_ranks_the_strategies_of_the_track(setup, capsys):
     """With the store's own last day and replays, and the first of the late fills as the run one bar late."""
     inst, ids = setup
     found = strategy_list(inst, "intraday")
@@ -279,6 +279,8 @@ def test_the_list_ranks_the_strategies_of_the_track(setup):
         assert s.versions["filled one bar late"] == late[0]["annual_edge"]
     out = "\n".join(report(found))
     assert "Strategies of the intraday store" in out and "   1.  " in out
+    assert main(["strategies", "rank", "--instance", str(inst.path), "--store", "intraday", "--cards-only"]) == 0
+    assert "Strategies of the intraday store" in capsys.readouterr().out
 
 
 def test_a_signal_that_reads_later_bars_of_the_final_test_is_rejected(setup, loads, monkeypatch):
