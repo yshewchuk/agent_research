@@ -184,7 +184,7 @@ def test_groups_are_compared_when_they_share_half_of_the_smaller_one():
     assert each["0-12"]["rank_correlation"] == pytest.approx(-1)
     assert each["3-9"]["rank_correlation"] == pytest.approx(1)           # three of six: half
     assert each["4-12"] == {"signal_id": "4-12", "title": None, "rank_correlation": None, "same_outcome": False,
-                            "shared_funds": 2}
+                            "shared_funds": 2, "shared_bars": 0, "share_of_this": None, "share_of_other": None}
     assert abs(each["0-6"]["rank_correlation"]) < 0.1
     assert most_similar(list(each.values()))["signal_id"] in ("0-7", "3-9", "0-12")
     assert most_similar([]) is None and most_similar([each["4-12"]]) is None
@@ -193,6 +193,14 @@ def test_groups_are_compared_when_they_share_half_of_the_smaller_one():
     m = measure_group(wide[:, :6], y, {"trailing_return": y[::-1]}, list(range(300)), False, spec,
                       [other(0, 7), other(4, 12)])
     assert m["registered"]["compared"] == 1 and len(m["registered"]["rank_correlations"]) == 2
+    assert m["registered"]["closest_same_outcome"] is m["registered"]["partial_usable_bars"] is None
+    # a ranking every tenth day beside one every fourth: they meet every twentieth, and each has windows of its own
+    spaced = [np.where((np.arange(300) % k == 0)[:, None], wide[:, :6], nan) for k in (10, 4)]
+    m = measure_group(spaced[0], y, {"trailing_return": y[::-1]}, list(range(300)), False, GroupSpec(names[:6], 5),
+                      [{**other(0, 6), "values": spaced[1], "outcome_key": GroupSpec(names[:6], 5).key()}], samples=10)
+    beside = m["registered"]["closest_same_outcome"]
+    assert (beside["shared_bars"], beside["share_of_this"], beside["share_of_other"]) == (15, 0.5, 0.2) and beside["shared_funds"] == 6
+    assert m["registered"]["partial_usable_bars"] == 15 and m["usable_bars"] == m["independent_observations"] == 30
 
 
 # ---------- the tools, through the server, with no model ----------
@@ -370,6 +378,26 @@ def test_duplicates_and_comparison_between_groups_and_not_with_one_fund_signals(
     seen, other = add('def signal(data):\n    return data.frame(symbols=[%s]).pct_change(20)\n' % names(STORE[:6]), GROUP)
     assert seen["same_outcome_signals"] == ["sig-0001"] and seen["partial_rank_correlation"] is not None
     assert other["status"] == "registered" and abs(other["most_similar"]["rank_correlation"]) < 0.5
+    # beyond the first one, whose order is the same but for one fund it does not rank, and beyond a formula
+    def beyond(*named):
+        return tools.test_signal(inst, finder, {"code": SOUND % names(STORE[:7]), "outcome": dict(GROUP, symbols=STORE[:7]), "beyond": list(named)})
+    volume = "def signal(data):\n    return data.frame('volume', symbols=[%s])\n" % names(STORE[:7])
+    for named in ("sig-0001", volume):
+        got = beyond(named)
+        assert got["status"] == "ok" and got["trials"] == 2, got
+        block = got["result"]["measurements"]["beyond"]
+        assert block["usable_bars"] > 0 and block["taken_out"][0] == "baseline"
+        left = block["partial_rank_correlation"]                      # the same order: next to nothing is left
+        assert left is None or abs(left) < 0.05 < abs(got["result"]["measurements"]["baseline"]["partial_rank_correlation"])
+    for named, check, said in ((single["signal_id"], "signals", "gives one value a day"), ("sig-0001:F1", "signals", "gives one value a day")):
+        refused = beyond(named)
+        assert refused["rejection"]["check"] == check and said in refused["rejection"]["message"], refused
+    # one fund of a group signal, for an outcome of one fund
+    t = tools.test_signal(inst, finder, {"code": 'def signal(data):\n    return data.series("F2").pct_change(9)\n', "outcome": one,
+                                         "beyond": ["sig-0001:F2"]})
+    assert t["status"] == "ok" and t["result"]["measurements"]["beyond"]["taken_out"] == ["baseline", "sig-0001:F2"]
+    whole = tools.test_signal(inst, finder, {"code": 'def signal(data):\n    return data.series("F2")\n', "outcome": one, "beyond": ["sig-0001"]})
+    assert whole["rejection"]["check"] == "signals" and "name one of its funds, such as sig-0001:" in whole["rejection"]["message"]
     # beside group signals, a second claim is still looked for among one-fund signals alone
     t = tools.test_signal(inst, finder, {"code": 'def signal(data):\n    return data.series("F2", "volume")\n',
                                          "outcome": dict(one, claim="payoff")})
