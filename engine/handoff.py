@@ -9,7 +9,7 @@ from .config import ConfigError, Instance
 from .evaluation import EVALUATION_FILE, _config as _evaluation_config
 from .gates.claims import DESCRIBED, FALLING, LOWER_RISK, STEADY, claim_of, figure_lines
 from .gates.core import GATES, TESTED
-from .gates.findings import read as found_in
+from .gates.findings import read as findings
 from .gates.risk import lines as risk_lines
 from .gates.tested import read_verdict, state as bar_state
 from .ledger import LedgerError, _check_id, _run_of_trial, read_ledger
@@ -562,8 +562,8 @@ def _evaluator(page, run, results):
         verdict, category = read_verdict(ev)
         page.field("Verdict", verdict)
         page.field("Failure category", category)
-        found = found_in(ev)
-        page.field("Weaknesses", ", ".join(found.words) or "none")
+        reading = findings(ev)
+        page.field("Weaknesses", ", ".join(reading.words) or "none")
         if ev.get("claim"):
             page.field("Claim", DESCRIBED.get(ev["claim"], ev["claim"]))
         if ev.get("web_source"):
@@ -589,7 +589,7 @@ def _evaluator(page, run, results):
             page.field("Gates", "none run" if gates == [] else None)
         for gate in gates or []:
             final = verdict == TESTED and gate["name"] == GATES[-1]          # evidence, not a pass or a fail
-            faults = {check for where, check in found.faults if where == gate["name"]}
+            faults = {check for where, check in reading.faults if where == gate["name"]}
             state = TESTED if final else {True: "every check held", False: "fault" if faults else "weaknesses", None: "not run"}[gate["passed"]]
             page.section(f"Gate {gate['gate']} · {gate['name']} · {state}", level=5)
             if gate.get("numbers"):

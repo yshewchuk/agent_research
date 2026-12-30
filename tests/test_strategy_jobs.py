@@ -18,6 +18,7 @@ from engine.gates.calibration import TargetSource
 from engine.gates.claims import figure_lines
 from engine.gates.jobs import Judge
 from engine.instance import TEMPLATES
+from engine.runner import StrategyError
 from engine.sim.accounting import build_inputs
 from engine.upgrade import apply_upgrade, inspect_instance
 from tests.study_strategy_jobs import CASH, NO_SKILL, SKILL, WARM, YEAR, evaluated, periods, simulated, verdicts
@@ -383,6 +384,22 @@ def test_too_few_declines_are_a_weakness_in_development_and_leave_the_claim_open
     assert done.verdict == "tested" and done.failure is None and done.holdout_released
     few = next(c for c in done.gates[-1]["checks"] if c["name"] == "enough_declines")
     assert few["numbers"]["clears_bar"] is False and not done.gates[-1]["numbers"]["clears_bar"]
+
+
+def test_a_final_test_that_the_machine_stopped_at_its_second_run_keeps_nothing_of_the_first():
+    subject, inputs, cap = timed_account()
+    tests = []
+
+    def make(params, seen):
+        if len(seen) == len(inputs.market):
+            tests.append(params)
+            if len(tests) == 2:                      # the run at twice the costs, after every figure of the first
+                raise StrategyError({"type": "TimeLimit", "line": None, "message": "10 s"})
+        return subject.make_source(params, seen)
+
+    done = evaluated(dataclasses.replace(subject, make_source=make), inputs, cap, FAST)
+    assert len(tests) == 2 and done.verdict == "not_finished" and done.holdout_released
+    assert set(done.figures) == set(done.maximum_risk) == {"development"} and done.gates[-1]["checks"] == []
 
 
 # ---------- a small part of the study ----------
