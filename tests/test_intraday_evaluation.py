@@ -5,13 +5,14 @@ The blocks are shortened to fit: discovery is 2019, the signal test the first ha
 strategies' final test the second half. The last bars of a session echo its first ones in FABLE-01, which a finder's
 run registers as a signal and a developer's run trades. The tests share one instance and run in order: a
 final test, once released, stays released."""
-from datetime import date
+from datetime import date, timedelta
 
 import numpy as np
 import pytest
 import yaml
 
 import engine.evaluation as wiring
+from engine import paper
 from engine.cli import main
 from engine.config import ConfigError, Instance
 from engine.evaluation import SIGNAL_CHANGED, EvaluationError, checked_spec, code_checksum, evaluate_strategy, holdout_span, web_discount
@@ -21,7 +22,7 @@ from engine.intraday_market import Fund, make_market, write_market
 from engine.ledger import Ledger
 from engine.runs import end_run, start_run
 from engine.sandbox import lockdown
-from engine.sessions import sessions_between
+from engine.sessions import closes, sessions_between
 from engine.storage import open_storage
 from engine.tools import call_tool
 from tests.stores import set_config
@@ -242,6 +243,29 @@ def test_an_evaluator_reviews_and_judges_a_strategy_of_the_track(setup, loads):
     assert result["verdict"] == "holdout_not_released" and loads == [SEEN]        # only the owner opens a final test
     assert not Ledger(inst.ledger_dir).holdout_releases()
     end_run(inst, run["id"])
+
+
+def test_a_strategy_that_went_through_the_gates_is_followed_on_paper(setup):
+    """From a real evaluation, with the code in the sandbox: the sessions after the last day of its final test."""
+    inst, ids = setup
+    sid, after = ids["again"], sessions_between(date(2020, 12, 24), date(2020, 12, 31))
+    try:
+        set_last_day(inst, "2020-12-23")
+        assert evaluate_strategy(inst, sid, release=False)["verdict"] == "holdout_not_released"
+    finally:
+        set_last_day(inst, None)
+    paper.follow(inst, sid, "see how it goes", clock=lambda: closes(date(2020, 12, 23)) + timedelta(hours=1))
+    (outcome,) = paper.update(inst, clock=lambda: closes(date(2020, 12, 31)) + timedelta(hours=4))
+    assert (outcome.added, outcome.failed, outcome.waiting) == (len(after), False, False), outcome.text
+    days = paper.read_record(Ledger(inst.ledger_dir), f"forward/{sid}/0001").days
+    assert [d["day"] for d in days] == [str(d) for d in after] and [d["in_time"] for d in days] == [False] * 4 + [True]
+    # its two times of day, on the short session before Christmas too
+    assert [[at[11:] for at in d["decision"]] for d in days] == [["12:25", "12:50"]] + [["15:25", "15:50"]] * 4
+    assert any(d["fills"] for d in days) and not any(d["shares"] for d in days)
+    for d in days:
+        opening = [value for name, value in d["signals"].items() if name.endswith(("12:25", "15:25"))]
+        assert bool(d["fills"]) == (opening[0] > 0)
+    assert all(e["equity"] > 0 for d in days for e in d["comparisons"].values())
 
 
 def test_the_owner_opens_the_final_test_once(setup, loads, capsys):

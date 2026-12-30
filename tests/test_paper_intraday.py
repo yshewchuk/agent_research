@@ -87,7 +87,7 @@ def evaluate(world, sid, verdict="holdout_not_released", test_end=TEST_END, fund
         "store": "intraday", "holdout_released": tested, "failure_category": None,
         "holdout": {"last_day": str(test_end), "bars": 9},
         "sizes_by_time_of_day": {"78": {"inside": {fund: inside}, "carried": {fund: [0.0] * 78}}},
-        "thresholds": {"bars_per_year": 252, "edge": {"fixed_mix_every_bars": 21}, "evidence": {"edge_share": 0.5}},
+        "thresholds": {"bars_per_year": 252, "edge": {"min_block_bars": 10}, "evidence": {"edge_share": 0.5}},
         "report": {"gates": gates, "verdict": verdict, "holdout_released": tested}})
 
 

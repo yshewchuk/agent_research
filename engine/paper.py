@@ -590,11 +590,12 @@ class _Update:
                 holdout = next(g for g in evaluation["report"]["gates"] if g["name"] == "holdout")
                 weights = holdout["checks"][0]["numbers"]["fair_benchmark_weights"]
             allowed = (evaluation.get("funds") or {}).get("allowed")
-            fair = {"weights": weights, "every": evaluation["thresholds"]["edge"]["fixed_mix_every_bars"]}
-            kind = _Paper
             if five:
                 from .paper_intraday import FiveMinutePaper as kind
                 fair = {"sizes": evaluation["sizes_by_time_of_day"]}
+            else:
+                kind = _Paper
+                fair = {"weights": weights, "every": evaluation["thresholds"]["edge"]["fixed_mix_every_bars"]}
             paper = kind(self.runner, tag, spec, code, allowed, inputs, local, signals, first, int(ends[count - 1]) + 1, fair)
             main, error = paper.strategy(record.days)
             if error is not None:
