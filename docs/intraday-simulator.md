@@ -5,8 +5,8 @@ simulation (`docs/simulator.md`) is unchanged: given daily inputs, `simulate`, `
 `load_costs`, `InProcessSource` and `SandboxedSource` produce identical fills, cash, equity and
 errors to the last digit.
 
-[Developer tools](#developer-tools) on the `intraday` track use this simulator. Evaluation
-is closed until its gates are calibrated.
+[Developer tools](#developer-tools) on the `intraday` track use this simulator, and so does the
+evaluator ([evaluation.md](evaluation.md#five-minute-strategies)).
 
 ## Decision schedules
 
@@ -315,10 +315,12 @@ so the comparison gets no penalty for matching the strategy's hours every day. C
 the intervals within each session before subtracting that return from the strategy's.
 
 The outlook gives mean session edge times 252 and a t-statistic from overlapping blocks.
-The block spans at least ten sessions and at least the longest unbroken position in any
-fund, including the session of sale. Fewer than two blocks or negligible variation leaves
-the statistic unavailable. A long continuous holding can therefore prevent an estimate.
-The evaluator has no calibrated thresholds on this track.
+The block spans at least ten sessions and at least the average holding period in sessions,
+the rule of the daily track and the function the evaluator uses. Fewer than two blocks or
+negligible variation leaves the statistic unavailable. `longest_holding_sessions` counts the
+longest unbroken position in any fund, including the session of sale; it is shown and decides nothing.
+The evaluator's thresholds for this track are its own
+([evaluation.md](evaluation.md#five-minute-strategies)).
 
 `walk_forward.beside_fixed_mix` sets each test block, and all of them joined, beside this mix, with
 the layout of the daily one ([simulator.md](simulator.md#the-walk-forward-test-beside-the-fixed-mix)).

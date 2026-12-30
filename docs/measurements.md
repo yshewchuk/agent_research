@@ -71,7 +71,7 @@ Every correlation is a Spearman rank correlation: the values are replaced by the
 |---|---|
 | `bars` | Bars in the capped data. |
 | `usable_bars` | Bars where the signal and the outcome are both finite. Call the count *N*. |
-| `independent_observations` | *N* / *h*. Outcomes of neighbouring bars overlap when *h* > 1. The registration floor (`min_independent_windows`) counts windows that do not overlap instead: see [series.md](series.md#histories-of-unequal-length). |
+| `independent_observations` | Outcome windows that do not overlap; outcomes of neighbouring bars do when *h* > 1. Where the usable bars follow each other without a gap this is *N* / *h*. Where there are gaps the windows are counted as they lie, in time order, as the registration floor counts them ([series.md](series.md#histories-of-unequal-length)): 40 events that lie far apart are 40 windows at any horizon. The `independent` column of `study` still divides by the horizon. |
 | `rank_correlation` | Between signal and outcome, over the usable bars. |
 | `rank_correlation_range_90` | Moving-block bootstrap over the usable bars in time order. Block length *L* = max(*h*, 10). For each of `bootstrap_samples` resamples (default 1000), draw ceil(*N* / *L*) block starts uniformly from 0 .. *N* − *L*, join the blocks, keep the first *N* observations, and take their rank correlation. The range is the 5th to the 95th percentile of those values (linear interpolation). The draws come from numpy's `default_rng(bootstrap_seed).integers`, one row of starts per resample, so the same signal always gets the same range. Not given when *N* < 2 *L*. |
 | `baseline.usable_bars` | Bars where signal, outcome and baseline are all finite. The other `baseline` fields use these bars. |
@@ -89,9 +89,12 @@ Every correlation is a Spearman rank correlation: the values are replaced by the
 | `stability.periods` | Rank correlation (`rank_correlation`) and partial rank correlation (`partial_rank_correlation`, removing the baseline) within each period: a calendar year in a real store, a block of 250 bars (counted from the first bar of the data) in a day-number store. Periods with fewer than 10 usable bars (or fewer than 10 common bars for the partial figure) get no value. |
 | `stability.periods_measured`, `stability.periods_same_sign` | How many periods have a `rank_correlation`, and how many of those have the same sign as the overall `rank_correlation`. `partial_periods_measured` and `partial_periods_same_sign` do the same for `partial_rank_correlation` against `baseline.partial_rank_correlation`. |
 | `registered.compared` | Registered signals of the same store the new signal was compared with. Their values are those of their stored code, run through the runner on the run's own capped data. What an earlier session worked out from exactly the same data, cap, code and sandbox is kept in the instance's `cache/signal_values/` and not run again (`engine/tools/kept_values.py`). Signals marked as duplicates are left out, and so are signals seen through a later date than the run's cap (the rule `search_ledger` applies to measurements): a run with an earlier cap is not compared with later work. |
-| `registered.rank_correlations` | The new signal's rank correlation with each registered signal it was compared with, over bars where both are finite: a list of `{signal_id, title, rank_correlation, same_outcome}`, most similar first by absolute value. At most ten are listed (`compared` says how many there were); a signal with no correlation to speak of (too few bars in common, or no variation) has `null` and comes last. |
+| `registered.rank_correlations` | The new signal's rank correlation with each registered signal it was compared with, over bars where both are finite: a list of `{signal_id, title, rank_correlation, shared_bars, share_of_this, share_of_other, same_outcome}`, most similar first by absolute value. At most ten are listed (`compared` says how many there were); a signal with no correlation to speak of (too few bars in common, or no variation) has `null` and comes last. |
+| `shared_bars`, `share_of_this`, `share_of_other` | Beside each of these correlations, on a card's `most_similar` too: how many bars both signals have a value on, and what share that is of the new signal's own bars and of the other's. A correlation on a few shared bars says little: two unrelated signals that share three have one of exactly 1 or -1 a third of the time. |
 | `registered.most_similar` | The first of that list on its own: the registered signal with the largest absolute rank correlation with the new signal, and that correlation. |
+| `registered.closest_same_outcome` | The same for the closest signal with the same outcome, listed among the ten or not; `null` when none has a correlation. |
 | `registered.same_outcome_signals`, `registered.partial_rank_correlation` | The registered signals that target the same outcome (same kind, symbols and horizon), and the new signal's partial rank correlation with the outcome after removing all of them (residuals of the ranks regressed on their ranks, on bars where everything is finite). `null` when there is none, or when nothing of the signal is left once they are removed. |
+| `registered.partial_usable_bars` | How many bars that partial correlation rests on: those where the signal, the outcome and every one of these signals have a value. |
 | `registered.could_not_recompute` | Registered signals whose stored code no longer runs on this store, so the new signal was not compared with them. |
 | `coverage.first_usable_bar` | Day label of the first usable bar. |
 | `coverage.signal_missing`, `coverage.signal_non_finite`, `coverage.outcome_missing` | Signal values that are NaN, signal values that are infinite, and bars with no outcome. |
@@ -137,6 +140,29 @@ What it can confirm is modest too. Where a signal fires on 10% of days and the o
 
 A plain percentile range, as the rank correlation has, confirmed up to 13% on the held-back bars in such markets, and blocks of *h* bars up to 8% at a horizon of 20; hence the studentised range and the longer blocks.
 
+## The short reply
+
+`"short": true` asks `test_signal` for a short reply (`in_short` in `engine/payoff.py`). It has the same field names and four significant figures: the statistic the signal claims with its range, what it adds beyond the baseline with its range, how many periods share the sign, the high and low side with their difference, the claimed statistic for each later entry, and the three closest registered signals. The outcome and the baseline's name are left out. Every warning stays: `registration` with too few windows, `could_not_recompute`, `needs_fast_action`, `without_largest_contributor`, values that are not finite, and a range that is `null`. The trial log keeps the whole measurement either way, and so does a card registered from it.
+
+## Beyond something named
+
+A test may name up to three things in `beyond`, to see what the signal says that they do not (`engine/tools/beyond.py`):
+
+- the id of a registered signal this run may read, or `sig-0001:AAA` for one fund of a signal that ranks a group;
+- the name of a series the run is offered, or of a number it made with `stock_group`;
+- one second formula, sent as code. It passes the static check, the look-ahead test and the sandbox like the first. If it fails one, the call fails, and the message says that it was the formula of `beyond`. Numbers it returns beside its values are ignored.
+
+The engine's baseline is always taken out with them. The figure is the one `study` gives for `beyond` in `explore`: the ranks of all of them are taken out of the ranks of the signal and of the outcome, on the bars where everything has a value. For a group, a fund's place in each ranking is taken out, as under [Groups of funds](#groups-of-funds), so only signals that rank a group and formulas with a column per fund can be named.
+
+| Field of `beyond` | Definition |
+|---|---|
+| `taken_out` | What was taken out: `baseline`, the names, and `formula` for the second formula. The trial log and the card keep its text under `formula`. |
+| `usable_bars`, `usable_sessions`, `independent_observations` | What the result rests on, as in the table of measurements. |
+| `partial_rank_correlation`, `partial_rank_correlation_range_90` | What is left, with the range by the bootstrap of the baseline's. `null` when nothing is left. |
+| `periods`, `periods_measured`, `periods_same_sign` | The same within each period, as in `stability`. |
+
+It is one trial, however many things are named. Nothing is decided on it: whether the signal is a copy, how it is confirmed and everything else stay as they are without it.
+
 ## Groups of funds
 
 The outcome `forward_group_return` (daily bars only) asks whether a signal puts several funds in the right order. It names 5 to 30 funds in `symbols` and a `horizon` *h*; their order in the list does not matter. `signal(data)` returns a DataFrame with one column per fund, and a fund's outcome is its `forward_return`. The code is in `engine/groups.py`.
@@ -157,7 +183,7 @@ The outcome `forward_group_return` (daily bars only) asks whether a signal puts 
 | `baseline` | On the funds and days where the signal, the outcome and both baselines exist, still with at least 4 funds: `usable_bars`, `signal_rank_correlation`, and for `trailing_return` (over *h* bars) and `trailing_volatility` (over 120 bars) the result and range of ranking the funds by it, and `rank_correlation_with_signal`, the mean daily rank correlation between it and the signal. |
 | `baseline.partial_rank_correlation` and its range | What the signal adds. For each place in a baseline's daily ranking (tenths of the ranking, so every place has its own in a group of up to ten), the average rank of the signal and of the outcome there is taken out, for both baselines together and over all days; then the remainders of all funds and days are correlated at once. The range resamples whole days. `null` when nothing of the signal is left. |
 | `stability` | The mean `rank_correlation` and `partial_rank_correlation` (removing both baselines within the period) for periods with at least 10 days that count, and how many share the overall sign. |
-| `registered` | As for one fund, against registered group signals of the same store only (below). `compared` counts those that share enough funds. |
+| `registered` | As for one fund, against registered group signals of the same store only (below). `compared` counts those that share enough funds. `shared_bars` counts the days on which both rank at least 3 of the shared funds. |
 | `coverage` | Also the days with too few funds, the days with no order, and the mean number of funds on a day that counts. |
 
 **Why the range is widened.** With *h* above 1 the outcomes of neighbouring days overlap, and a ranking that changes slowly then makes neighbouring results alike. Blocks cut that overlap at their ends and few of them fit, so the plain range is too narrow: at a horizon of 20 it confirmed 8 to 10% of slow meaningless rankings. The first part of *w* undoes the cut, the rest allows for the small number of blocks.
@@ -212,6 +238,8 @@ The two numbers of bands are `lookahead_bands` and `lookahead_bands_at_registrat
 | `registered_unchecked` | Not too close to any signal it was compared with, but some registered signals could not be recomputed (their stored code no longer runs on this store), so nothing says it is new with respect to those. Their ids are in `not_compared_with`, on the card and in the reply. Later work is compared with it like with any registered signal. |
 
 The same formula asked about another fund, or about another outcome, is another prediction and no duplicate. `most_similar`, on the card and in the reply, names the closest registered signal of all, whatever that one predicts, so near-copies can still be recognised as relatives. Where the only earlier card for an outcome was itself marked a duplicate (before this rule it could be a copy of a signal for another fund), the new signal is compared with that card too.
+
+The reply is a receipt. It has what is new: the id and status, the closest signal, what was not compared, the trials behind it and how many bars are held back. The measurements are those of the test's own reply, so `card` only says where to read them again.
 
 A duplicate's card and reply carry `not_compared_with` too, when it applies. The engine never stores `registered` for a signal whose comparison was incomplete.
 

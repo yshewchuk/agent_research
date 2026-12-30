@@ -5,13 +5,16 @@ from dataclasses import replace
 
 import numpy as np
 
+from ..config import ConfigError
 from ..gates import claims
-from ..gates.edge import Edge, block_length
+from ..gates.edge import Edge
+from ..gates.outlook import DevelopmentEdge, development_edge
+from ..gates.settings import default_settings, for_sessions
 from ..sim.accounting import RuleBreach, simulate
 from ..sim.decisions import close_source
 from ..sim.declared import undeclared_numbers
 from ..sim.stats import BARS_PER_YEAR, stats, summarize, years_of
-from ..sim.time_of_day import Comparison, buy_hold, session_returns, time_of_day
+from ..sim.time_of_day import buy_hold, session_returns
 from ..sim.walkforward import Pool, chain_frames, nearby_parameters, neighbours, session_windows, walk_forward_sessions
 from .beside_mix import CHAINED, by_year, one_block, or_unavailable, row, view
 from .common import Rejected, Reply
@@ -61,12 +64,25 @@ def _workload(market, run):
             "fill_times_new_york": sorted({fill.time.strftime("%H:%M") for fill in run.fills})}
 
 
-def _edge(returns, comparison):
-    block = block_length(comparison.holding_sessions, 10)
-    edge = Edge(returns - comparison.returns, block, BARS_PER_YEAR)
+def _settings(ctx) -> dict:
+    """The evaluator's settings for this track, of which only those of the edge are used here."""
+    from ..evaluation import evaluation_config
+
+    try:
+        return for_sessions(evaluation_config(ctx.inst)[0])
+    except ConfigError:                          # the evaluator says so when it is asked to run
+        return for_sessions(default_settings())
+
+
+def _edge(edge: Edge, longest: int) -> dict:
     return {"annual_edge": edge.annual_mean, "annual_edge_volatility": edge.annual_volatility,
-            "t": edge.t, "sessions": len(returns), "block_sessions": block,
-            "longest_holding_sessions": comparison.holding_sessions}
+            "t": edge.t, "sessions": len(edge.returns), "block_sessions": edge.block,
+            "longest_holding_sessions": longest}
+
+
+def _edge_of(dev: DevelopmentEdge) -> dict:
+    """The edge as the evaluator's gates measure it, from their own function."""
+    return _edge(dev.edge, dev.mix.holding_sessions)
 
 
 BESIDE_NOTE = ("Each test block beside a cost-free time-of-day mix over the same sessions, as in the outlook. Each block's mix "
@@ -77,25 +93,24 @@ BESIDE_NOTE = ("Each test block beside a cost-free time-of-day mix over the same
                "added up within each year.")
 
 
-def _beside(market, full, comparison, wf, mixes, starting_cash) -> dict:
-    """The walk-forward blocks beside their time-of-day mixes, one at a time and joined, by the outlook's `_edge`."""
-    def paired(returns, mix, runs):
+def _beside(market, full, dev, wf, devs, starting_cash) -> dict:
+    """The walk-forward blocks beside their time-of-day mixes, one at a time and joined, by the outlook's `_edge`.
+    The joined account is resampled in blocks as long as the longest any of its parts calls for."""
+    def paired(returns, mixed, block, runs):
         cash = np.concatenate([r.session_cash_returns.to_numpy(float) for r in runs])
-        return claims.Comparison(returns, mix.returns, cash, block_length(mix.holding_sessions, 10), BARS_PER_YEAR)
+        return claims.Comparison(returns, mixed, cash, block, BARS_PER_YEAR)
 
-    runs = [b.run for b in wf.blocks]
+    runs, mixes = [b.run for b in wf.blocks], [d.mix for d in devs]
     each = [session_returns(run) for run in runs]
-    frame = chain_frames([mix.frame for mix in mixes], starting_cash)
-    whole = Comparison(np.concatenate([mix.returns for mix in mixes]), summarize(frame),
-                       max(mix.holding_sessions for mix in mixes), frame)
-    returns = np.concatenate(each)
-    rows = [row(market.session_label(b.start), len(r), stats(b.run)["sharpe"], mix.stats["sharpe"], paired(r, mix, [b.run]))
-            for b, r, mix in zip(wf.blocks, each, mixes)]
-    rows.append(row(CHAINED, len(returns), wf.stats["sharpe"], whole.stats["sharpe"], paired(returns, whole, runs)))
-    edge = _edge(returns, whole)
+    returns, mixed = np.concatenate(each), np.concatenate([mix.returns for mix in mixes])
+    whole, block = summarize(chain_frames([mix.frame for mix in mixes], starting_cash)), max(d.block for d in devs)
+    rows = [row(market.session_label(b.start), len(r), stats(b.run)["sharpe"], d.mix.stats["sharpe"],
+                paired(r, d.mix.returns, d.block, [b.run])) for b, r, d in zip(wf.blocks, each, devs)]
+    rows.append(row(CHAINED, len(returns), wf.stats["sharpe"], whole["sharpe"], paired(returns, mixed, block, runs)))
+    edge = _edge(Edge(returns - mixed, block, BARS_PER_YEAR), max(mix.holding_sessions for mix in mixes))
     noise = one_block(max(map(len, each)), edge["block_sessions"], len(returns), edge["annual_edge"], edge["t"],
                       unit="sessions")
-    years = by_year(session_returns(full) - comparison.returns, years_of(full.session_equity.index))
+    years = by_year(dev.edge.returns, years_of(full.session_equity.index))
     return view(BESIDE_NOTE, rows, claims.RETURN, {k: edge[k] for k in ("annual_edge", "t", "block_sessions")}, noise, years)
 
 
@@ -106,7 +121,7 @@ def _double(inputs):
     return replace(inputs, costs=costs)
 
 
-def _rerun(inputs, make_source, declared, options, start, delay, double=False):
+def _rerun(inputs, make_source, declared, options, settings, start, delay, double=False):
     """A task (engine/sim/walkforward.py): the declared parameters with another delay, or at double the costs."""
     data = _double(inputs) if double else inputs
     source = make_source(declared)
@@ -117,15 +132,15 @@ def _rerun(inputs, make_source, declared, options, start, delay, double=False):
     finally:
         close_source(source)
     return {"placement_bars": delay, **_headline(stats(run)),
-            "edge": _edge(session_returns(run), time_of_day(data, run))}
+            "edge": _edge_of(development_edge(run, data, starting_cash=options["starting_cash"], settings=settings))}
 
 
-def _stress(inputs, make_source, declared, options, parallel, full, comparison, apart=None):
+def _stress(inputs, make_source, declared, options, settings, parallel, full, dev, apart=None):
     """No re-selection. Delays affect the actual account the next decision observes."""
     delay = options["placement_bars"]
     cases = {"immediate": (0,), "two_bars_later": (delay + 2,), "double_costs": (delay, True)}
     with Pool(inputs, make_source, parallel, apart) as pool:
-        futures = {name: pool.submit(_rerun, declared, options, full.start, *args) for name, args in cases.items()}
+        futures = {name: pool.submit(_rerun, declared, options, settings, full.start, *args) for name, args in cases.items()}
         results = {name: future.result() for name, future in futures.items()}
     returns = session_returns(full)
     keep = np.ones(len(returns), dtype=bool)
@@ -134,7 +149,7 @@ def _stress(inputs, make_source, declared, options, parallel, full, comparison, 
         "removed": full.session_equity.index[~keep].strftime("%Y-%m-%d").tolist(),
         "sessions": int(keep.sum()),
         "total_return": float(np.prod(1 + returns[keep]) - 1) if keep.any() else None,
-        "annual_edge": float((returns - comparison.returns)[keep].mean() * BARS_PER_YEAR) if keep.any() else None,
+        "annual_edge": float(dev.edge.returns[keep].mean() * BARS_PER_YEAR) if keep.any() else None,
     }
     return results
 
@@ -175,8 +190,13 @@ def backtest(ctx, code: str, p: Prepared, grid, apart=None) -> Reply:
 
     near = nearby_parameters(inputs, make_source, declared, parallel=parallel, start=p.start, apart=apart, **options)
     _funds_refused(p.funds, record)
-    comparison = time_of_day(inputs, full)
-    stress = _stress(inputs, make_source, declared, options, parallel, full, comparison, apart)
+    judged = _settings(ctx)
+
+    def measured(run) -> DevelopmentEdge:
+        return development_edge(run, inputs, starting_cash=local["starting_cash"], settings=judged)
+
+    dev = measured(full)
+    stress = _stress(inputs, make_source, declared, options, judged, parallel, full, dev, apart)
     _funds_refused(p.funds, record)
     try:
         buy = buy_hold(inputs, local["benchmark_fund"], p.start, starting_cash=local["starting_cash"],
@@ -185,12 +205,12 @@ def backtest(ctx, code: str, p: Prepared, grid, apart=None) -> Reply:
     except RuleBreach as exc:
         held = {"breach": _breach(m, exc)}
 
-    blocks, mixes = [], [time_of_day(inputs, b.run) for b in wf.blocks]
-    for b, mix in zip(wf.blocks, mixes):
+    blocks, devs = [], [measured(b.run) for b in wf.blocks]
+    for b, found in zip(wf.blocks, devs):
         blocks.append({"test_first_day": m.session_label(b.start), "test_last_day": m.session_label(b.stop - 1),
                        "train_last_day": m.session_label(b.train_stop - 1), "params": b.params,
                        "train_sharpe": b.train_sharpe, "test": _headline(stats(b.run)),
-                       "edge": _edge(session_returns(b.run), mix)})
+                       "edge": _edge_of(found)})
     nearby = []
     for row in near.rows:
         item = {"parameter": row["parameter"], "value": row["value"], "stats": None}
@@ -207,18 +227,18 @@ def backtest(ctx, code: str, p: Prepared, grid, apart=None) -> Reply:
         "first_day": m.label(0), "last_day": m.label(len(m) - 1), "measured_from": p.measured,
         "parameters": declared, "signals": p.ids, "stand_ins": p.stand_ins, "benchmark_fund": local["benchmark_fund"],
         "starting_cash": local["starting_cash"], "full_period": stats(full), "manual_orders": _workload(m, full),
-        "benchmarks": {"buy_and_hold": held, "time_of_day": comparison.stats},
+        "benchmarks": {"buy_and_hold": held, "time_of_day": dev.mix.stats},
         "walk_forward": {"train_sessions": train, "test_sessions": test, "gap_sessions": gap, "grid": grid,
                          "blocks": blocks, "chained": wf.stats,
                          "beside_fixed_mix": or_unavailable(
-                             _beside, m, full, comparison, wf, mixes, local["starting_cash"])},
+                             _beside, m, full, dev, wf, devs, local["starting_cash"])},
         "nearby_parameters": nearby, "stress": stress, "undeclared_numbers": undeclared,
         "simulations": simulations, "grid_points": points, "grid_points_tried": wf.grid_points_tried,
         "trials_counted": points,
-        "outlook": {"edge": _edge(session_returns(full), comparison),
+        "outlook": {"edge": _edge_of(dev),
                     "benchmark": "time_of_day",
                     "note": "Net session returns less a cost-free mix at average weights by time of day, "
-                            "including cash and overnight gaps. Five-minute evaluation thresholds are uncalibrated."},
+                            "including cash and overnight gaps. The evaluator's checks for five-minute strategies run after submission and are not part of this."},
     }
     record.update(simulations=simulations, grid_points_tried=wf.grid_points_tried, undeclared_numbers=len(undeclared),
                   backtest=result, funds=_funds_record(p.funds))

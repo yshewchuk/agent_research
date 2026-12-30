@@ -8,6 +8,8 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import secrets
+import shlex
 import sys
 import time
 from datetime import date, datetime, timedelta, timezone
@@ -18,11 +20,13 @@ import yaml
 
 from .agents import AgentError
 from .agents.cli import add_parsers as add_agent_parsers
+from .assignments import STORES, draw, for_instance, load_sets, on_store, report as round_report, write_round
 from .cache import Cache, CacheLimitExceeded
 from .calibration import build_calibration_store
 from .config import ENV_VAR, ConfigError, Instance, resolve_instance
 from .curated import FUNDS_SOURCES, build_curated, load_index, read_dataset
 from .evaluation import EvaluationError, calibrate_evaluator, calibration_text, evaluate_strategy
+from .gates.findings import NO_TESTS_LEFT, NOT_RELEASED
 from .ingest import cboe, orats, treasury
 from .ingest.eodhd import BASE_URL as EODHD_BASE_URL, KEEP_CALLS, EodhdClient, EodhdError
 from .ingest.eodhd_intraday import ingest_eodhd_intraday
@@ -34,6 +38,7 @@ from .ingest.massive import MassiveClient, MassiveError
 from .ingest.yahoo import BASE_URL as YAHOO_BASE_URL, YahooClient, YahooError, ingest_yahoo_funds
 from .instance import InitError, init_instance
 from .ledger import REQUEST_MARKS, Ledger, LedgerError
+from .ledger_copies import add_parsers as add_copies_parsers
 from .paper_page import add_parsers as add_paper_parsers
 from .purge import purge_data
 from .quality import check_intraday, check_series, run_checks, write_report
@@ -224,9 +229,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--store", choices=sorted(STORE_ROOTS), default="curated")
     p.set_defaults(func=cmd_check_data)
 
-    p = sub.add_parser("purge-data", help="empty the lake folder and the cache, nothing else")
+    p = sub.add_parser("purge-data", help="empty the lake folder and the cache, nothing else; the copies of the ledger stay")
     _add_instance(p)
     p.add_argument("--yes", action="store_true", help="confirm")
+    p.add_argument("--ledger-copies", action="store_true",
+                   help="remove this instance's copies of its ledger too; those of other instances always stay")
     p.set_defaults(func=cmd_purge)
 
     p = sub.add_parser("check-repo", help="fail if the repository tracks or stages credentials, data or results")
@@ -273,6 +280,17 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("run")
     r.set_defaults(func=cmd_run_looked)
 
+    p = sub.add_parser("draw-assignments", help="put a round of assignments together from the building blocks of one set, "
+                                                "so that the sessions spread out")
+    _add_instance(p)
+    p.add_argument("--set", required=True, dest="set_name", metavar="NAME", help="a set in config/assignment_sets.yaml")
+    p.add_argument("--sessions", required=True, type=int, metavar="N", help="how many assignments to draw")
+    p.add_argument("--store", choices=STORES, help="another store than the set's own: `disguised` for a made-up market, which "
+                                                  "has no kinds of funds")
+    p.add_argument("--seed", type=int, metavar="S", help="the same seed and settings give the same round (default: chosen, and shown)")
+    p.add_argument("--dry-run", action="store_true", help="show the round and its first text without writing anything")
+    p.set_defaults(func=cmd_draw_assignments)
+
     p = sub.add_parser("tool", help="call one of a run's tools; prints one JSON document")
     _add_instance(p)
     p.add_argument("name", choices=[*TOOL_NAMES, *SOME_RUNS_ONLY])
@@ -317,10 +335,10 @@ def build_parser() -> argparse.ArgumentParser:
         if kind == "strategies":
             r = of_kind.add_parser("rank", help="list strategies by what is expected of them from here, for the owner")
             _add_instance(r)
-            r.add_argument("--store", default="curated", choices=[*STORE_ROOTS], help="default: curated")
+            r.add_argument("--store", default="curated", choices=[*STORE_ROOTS, "intraday"], help="default: curated")
             r.add_argument("--cards-only", action="store_true",
                            help="read the records and run nothing: near-copies and worst days are then not known")
-            r.add_argument("--parallel", type=int, default=3, metavar="N", help="signals recomputed at a time (default: 3)")
+            r.add_argument("--parallel", type=int, default=3, metavar="N", help="signals recomputed, or strategies run, at a time (default: 3)")
             r.add_argument("--check", type=Path, metavar="FOLDER",
                            help="instead of the list, test its order on a finished developer benchmark, where what came later is known")
             r.set_defaults(func=cmd_rank_strategies)
@@ -377,8 +395,12 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("evaluate", help="evaluate a submitted strategy from the ledger and record the result")
     _add_instance(p)
     p.add_argument("--strategy", required=True, metavar="ID", help="the strategy's id, such as str-0001")
-    p.add_argument("--no-holdout", action="store_true",
-                   help="run gates 1 to 5 and report, without releasing the holdout")
+    g = p.add_mutually_exclusive_group()
+    g.add_argument("--no-holdout", action="store_true",
+                   help="work out gates 1 to 5 and report, without releasing the holdout")
+    g.add_argument("--final-test", action="store_true",
+                   help="open the final test even if gates 1 to 5 found weaknesses; a fault still keeps it closed. It can be run once, "
+                        "and a signal family has three")
     p.set_defaults(func=cmd_evaluate)
 
     p = sub.add_parser("calibrate-evaluator",
@@ -392,6 +414,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     add_agent_parsers(sub, _add_instance)      # tool-server, agent run, agent score, agent trial
     add_paper_parsers(sub, _add_instance)      # paper update, paper show
+    add_copies_parsers(sub, _add_instance)     # ledger-copies make, list, unpack
     return ap
 
 
@@ -708,10 +731,17 @@ def cmd_check_data(args) -> int:
 def cmd_purge(args) -> int:
     inst = resolve_instance(args.instance)
     if not args.yes:
-        print("This empties the instance's lake folder and cache. Run again with --yes to confirm.", file=sys.stderr)
+        print("This empties the instance's lake folder and cache" + (", and removes its copies of the ledger" if
+              args.ledger_copies else "; the copies of the ledger stay") + ". Run again with --yes to confirm.", file=sys.stderr)
         return 2
-    n = purge_data(inst, open_storage(inst))
+    n = purge_data(inst, open_storage(inst), args.ledger_copies)
     print(f"Removed {n['lake_objects']} lake objects and {n['cache_entries']} cache entries.")
+    if args.ledger_copies:
+        print(f"Copies of this instance's ledger removed: {n['copies_removed']}.")
+    if n["copies_kept"]:
+        print(f"Copies of other instances' ledgers kept: {n['copies_kept']}." if args.ledger_copies else
+              f"Copies of the ledger kept: {n['copies_kept']}. They hold measurements, not market data; "
+              "--ledger-copies removes this instance's too.")
     return 0
 
 
@@ -776,6 +806,30 @@ def cmd_run_looked(args) -> int:
 
     for line in report(Ledger(resolve_instance(args.instance).ledger_dir), args.run):
         print(line)
+    return 0
+
+
+def cmd_draw_assignments(args) -> int:
+    inst = resolve_instance(args.instance)
+    sets = load_sets(inst)
+    if args.set_name not in sets:
+        raise ConfigError(f"there is no set {args.set_name!r}; the sets are {', '.join(sets)}")
+    seed = secrets.randbelow(1_000_000) if args.seed is None else args.seed
+    if seed < 0:
+        raise ValueError("--seed must be at least 0")
+    chosen = sets[args.set_name]
+    chosen, without = for_instance(inst, on_store(chosen, args.store or chosen.store))
+    drawn = draw(chosen, args.sessions, seed)
+    listed = None if args.dry_run else write_round(inst, chosen, drawn, seed)
+    for line in round_report(chosen, drawn, seed):
+        print(line)
+    if without:
+        print(f"Left out, because sessions on the {chosen.store} store are not offered what they need: {', '.join(without)}.")
+    if listed:
+        print(f"Written to {listed.parent}: the texts, and the list {listed.name}")
+    else:
+        print(f"The first text:\n\n{chosen.text(drawn.rows[0])}\nNothing was written. To write this round, run the command again "
+              f"with --seed {seed} and without --dry-run.")
     return 0
 
 
@@ -899,9 +953,14 @@ def cmd_trace(args) -> int:
 
 def cmd_evaluate(args) -> int:
     inst = resolve_instance(args.instance)
-    record = evaluate_strategy(inst, args.strategy, release=not args.no_holdout)
+    record = evaluate_strategy(inst, args.strategy, release=not args.no_holdout, final_test=args.final_test,
+                               say=lambda chance: print(f"Opening the final test of {args.strategy}. {chance}", flush=True))
     print(open(record["report_path"]).read(), end="")
     print(f"Recorded as {record['evaluation_id']} in the ledger; report: {record['report_path']}")
+    weak = [w["check"] for w in record.get("weaknesses") or []]
+    if record["verdict"] == NOT_RELEASED and weak and not args.no_holdout and NO_TESTS_LEFT not in weak:
+        print("The final test was not opened, because of the weaknesses. To open it all the same: research evaluate "
+              f"--instance {shlex.quote(str(inst.path))} --strategy {args.strategy} --final-test")
     return 0
 
 

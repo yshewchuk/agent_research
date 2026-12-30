@@ -2,38 +2,44 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping
 from contextlib import suppress
 from dataclasses import replace
 
-from engine.sim.accounting import Cost, Inputs, simulate
+from engine.sim.accounting import Inputs, simulate
 from engine.sim.decisions import close_source
 from .claims import RETURN
 from .outlook import development_edge
 
 
 def scale_costs(inputs: Inputs, multiple: float) -> Inputs:
-    """Spread and slippage times the multiple. Commissions are unchanged."""
-    costs = {fund: Cost(c.rate * multiple, c.per_order, c.per_share) for fund, c in inputs.costs.items()}
+    """Spread and slippage times the multiple, the dearer spread after the open on five-minute bars
+    included. Commissions are unchanged."""
+    costs = {fund: replace(c, rate=c.rate * multiple, open_rate=None if c.open_rate is None else c.open_rate * multiple)
+             for fund, c in inputs.costs.items()}
     return replace(inputs, costs=costs)
 
 
-def _edge_at(inputs: Inputs, make_source, params, multiple: float, start: int, starting_cash: float, settings: dict) -> float:
+def _edge_at(inputs: Inputs, make_source, params, multiple: float, start: int, starting_cash: float, settings: dict,
+             timing: Mapping | None = None) -> float:
     """A task (engine/sim/walkforward.py): the yearly edge at a multiple of the costs."""
     scaled = scale_costs(inputs, multiple)
     source = make_source(params)
     try:
-        run = simulate(scaled, source, start=start, starting_cash=starting_cash)
+        run = simulate(scaled, source, start=start, starting_cash=starting_cash, **(timing or {}))
     finally:
         close_source(source)
     return development_edge(run, scaled, starting_cash=starting_cash, settings=settings).edge.annual_mean
 
 
 def break_even_cost(inputs: Inputs, make_source, params=None, *, claim: str, start: int, starting_cash: float,
-                    settings: dict | None, base_edge: float | None, runs=(), submit=None) -> dict:
+                    settings: dict | None, base_edge: float | None, runs=(), submit=None,
+                    timing: Mapping | None = None) -> dict:
     """Re-use the base and any cost checks. Each new point gets a fresh strategy, `make_source(params)`, and a
     fixed mix at that run's own weights, from the first measured bar as in the stress gate.
     A failed simulation tells us nothing about the sign of the edge. With `submit`, a `Pool`'s, the
-    points that are always needed run side by side."""
+    points that are always needed run side by side. `timing`: simulate's schedule and placement_bars on
+    five-minute bars."""
     if claim != RETURN:
         return {"breaks_even_at_cost_multiple": None,
                 "break_even_note": f"Does not apply to {claim}. Its screen has its own rules."}
@@ -48,7 +54,7 @@ def break_even_cost(inputs: Inputs, make_source, params=None, *, claim: str, sta
         """What gives the edge at this multiple when it is called."""
         if zero_rates:
             return lambda: base_edge
-        args = params, multiple, start, starting_cash, settings
+        args = params, multiple, start, starting_cash, settings, timing
         return submit(_edge_at, *args).result if submit else lambda: _edge_at(inputs, make_source, *args)
 
     def measure(*multiples):

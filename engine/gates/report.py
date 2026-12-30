@@ -3,12 +3,13 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from .claims import CLAIMS, FALLING, STEADY
-from .core import GATES, TESTED, Evaluation
-from .tested import state
+from .claims import CLAIMS, FALLING, LOWER_RISK, RETURN, STEADY
+from .core import NOT_FINISHED, TESTED, Evaluation
+from .findings import FAULT, read
+from .tested import labels, read_verdict
 
 _SKIP = {"report", "neighbours", "runs", "annual_edges", "errors", "average_weights", "fair_benchmark_weights",
-         "edge", "rerun", "reported", "missing", "undeclared"}
+         "edge", "rerun", "reported", "missing", "undeclared", "parameters_without_permitted_neighbour"}
 
 
 def _number(value) -> str:
@@ -33,8 +34,18 @@ def _flat(numbers: Mapping, prefix: str = "") -> list[str]:
     return parts
 
 
-def _status(passed) -> str:
-    return {True: "passed", False: "FAILED", None: "reported"}[passed]
+def chance_line(gates: list[Mapping], settings: Mapping, claim: str) -> str:
+    """How likely the unseen years are to show the result of development if it shrank, by gate 5. What a claim other than return
+    keeps of it is in the settings under its own name."""
+    checks = {c["name"]: c["numbers"] for g in gates if g["name"] == "evidence" for c in g["checks"]}
+    if "edge_shows" in checks:
+        kept, share = f"its edge shrank to {settings['evidence']['edge_share']:g} of what development shows", checks["edge_shows"]["share"]
+    elif "claim_shows" in checks:
+        part = settings[claim]["reduction_share" if claim == LOWER_RISK else "carried_share"]
+        kept, share = f"what it claims shrank to {part:g} of what development shows", checks["claim_shows"]["share"]
+    else:
+        return "How likely the unseen years are to show its result is not known."
+    return f"If {kept}, the unseen years would show it with a chance of {share:.0%}."
 
 
 def _reading(row: Mapping, claim: str | None) -> str:
@@ -56,33 +67,42 @@ def render(evaluation: Evaluation | Mapping) -> str:
     report = evaluation.as_dict() if isinstance(evaluation, Evaluation) else evaluation
     # an evaluation lists the thresholds of its own claim only; `return` has no section of its own
     claim = next((c for c in CLAIMS if c in report["settings"]), None)
-    lines = [f"Verdict: {report['verdict']}"]
-    if report["failure"]:
-        lines.append(f"Stopped at: {report['failure']['gate']} ({', '.join(report['failure']['checks']) or '-'})")
+    found, verdict = read({"report": report}), read_verdict({"report": report})[0]
+    lines = [f"Verdict: {verdict}"]
+    if found.faults:
+        lines.append("Faults, which keep it out: " + ", ".join(f"{check} ({gate})" for gate, check in found.faults))
+    lines.append("Weaknesses, which count in its rank: "
+                 + (", ".join(f"{w['words']} ({w['gate']}: {w['check']})" for w in found.weaknesses) or "none"))
+    if any(gate["name"] == "evidence" for gate in report["gates"]):
+        lines.append(chance_line(report["gates"], report["settings"], claim or RETURN))
     lines.append(f"Holdout released: {'yes' if report['holdout_released'] else 'no'}")
-    if report["verdict"] == TESTED:
+    if verdict == TESTED:
         lines.append("The final test is evidence that moves the strategy's place in `research strategies rank`. It is no pass and no "
                      "fail: whether a figure clears its bar is for you to weigh and decides nothing.")
-    for gate in report["gates"]:
-        final = report["verdict"] == TESTED and gate["name"] == GATES[-1]
-        found = TESTED if final else "not run" if gate["passed"] is None else _status(gate["passed"])
+    if verdict == NOT_FINISHED and report["holdout_released"]:
+        lines.append("The machine stopped the final test after its release. That is neither a fault nor a result, and the test counts as used.")
+    for gate, status, checks in labels({"report": report}):
         lines.append("")
-        lines.append(f"Gate {gate['gate']}: {gate['name']}: {found}")
+        lines.append(f"Gate {gate['gate']}: {gate['name']}: {status}")
         if gate["numbers"]:
             lines.append("  " + ", ".join(_flat(gate["numbers"])))
-        for check in gate["checks"]:
-            lines.append(f"  - {check['name']}: {(final and state(check)) or _status(check['passed'])}. {check['rule']}")
+        for check, label in checks:
+            lines.append(f"  - {check['name']}: {'FAULT' if label == FAULT else label}. {check['rule']}")
             numbers = check["numbers"]
             flat = _flat(numbers)
             if flat:
                 lines.append("      " + ", ".join(flat))
+            for name in numbers.get("parameters_without_permitted_neighbour", []):
+                lines.append(f"      {name}: not varied, no nearby value is allowed")
             for row in numbers.get("runs", []):
                 lines.append(f"      costs x{_number(row.get('multiple'))}: {_reading(row, claim)}")
+            for row in numbers.get("delays", []):
+                lines.append(f"      {_number(row['bars_late'])} bar(s) later: {_reading(row, claim)}")
             for row in numbers.get("neighbours", []):
                 step = "whole-number step" if row.get("whole_number_step") else "/".join(
                     f"{s:+.0%}" for s in row["steps"])
                 if row.get("permitted") is False:
-                    lines.append("      {}={} ({}): not permitted by the account ({}), left out".format(
+                    lines.append("      {}={} ({}): not allowed ({}), left out".format(
                         row["parameter"], _number(row["value"]), step, (row.get("breach") or {}).get("rule")))
                     continue
                 must = (", must hold" if claim else ", must be positive") if row["positive_required"] else ""

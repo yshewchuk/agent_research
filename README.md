@@ -32,7 +32,7 @@ Switching the source of an instance that already has a curated zone: download wi
 
 ## Setup, from a clean clone to a built curated zone
 
-Requirements: [uv](https://docs.astral.sh/uv/) and Python 3.11 or newer.
+Requirements: [uv](https://docs.astral.sh/uv/) and Python 3.11.4 or newer.
 
 ```sh
 git clone https://github.com/yshewchuk/agent_research.git
@@ -51,7 +51,7 @@ uv run research install-hook             # optional: run the repository check be
 3. **Choose where the data lake lives** in `config/storage.yaml`.
    - **Local folder (simplest).** Leave `backend: local`. The lake is the folder `lake/` inside the instance unless you change `local.lake_path`.
    - **S3-compatible bucket.** Set `backend: s3` and fill in `s3.bucket`, `s3.lake_folder` (the only folder the engine may touch), `s3.region`, and optionally `s3.role_arn` (a role to assume) and `s3.endpoint_url` (non-AWS stores). Give the credentials access to that folder only, and keep public access to the bucket blocked. Set `s3.use_sha256_checksum: false` for stores that lack SHA-256 object checksums.
-4. **Review the other config.** `config/universe.yaml` (funds), `config/data.yaml` (source of fund data, history start, date cap, quality thresholds, cache size limit in `cache_limit_mb`), `config/runner.yaml` (submitted code runs as a user of its own, which needs root; without root set `runtime_dir: ""` and `user: ""`, see [Runner setup](#runner-setup)) and `config/research.yaml` (see "Research engine" below), `config/budgets.yaml` and `config/agents.yaml` (see "Running an agent"), and the placeholder `costs.yaml` and `constraints.yaml`.
+4. **Review the other config.** `config/universe.yaml` (funds), `config/data.yaml` (source of fund data, history start, date cap, quality thresholds, cache size limit in `cache_limit_mb`), `config/runner.yaml` (submitted code runs as a user of its own, which needs root; without root set `runtime_dir: ""` and `user: ""`, see [Runner setup](#runner-setup)) and `config/research.yaml` (see "Research engine" below), `config/budgets.yaml` and `config/agents.yaml` (see "Running an agent"), and the placeholder `costs.yaml` and `constraints.yaml`. With funds of other kinds than the template's, also look at `config/assignment_sets.yaml` ([assignments](docs/assignments.md#your-own-words-and-what-a-block-needs)).
 5. **Download and build.**
    ```sh
    uv run research ingest funds                 # bars, splits, dividends into the raw zone
@@ -95,7 +95,7 @@ dividends, and `list_universe`, `explore`, `chart`, `test_signal`, `register_sig
 signal-test block (to the day before `intraday.strategy_test_start`; 2021 and 2022) and given
 its confirmation; the finder is not told. Measurements resample whole sessions. A
 [developer on five-minute bars](#a-developer-on-five-minute-bars) sees both blocks and can
-submit strategies. The evaluator stays closed on this track pending calibration. See
+submit strategies. The evaluator takes them through [the same checks](docs/evaluation.md#five-minute-strategies) as daily ones. See
 [docs/measurements.md](docs/measurements.md#five-minute-bars) and the
 [intraday design](docs/intraday-design.md).
 
@@ -114,7 +114,7 @@ read its terms and turned it on. See [docs/series.md](docs/series.md).
 |---|---|
 | `research init PATH [--kind research\|calibration]` | Create an instance from `templates/`. Refuses to overwrite. |
 | `research upgrade-instance [--apply] [--roles] [--take-new-defaults]` | Report how an instance's `config/`, `roles/` and `assignments/` differ from the current templates; with `--apply`, back up `config/` and `roles/`, rebuild settings files keeping owner values and inline comments, copy missing files, and validate every settings file (rolling back on failure). |
-| `research daily [--dry-run]` | Update prices, the market calendar, enabled series and the year's stock sample, build and check the data, then update paper accounts and their page. See [the daily schedule](docs/paper-trading.md#each-day). |
+| `research daily [--dry-run]` | Update prices, the market calendar, enabled series and the year's stock sample, build and check the data, update paper accounts and their page, then copy the ledger to the storage. See [the daily schedule](docs/paper-trading.md#each-day). |
 | `research ingest funds [--universe FILE] [--to DATE] [--refresh-reference]` | Daily bars, splits and dividends for each ticker into the raw zone, as the source `funds_source` names sends them, with a manifest. Massive's raw bars are as traded; Yahoo's raw files hold its split-adjusted answer, and only the curated build puts those prices back as traded. |
 | `research ingest intraday [--to DATE]` | Unadjusted five-minute bars for each fund, in resumable monthly ranges. |
 | `research ingest market-days [--from DATE] [--to DATE] [--retry-empty]` | Whole-market daily bars for every weekday; holidays are recorded. |
@@ -128,17 +128,19 @@ read its terms and turned it on. See [docs/series.md](docs/series.md).
 | `research working-copy --cap DATE [--store S] [--dataset D] [--keep]` | Capped working copy under `cache/`, deleted afterwards unless `--keep`. |
 | `research build-calibration --source PATH --mode disguised\|noise --seed N` | Calibration store in a calibration instance, from a research instance's curated data. |
 | `research check-data [--store S]` | Quality report in `reports/`; exit 1 only on duplicates, non-positive prices or a series value known before its day. |
-| `research purge-data --yes` | Empty the lake folder and `cache/`, nothing else. |
+| `research ledger-copies make\|list\|unpack NAME FOLDER` | Copy the ledger to the instance's storage now, list the copies there, or unpack one into an empty folder. See [copies of the ledger](docs/ledger-copies.md). |
+| `research purge-data --yes [--ledger-copies]` | Empty the lake folder and `cache/`, nothing else. The copies of the ledger in the lake folder stay; `--ledger-copies` removes this instance's too. |
 | `research check-repo [--repo PATH]` | Fail if credentials, data, ledger or result files are tracked or staged. |
 | `research install-hook [--repo PATH]` | Install `check-repo` as a git pre-commit hook. |
 | `research setup-runner [--dir PATH] [--user NAME] [--python PATH] [--copy-from-engine]` | As root: build the runtime and the system user that submitted code runs as. Safe to repeat. Only for a runtime [installed by hand](#runner-setup): by default the engine prepares its own. |
 | `research check-runner` | Report the runner's isolation layers, then prove them with hostile probes. Exit 1 if any probe gets through. |
-| `research run start --role finder\|developer\|evaluator --store curated\|disguised\|noise\|intraday [--assignment FILE]` | Create a run with one capped working copy. Prints the run id. `intraday`: five-minute bars for finders and developers. |
+| `research run start --role finder\|developer\|evaluator --store curated\|disguised\|noise\|intraday [--assignment FILE]` | Create a run with one capped working copy. Prints the run id. `intraday`: five-minute bars. |
 | `research run end RUN` | Delete the run's working copy and close its record. |
 | `research run list` | List runs. |
 | `research run looked RUN` | Which funds, fields and outcomes the run's code read, call by call summed up. For the owner. For strategies it knows less: only the funds whose names stand written out in the code, no fields, and nothing of a name the code puts together while it runs. |
 | `research tool NAME --run RUN [--json TEXT \| --input FILE]` | Call one of the run's tools. Prints one JSON document. |
 | `research agent run --role finder\|developer\|evaluator --store S --assignment FILE [--signal ID] [--strategy ID] [--variant NAME] [--model M] [--effort E] [--max-turns N]` | Run one agent for one new run, with that run's tools and nothing else. Writes a transcript and a summary. |
+| `research draw-assignments --set NAME --sessions N [--seed S] [--store STORE] [--dry-run]` | Put [a round of assignments](docs/assignments.md) together from the building blocks in `config/assignment_sets.yaml`, drawn so that the sessions spread out. Writes the texts and their list into `assignments/`. |
 | `research agent fresh-eyes [--early]` | Set the finder sessions that were drawn to work [without the record of earlier work](docs/fresh-eyes.md) (`fresh_eyes_share` in `config/agents.yaml`) beside those with it: what each side registered, what held up and what was new. |
 | `research agent web-access [--early]` | The same for the finder sessions drawn to work with or without [web access](docs/web-access.md) (`web_access_share`). `research agent run --web-access` gives it to one session on the instance's own store. |
 | `research handoff --run RUN_ID` or `research handoff --latest [--role ROLE]` | Show what an open or closed run produced and write the page under `reports/handoffs/`. |
@@ -147,11 +149,11 @@ read its terms and turned it on. See [docs/series.md](docs/series.md).
 | `research recheck-signals --store STORE [--signal ID] [--record]` | Judge signals registered under an earlier confirmation rule by the [rule in force](docs/measurements.md#re-checking-earlier-signals). Prints what would change. `--record` adds the outcome beside each card, and it then decides which signals a strategy may read. |
 | `research signals rank --store S [--top N] [--kind K] [--cards-only]` | List registered signals by [the strength expected of them](docs/ranking.md), with the chance that each is real, the reasons, near-copies counted once, what each adds, and a check of both figures. Owner only and read-only. |
 | `research signals new-days` | Measure every registered daily signal [on days after it was registered](docs/ranking.md#new-days) and after `new_days_from` in `config/data.yaml`; refuses to run without that date. Keeps one summary row a signal. Owner only. |
-| `research strategies rank [--store S] [--cards-only] [--check FOLDER]` | List strategies that passed on development data by [what is expected of them from here](docs/ranking-strategies.md), one list for each job, near-copies counted once. A final test is read only once its release is recorded. `--check` tests the order on a finished developer benchmark. Owner only and read-only. |
+| `research strategies rank [--store S] [--cards-only] [--check FOLDER]` | List every strategy without a [fault](docs/evaluation.md#faults-and-weaknesses) by [what is expected of them from here](docs/ranking-strategies.md), one list for each job, with its weaknesses, near-copies counted once. A final test is read only once its release is recorded. `--check` tests the order on a finished developer benchmark. Owner only and read-only. |
 | `research luck-trial [--part checks\|sets] [--check NAME] [--cases N]` | [Try checks on made-up signals and strategies](docs/luck-trial.md) of known truth: does a check tell real from lucky, and does it add to what is known already? Reads no instance. |
 | `research strategies similar [--store STORE]` or `research signals similar --since YYYY-MM-DD [--store STORE]` | [Group similar submissions](docs/evaluation.md#similar-submissions) on development data and show the tests left in each recorded family. Owner only and read-only. |
 | `research trace --evaluation EV_ID [--number PATH]` or `research trace --strategy STRATEGY_ID` | Check the links in the ledger and write the page under `reports/traces/`. A strategy uses its latest evaluation if it has one. |
-| `research paper follow STRATEGY_ID --reason TEXT` or `research paper unfollow STRATEGY_ID --reason TEXT` | Start or stop observing a strategy that passed the development gates, whether or not it has had its [final test](docs/evaluation.md#the-final-test-is-evidence). Its results stay separate from approved accounts. |
+| `research paper follow STRATEGY_ID --reason TEXT` or `research paper unfollow STRATEGY_ID --reason TEXT` | Start or stop observing a strategy without a [fault](docs/evaluation.md#faults-and-weaknesses), whether or not it has had its [final test](docs/evaluation.md#the-final-test-is-evidence). Its results stay separate from approved accounts. |
 | `research paper update` | Record each missing session for approved and followed strategies. Downloads nothing ([docs/paper-trading.md](docs/paper-trading.md)). |
 | `research paper show` | The page for the next open: trades, holdings, the result so far and what needs attention. Written to `reports/paper/latest.md`. |
 | `research agent intraday-market --market planted\|noise\|developer --out DIR [--seed S]` | Create a throwaway five-minute instance with private answers. The developer market includes two confirmed cards. Starts no agent. |
@@ -296,7 +298,7 @@ A call that fails or is rejected after its code has run on the data counts one t
 | `list_universe` | none | Symbols and which are tradeable, fields, day coverage, the store kind (saying plainly when names, price levels and dates are disguised), the cap, the outcome menu, the limits. |
 | `explore` | `code`: `explore(data)` | A small table, or a dict of tables (an agent sees each row begin with its label; this command prints the labels apart, as `index`): at most 400 cells together, numbers or strings of at most 40 characters. Counts 1 trial. |
 | `chart` | `series`: up to six `{"symbol", "field"}` pairs or `{"ref"}` names of series, or `code`: `chart(data)` returning named Series; optional `rebase`, `log`, `ratio`, `title`, `bars` | The path of a PNG under `reports/runs/<run>/charts/`. Counts 1 trial. |
-| `test_signal` | `code`: `signal(data)` returning one value per bar, or a pair of that and a dict of at most 20 named numbers; `outcome`: `kind`, `symbol`, `horizon`, and `symbol_b` for a relative return | The standard measurements and the free-form result. Never signal values. Counts 1 trial plus 1 per free-form value. |
+| `test_signal` | `code`: `signal(data)` returning one value per bar, or a pair of that and a dict of at most 20 named numbers; `outcome`: `kind`, `symbol`, `horizon`, and `symbol_b` for a relative return; optional `beyond` (up to three signals, series or one second formula to take out) and `short` | The standard measurements and the free-form result, or a short reply. Never signal values. Counts 1 trial plus 1 per free-form value. |
 | `register_signal` | `trial_id` of a passing `test_signal` call of the same run, `title`, `predicts`, `reason`, optional `sources`, `notes` | The new signal card's id. Measurements are copied from the trial by the engine. The look-ahead test is repeated with more cut-offs first, and a failure rejects the registration. A signal too close to a registered one is marked a duplicate. If some registered signals could not be recomputed for that comparison, the reply lists them in `not_compared_with` and the card's status is `registered_unchecked`, not `registered`. |
 | `search_ledger` | optional `group`, `fund`, `outcome_kind`, `query` (combined), `after`, or `id` for one full card; a developer also `not_used_in` (`strategies` or `backtests`), `since` (any item's id) and `versions_of` (a signal's id), and on daily bars `confirmation` | All past work in the same store, newest first, one row for each item under counts by group, fund and kind of outcome, in at most 30,000 bytes: what does not fit is counted in `left` and listed by sending `next`. Measurements only for work seen through a date no later than the run's cap. A finder is never shown whether a signal was confirmed, nor strategies and declines made on data after its cap. `versions_of` gives a developer the versions of a strategy that were backtested with one signal in any run of the store, from the trial log: what each held and tried, its development figures and whether it was submitted. `not_used_in` leaves only the confirmed signals that no recorded strategy, or no backtest, has read, and `since` only the signals registered after an item. A developer's row for a signal names the declines that considered it. |
 | `correct_signal` | `signal_id` of a card of the same run, `correction` | Adds a short correction beside the card, whose text and measurements stay. At most five a card. |
@@ -311,11 +313,14 @@ The owner can evaluate any frozen strategy whose holdout is unused, regardless o
 
 ```sh
 uv run research evaluate --strategy str-0001 --no-holdout   # gates 1 to 5 only, nothing released
-uv run research evaluate --strategy str-0001                # and the holdout, once, if gates 1 to 5 pass
+uv run research evaluate --strategy str-0001                # and the holdout, once, if gates 1 to 5 find nothing
+uv run research evaluate --strategy str-0001 --final-test   # the same, even if they find weaknesses
 uv run research calibrate-evaluator --store disguised --n 200
 ```
 
-The thresholds and `holdout_last_day` come from `config/evaluation.yaml`. Gate 4 is a screen at a fixed development t-statistic (`screen.min_t`, 2.0) that no trial count enters; the evidence check's floor is `evidence.threshold` (0.20); and strategies using a signal or any of its [near-copies](docs/evaluation.md#which-strategies-share-tests) share at most `holdout.max_tests_per_family` (3) holdout runs, after which a member's verdict is insufficient evidence (`no_tests_left`). Each of these takes the template's value when absent; an older file's `trials.alpha` is ignored, and its own `evidence.threshold` stays in force until the owner changes it. A strategy submitted with the claim `lower_risk`, clearly smaller losses for little or no lost return, is judged by the settings under `lower_risk` instead of the edge ([the rule and how often it passes](docs/evaluation.md#the-lower-risk-claim)). Two more claims have their own sections: `steady_growth`, beating cash dependably ([rule](docs/evaluation.md#the-steady-growth-claim)), which needs the funds of `steady_growth.plain_mix`, and `falling_markets`, earning while the benchmark fund falls ([rule](docs/evaluation.md#the-falling-markets-claim)). Every report gives the [maximum risk](docs/evaluation.md#maximum-risk); give each of your funds a kind under `maximum_risk.kind_of_fund`, or a cautious figure is used for it. The holdout release is committed to the ledger before any holdout bar is loaded, and a strategy whose holdout was released cannot be evaluated again. Each evaluation is recorded as `evaluations/ev-NNNN.json` in the ledger with a text report under `reports/evaluations/`; `search_ledger` shows a developer only the verdicts and failure categories. A final test without a fault has the verdict `tested`, whatever its result, and [counts as evidence](docs/evaluation.md#the-final-test-is-evidence); no agent learns how it went. [docs/evaluation.md](docs/evaluation.md) has the details.
+Gates 1 to 5 sort what they find into [faults and weaknesses](docs/evaluation.md#faults-and-weaknesses). Only a fault keeps a strategy out. A weakness counts in its rank.
+
+The thresholds and `holdout_last_day` come from `config/evaluation.yaml`. Gate 4 is a screen at a fixed development t-statistic (`screen.min_t`, 2.0) that no trial count enters; the evidence check's floor is `evidence.threshold` (0.20); and strategies using a signal or any of its [near-copies](docs/evaluation.md#which-strategies-share-tests) share at most `holdout.max_tests_per_family` (3) holdout runs, after which no member gets another. Each of these takes the template's value when absent; an older file's `trials.alpha` is ignored, and its own `evidence.threshold` stays in force until the owner changes it. A strategy submitted with the claim `lower_risk`, clearly smaller losses for little or no lost return, is judged by the settings under `lower_risk` instead of the edge ([the rule and how often it passes](docs/evaluation.md#the-lower-risk-claim)). Two more claims have their own sections: `steady_growth`, beating cash dependably ([rule](docs/evaluation.md#the-steady-growth-claim)), which needs the funds of `steady_growth.plain_mix`, and `falling_markets`, earning while the benchmark fund falls ([rule](docs/evaluation.md#the-falling-markets-claim)). Every report gives the [maximum risk](docs/evaluation.md#maximum-risk); give each of your funds a kind under `maximum_risk.kind_of_fund`, or a cautious figure is used for it. The holdout release is committed to the ledger before any holdout bar is loaded, and a strategy whose holdout was released cannot be evaluated again. Each evaluation is recorded as `evaluations/ev-NNNN.json` in the ledger with a text report under `reports/evaluations/`; `search_ledger` shows a developer only the verdicts, the failure categories and the names of the weaknesses. A final test without a fault has the verdict `tested`, whatever its result, and [counts as evidence](docs/evaluation.md#the-final-test-is-evidence); no agent learns how it went. [docs/evaluation.md](docs/evaluation.md) has the details.
 
 ## Running an agent
 
@@ -385,7 +390,8 @@ For an agent run, set the developer model and use
 `uv run research agent run --role developer --store intraday --assignment developer_intraday_open.md`.
 Use `research handoff --latest --role developer` and `research trace --strategy ID` to review the record.
 See [five-minute developer tools](docs/intraday-simulator.md#developer-tools) for strategy declarations,
-session windows, the benchmark and the stress results. Evaluation on this track is still closed.
+session windows, the benchmark and the stress results. `research evaluate` and the evaluator take a submission
+through [the checks](docs/evaluation.md#five-minute-strategies).
 
 ### The tool server
 
@@ -454,7 +460,7 @@ uv run research agent score RUN [INSTANCE_DIR:RUN ...] --answers FILE --out DIR
 
 Use one instance and store throughout. Set `RESEARCH_INSTANCE` and the shell variable `STORE` first. Replace `SIGNAL_ID`, `STRATEGY_ID` and `EV_ID` with the ids on the preceding pages. The handoffs and traces are for the owner alone.
 
-1. Start the finder and check that it finished its assignment.
+1. Start the finder and check that it finished its assignment. For more than a few sessions, [draw a round](docs/assignments.md) of assignments that spread out.
    ```sh
    uv run research agent run --role finder --store "$STORE" --assignment finder_open.md
    ```
@@ -488,7 +494,7 @@ Use one instance and store throughout. Set `RESEARCH_INSTANCE` and the shell var
    uv run research tool-requests mark REQUEST_ID --as planned --note "..."
    ```
 
-Use `handoff --run RUN_ID` to select a particular run. To follow one number, add `--number report.gates.screen.checks.edge_t.numbers.t` to the trace command for an evaluation that reached the screen. Gate and check names can also be given as zero-based positions, as in `report.gates.3.checks.0.numbers.t`. A missing path prints the available paths.
+Use `handoff --run RUN_ID` to select a particular run. To follow one number, add `--number report.gates.screen.checks.edge_t.numbers.t` to the trace command for its evaluation. Gate and check names can also be given as zero-based positions, as in `report.gates.3.checks.0.numbers.t`. A missing path prints the available paths.
 
 ## Tests and checks
 

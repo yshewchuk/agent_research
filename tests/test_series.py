@@ -509,7 +509,8 @@ def test_the_floor_counts_windows_that_do_not_overlap_so_a_signal_on_event_days_
             '    return s.where(np.arange(len(s)) % 23 == 1).iloc[:38 * 23].reindex(data.days)\n')
     tested = tools.test_signal(inst, run_id, {"code": code, "outcome": dict(OUTCOME, horizon=5)})
     assert tested["status"] == "ok", tested
-    assert tested["result"]["measurements"]["independent_observations"] == pytest.approx(38 / 5)
+    m = tested["result"]["measurements"]                  # and the effect it could show is worked out from as many
+    assert m["independent_observations"] == m["smallest_effect"]["your_bars"]["windows"] == 38
     assert tested["result"]["registration"] == {"min_independent_windows": 30, "independent_windows": 38, "enough": True}
 
 

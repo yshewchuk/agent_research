@@ -429,21 +429,36 @@ def _signal_rule(inst: Instance, store: str, cap, settings: dict, signal_id: str
     return {"signal_rule": rule}
 
 
+def _submissions(ledger: Ledger, store: str, cap: str, strategy_id: str | None) -> list[str]:
+    """The strategies an evaluator's run is to judge: all that await a verdict, or the one that is named."""
+    from .evaluation import awaiting
+    targets = [s["strategy_id"] for s in awaiting(ledger, store, cap)]
+    if strategy_id is None:
+        return targets
+    if strategy_id not in targets:
+        raise RunError("that strategy is not awaiting a verdict in this store at this cap")
+    return [strategy_id]
+
+
 def _start_intraday(inst: Instance, storage: Storage, role: str, assignment_file, max_turns: int | None = None,
                     model: str | None = None, effort: str | None = None, signal_id: str | None = None,
-                    fresh_eyes: dict | None = None, web: dict | None = None) -> dict:
-    """Physically cut both ends of the visible blocks before opening a run."""
+                    fresh_eyes: dict | None = None, web: dict | None = None, strategy_id: str | None = None,
+                    drawn: dict | None = None) -> dict:
+    """Physically cut both ends of the visible blocks before opening a run. An evaluator sees what a developer does."""
     b = intraday.blocks(inst)
     frozen = measured_with(inst)
-    cap = b["finder_cap"]
-    if role == "developer":
+    cap, rule, judged = b["finder_cap"], {}, {}
+    if role in ("developer", "evaluator"):
         from .simconfig import simulator_settings
         frozen["simulator"] = simulator_settings(inst)
         frozen["intraday"] = intraday.developer_settings(inst)
         cap = b["signal_test_end"]
+    if role == "evaluator":
+        judged = {"submissions": _submissions(Ledger(inst.ledger_dir), intraday.TRACK, cap.isoformat(), strategy_id),
+                  "reviews": {}, "evaluations_started": []}
+    elif role == "developer":
         rule = _signal_rule(inst, intraday.TRACK, cap.isoformat(), frozen["settings"], signal_id)
     else:
-        rule = {}
         frozen.update(_finder_settings(inst), intraday={k: v for k, v in intraday.developer_settings(inst).items()
                                                         if k == "placement_bars"})
     assignment = _read_assignment(assignment_file)
@@ -466,7 +481,7 @@ def _start_intraday(inst: Instance, storage: Storage, role: str, assignment_file
             "blocks": intraday.blocks_text(b), "tickers": tickers, "day_range": None,
             "status": "open", "started": now_utc(),
             "ended": None, "assignment": assignment, "assignment_closed": None, "working_copy": wc.path.name,
-            "rows": wc.rows, "engine_version": __version__, "measured_with": frozen, "series": chosen, **rule,
+            "rows": wc.rows, "engine_version": __version__, "measured_with": frozen, "series": chosen, **rule, **judged,
         }
         if max_turns:
             record["max_turns"] = max_turns
@@ -478,6 +493,8 @@ def _start_intraday(inst: Instance, storage: Storage, role: str, assignment_file
             record["fresh_eyes"] = fresh_eyes
         if web:
             record["web"] = web
+        if drawn:
+            record["round"] = drawn
         runtimes.keep_for(record, inst, sandbox)
         Ledger(inst.ledger_dir).write_run(record, f"run {record['id']}: started ({role}, {intraday.TRACK})")
     except BaseException:
@@ -490,26 +507,31 @@ def _start_intraday(inst: Instance, storage: Storage, role: str, assignment_file
 def start_run(inst: Instance, storage: Storage, role: str, store: str, assignment_file: str | Path | None = None,
               *, strategy_id: str | None = None, max_turns: int | None = None,
               model: str | None = None, effort: str | None = None, signal_id: str | None = None,
-              fresh_eyes: dict | None = None, web: dict | None = None) -> dict:
+              fresh_eyes: dict | None = None, web: dict | None = None, drawn: dict | None = None) -> dict:
     """`max_turns`: how many turns the launcher gives the agent, for list_universe to say.
     `model` and `effort`: what the launcher starts the agent with; a run started by hand has neither.
     `signal_id`: the signal a developer's assignment names; where signals are chosen by strength, one that no
     strategy may read is refused here.
     `fresh_eyes`: whether a finder sees earlier work, and how that was decided (engine/agents/fresh_eyes.py). Without
     it the run sees the record, and its own record says nothing of it.
-    `web`: whether the session can search and read the web, and how that was decided (engine/agents/web_access.py)."""
+    `web`: whether the session can search and read the web, and how that was decided (engine/agents/web_access.py).
+    `drawn`: the choices behind an assignment that comes from a drawn round, from a caller whose `assignment_file` is not
+    the drawn text itself. Without it they are looked up beside the file (`drawn_from` in engine/assignments.py). For the
+    owner, under `round` in the record: no tool shows it to an agent."""
     if role not in ROLES:
         raise RunError(f"role must be one of: {', '.join(ROLES)}")
     if fresh_eyes and role != "finder":
         raise RunError("only a finder may be started without earlier work")
     if has_web({"web": web}) and (role == "evaluator" or not real_store(inst, store)):
         raise RunError("web access is for finders and developers on the owner's own store")
+    if drawn is None and (assignment := _read_assignment(assignment_file)):
+        from .assignments import drawn_from          # here, since that module reads this one's rules
+        drawn = drawn_from(Path(assignment_file), assignment["text"])
     if store == intraday.TRACK:
-        if role == "evaluator":
-            raise RunError(intraday.EVALUATOR_REFUSAL)
-        if strategy_id is not None:
+        if strategy_id is not None and role != "evaluator":
             raise RunError("a strategy assignment is only for the evaluator")
-        return _start_intraday(inst, storage, role, assignment_file, max_turns, model, effort, signal_id, fresh_eyes, web)
+        return _start_intraday(inst, storage, role, assignment_file, max_turns, model, effort, signal_id, fresh_eyes, web,
+                               strategy_id, drawn)
     cap, day_range = store_cap(inst, storage, store)
     frozen = measured_with(inst)             # checks config/research.yaml before anything is built
     held = frozen["settings"]["finder_unseen_bars"] if role == "finder" else 0
@@ -537,12 +559,7 @@ def start_run(inst: Instance, storage: Storage, role: str, store: str, assignmen
     if strategy_id is not None and role != "evaluator":
         raise RunError("a strategy assignment is only for the evaluator")
     if role == "evaluator":
-        from .evaluation import awaiting
-        targets = [s["strategy_id"] for s in awaiting(ledger, store, _cap_text(cap))]
-        if strategy_id is not None:
-            if strategy_id not in targets:
-                raise RunError("that strategy is not awaiting a verdict in this store at this cap")
-            targets = [strategy_id]
+        targets = _submissions(ledger, store, _cap_text(cap), strategy_id)
     # the real store may hold more funds than this instance works with (those downloaded for the
     # calibration stores); a run sees the instance's own universe. A disguised store was built
     # from its instance's universe already, under made-up names.
@@ -579,6 +596,8 @@ def start_run(inst: Instance, storage: Storage, role: str, store: str, assignmen
             record["fresh_eyes"] = fresh_eyes
         if web:
             record["web"] = web
+        if drawn:
+            record["round"] = drawn
         if (role == "finder" and store == "curated" and frozen["settings"]["stock_groups"]
                 and stock_groups.available(load_index(storage), record["cap"])):
             record["stock_groups"] = True
@@ -601,8 +620,9 @@ def _working_copy_path(inst: Instance, record: dict) -> Path:
     return path
 
 
-def end_run(inst: Instance, run_id: str) -> dict:
-    """Delete the run's working copy and any job directory left behind, and close the record."""
+def end_run(inst: Instance, run_id: str, session: dict | None = None) -> dict:
+    """Delete the run's working copy and any job directory left behind, and close the record. `session`: how the agent's
+    session ended and what it took (`_for_record` in engine/agents/launcher.py), kept in the record for the owner."""
     ledger = Ledger(inst.ledger_dir)
     try:
         record = ledger.read_run(run_id)
@@ -615,9 +635,11 @@ def end_run(inst: Instance, run_id: str) -> dict:
                 shutil.rmtree(left, ignore_errors=True)
             if jobs.parent == inst.cache_dir and not any(jobs.iterdir()):
                 jobs.rmdir()
+    changes = {"session": session} if session else {}
     if record["status"] != "closed":
-        record = ledger.update_run(run_id, f"run {run_id}: ended", status="closed", ended=now_utc(),
-                                   totals=ledger.run_totals(run_id))
+        changes.update(status="closed", ended=now_utc(), totals=ledger.run_totals(run_id))
+    if changes:
+        record = ledger.update_run(run_id, f"run {run_id}: ended", **changes)
     runtimes.ended(record)
     return record
 
@@ -897,28 +919,53 @@ def _intraday_unseen(self: RunContext) -> JobData:
 
 
 
-@contextlib.contextmanager
-def rebuilt(inst: Instance, record: dict, ledger: Ledger):
-    """For the owner's re-check, never for a tool: a finder run's context on a new working copy,
-    built from the store as it is now through the run's own cap, with the run's own settings. The
-    copy is deleted at the end; the run's record is not touched."""
+def _copy_of(inst: Instance, record: dict) -> tuple[tuple, dict]:
+    """What a run's working copy is built with, but for the store and the cache."""
     five = record.get("interval") == "5m"
     names = offered_names(record)
-    start = date.fromisoformat(record["blocks"]["discovery"][0]) if five else None
     store = "curated" if five else record["store"]
-    tickers = record.get("tickers") or (inst.all_tickers if store == "curated" else None)
+    return ((parse_cap(record["cap"]), store, with_series(intraday.DATASETS if five else DEFAULT_DATASETS, names),
+             record.get("tickers") or (inst.all_tickers if store == "curated" else None)),
+            {"start": date.fromisoformat(record["blocks"]["discovery"][0]) if five else None, "series": names})
+
+
+def same_data(inst: Instance, record: dict) -> str:
+    """The same text for runs whose rebuilt data, and what is worked out beside them, are the same: one copy can serve
+    them all (`one_copy`)."""
+    frozen = record.get("measured_with") or {}
+    return repr((_copy_of(inst, record), record.get("interval"), record["store"], record["store_kind"], record.get("day_range"),
+                 frozen.get("intraday"), (frozen.get("settings") or {}).get("lookahead_bands")))
+
+
+@contextlib.contextmanager
+def one_copy(inst: Instance, record: dict, ledger: Ledger):
+    """For the owner, never for a tool: a new working copy, built from the store as it is now through the run's own cap,
+    and deleted at the end. Gives a function: (the record of any run with the `same_data`, a context already on the
+    copy or None) -> that run's context on it, with its own settings. The runs' records are not touched."""
+    given, more = _copy_of(inst, record)
     runner = runner_for(inst)                # the owner's work, on today's sandbox: the run's own may be gone
-    wc = build_working_copy(open_storage(inst), Cache(inst), parse_cap(record["cap"]), store,
-                            with_series(intraday.DATASETS if five else DEFAULT_DATASETS, names), tickers,
-                            start=start, series=names)
-    try:
+    wc = build_working_copy(open_storage(inst), Cache(inst), *given, **more)
+
+    def context(record: dict, other: RunContext | None = None) -> RunContext:
         frozen = record.get("measured_with") or {"settings": research_settings(inst)}
         ctx = RunContext(inst, dict(record, working_copy=wc.path.name,
                                     measured_with=dict(frozen, store_index_sha256=wc.index_sha256)), ledger)
         ctx.runner = runner
-        yield ctx
+        if other is not None:
+            ctx._data = other.data           # held in memory once
+        return ctx
+
+    try:
+        yield context
     finally:
         Cache.remove(wc.path)
+
+
+@contextlib.contextmanager
+def rebuilt(inst: Instance, record: dict, ledger: Ledger):
+    """For the owner's re-check, never for a tool: a finder run's context on a new working copy (`one_copy`)."""
+    with one_copy(inst, record, ledger) as context:
+        yield context(record)
 
 
 def open_run(inst: Instance, run_id: str) -> RunContext:

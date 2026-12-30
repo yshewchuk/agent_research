@@ -19,6 +19,7 @@ from .lookahead import DEFAULT_BANDS, choose_cutoffs, test_bands
 from .runner import JobData
 from .sandbox.stock_groups import Program
 from .stock_table import DATASET
+from .stops import is_limit, stopped
 from .storage import Storage
 from .util import canonical_json, sha256_hex
 
@@ -126,8 +127,9 @@ class Panels:
 class GroupError(ValueError):
     """The only error shared with a caller. Never quote a row or a child's message."""
 
-    def __init__(self):
+    def __init__(self, stopped: str | None = None):
         super().__init__("Could not compute the daily series. Check the array types and operations.")
+        self.stopped = stopped                   # what the machine stopped, for the evaluator alone (engine/stops.py)
 
 
 def compute(storage, index_sha256, runner, tag, keys, definition, bands):
@@ -145,10 +147,10 @@ def compute(storage, index_sha256, runner, tag, keys, definition, bands):
         result = runner.stock_group(definition["code"], program.combine, definition["minimum"],
                                     panels, len(keys), cuts, tag)
         if not result.ok or panels.last is None:
-            raise GroupError()
+            raise GroupError(result.error["type"] if is_limit(result.error) else None)
         return result.arrays["daily"], panels.flagged, panels.last, {"seed": seed, "cutoffs": cuts}
-    except Exception:
-        raise GroupError() from None
+    except Exception as exc:
+        raise GroupError(stopped(exc)) from None
 
 
 def with_groups(data, definitions, storage, index_sha256, runner, tag, bands=DEFAULT_BANDS, kept=None):

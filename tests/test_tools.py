@@ -21,8 +21,7 @@ from engine.config import Instance
 from engine.instance import init_instance
 from engine.ledger import Ledger
 from engine.lookahead import choose_cutoffs, registration_bands, test_bands
-from engine.payoff import ADDED, displayed
-from engine.sizes import without_costs
+from engine.payoff import ADDED
 from engine.runner import JobResult, Runner, RunnerError
 from engine.runs import RunError, end_run, list_runs, open_run, start_run
 from engine.sandbox import lockdown
@@ -146,7 +145,7 @@ def test_list_universe_says_what_the_store_is_and_what_is_allowed(cal, run):
                                       "note": r["limits"]["session"]["note"]}
     assert r["limits"]["study"]["comparisons_per_call"] == 2000 and r["limits"]["signals_per_code"] == 10
     assert r["limits"]["register_signal"]["max_sources"] == 20 and "uses up no tool call" in r["counting"]
-    assert r["limits"]["chart"] == {"max_series": 6} and r["limits"]["test_signal"]["max_free_form_values"] == 20
+    assert r["limits"]["chart"] == {"max_series": 6} and r["limits"]["test_signal"]["max_free_form_values"] == 20 and r["limits"]["test_signal"]["max_beyond"] == 3
     assert "sma(s, n)" in r["interface"]["ta"]["averages and lines"] and r["interface"]["imports_allowed"][0] == "numpy"
     # nothing real leaks: no real ticker from the instance's universe, no mapping
     text = json.dumps(doc)
@@ -534,7 +533,7 @@ def test_register_signal_copies_the_trial_and_refuses_anything_else(cal, run):
         assert commits(cal) == before + 2                                       # the card, then the log line
         r = doc["result"]
         assert r["signal_id"] == "sig-0001" and r["status"] == "registered" and r["duplicate_of"] is None
-        assert r["seen_through"] == CAP_DAY and r["measurements"] == displayed(without_costs(passing["measurements"]))
+        assert r["seen_through"] == CAP_DAY and "measurements" not in r and passing["id"] in r["card"]
         card = ledger.read_signal("sig-0001")
         assert card["measurements"] == passing["measurements"] and card["outcome"] == OUTCOME
         assert card["free_form"] == passing["free_form"] and card["seen_through"] == CAP_DAY
@@ -610,13 +609,15 @@ def test_later_signals_are_compared_with_the_registered_one_and_duplicates_are_m
     assert doc["status"] == "ok"
     reg = doc["result"]["measurements"]["registered"]
     assert reg["compared"] == 1 and reg["same_outcome_signals"] == ["sig-0001"] and reg["could_not_recompute"] == []
+    bars = sum(1 for v in signal if not math.isnan(v))
     assert reg["most_similar"] == {"signal_id": "sig-0001", "title": "Relative five-bar momentum",
-                                   "rank_correlation": pytest.approx(-1.0)}
+                                   "rank_correlation": pytest.approx(-1.0), "shared_bars": bars, "share_of_this": 1.0,
+                                   "share_of_other": 1.0} == reg["closest_same_outcome"]
     assert reg["rank_correlations"] == [{**reg["most_similar"], "same_outcome": True}]
     assert reg["partial_rank_correlation"] is None                 # nothing is left once sig-0001 is removed
     dup = tools.register_signal(cal, run, {"trial_id": doc["trial_id"], "title": "Mirror", "predicts": "p", "reason": "r"})
     assert dup["status"] == "ok" and dup["result"]["status"] == "duplicate" and dup["result"]["duplicate_of"] == "sig-0001"
-    assert ledger.read_signal("sig-0002")["status"] == "duplicate"
+    assert ledger.read_signal("sig-0002")["status"] == "duplicate" and dup["result"]["most_similar"] == reg["most_similar"]
 
     # a different signal for another outcome: compared, not a duplicate, no same-outcome partial
     other_code = "def signal(data):\n    return ta.rsi(data.series('BBB'), 6)\n"
@@ -639,8 +640,8 @@ def test_later_signals_are_compared_with_the_registered_one_and_duplicates_are_m
     expected = handcalc.rank_correlation([signal[t] for t in both], [rsi[t] for t in both])
     assert reg["most_similar"]["signal_id"] == "sig-0001"
     assert reg["most_similar"]["rank_correlation"] == pytest.approx(expected, rel=1e-6)
-    assert reg["rank_correlations"] == [{"signal_id": "sig-0001", "title": "Relative five-bar momentum",
-                                         "rank_correlation": pytest.approx(expected, rel=1e-6), "same_outcome": False}]
+    assert reg["rank_correlations"] == [{**reg["most_similar"], "same_outcome": False}] and reg["closest_same_outcome"] is None
+    assert reg["most_similar"]["shared_bars"] == len(both)
     third = tools.register_signal(cal, run, {"trial_id": doc["trial_id"], "title": "BBB RSI", "predicts": "p", "reason": "r"})
     assert third["result"]["status"] == "registered" and third["result"]["signal_id"] == "sig-0003"
     assert [e["signal_id"] for e in ledger.index()] == ["sig-0001", "sig-0002", "sig-0003"]

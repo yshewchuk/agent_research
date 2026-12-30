@@ -394,7 +394,10 @@ def test_a_new_card_with_the_same_formula_is_related_to_the_old_one(inst):
 def test_a_quick_move_is_measured_registered_and_checked_from_the_same_entry(inst):
     """The whole way of a signal under the quicker entry, and what each role reads of it."""
     fast = {"kind": "forward_return", "symbol": "AAA", "window": "bars", "horizon": 1, "entry": "next_open"}
-    rid = start_run(inst, open_storage(inst), "finder", "intraday")["id"]
+    drawn = {"set": "s", "list": "s_1.csv", "seed": 1, "factors": {"zebra": None}}
+    record = start_run(inst, open_storage(inst), "finder", "intraday", drawn=drawn)
+    rid = record["id"]
+    assert record["round"] == drawn
     try:
         trial = tools.test_signal(inst, rid, {"code": LAST_BARS, "outcome": fast})
         done = tools.register_signal(inst, rid, {"trial_id": trial["trial_id"], "title": "t", "predicts": "p", "reason": "r"})

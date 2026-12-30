@@ -33,7 +33,7 @@ from engine.agents.earlier_market import (DEV_BARS, FINDER_BARS, FINDER_UNSEEN_B
 from engine.agents.earlier_scoring import (BETTER, _numbers, counted, excess, loses_final_test, market_inputs, own_verdict, plain_rule,
                                            record_features, recorded_of, score_added, sharpe, simulate_own, target_signals, tested_of)
 from engine.agents.graded_scorecard import compare_graded
-from engine.gates import RETURN, cut_inputs, resolve_settings
+from engine.gates import RETURN, cut_inputs, resolve_settings, stopping_at_the_first
 from engine.gates.core import INSUFFICIENT
 from engine.gates.edge import average_weights, block_length, edge_of, fair_benchmark, holding_period
 from engine.measure import spearman
@@ -140,7 +140,8 @@ def gate_verdicts(job: tuple[int, str, tuple[str, ...]]) -> dict[str, tuple[str,
     out = {}
     for name in wanted:
         found = own_verdict(inputs, codes[name], values, market.tradeable[0], tests=int(name in (LOST, HALF, ALONE)))
-        out[name] = (found.verdict, found.failure and found.failure["gate"])
+        verdict, failure = stopping_at_the_first({"report": found.as_dict()})
+        out[name] = (verdict, failure and failure["gate"])
     return out
 
 

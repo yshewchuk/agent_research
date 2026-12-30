@@ -11,7 +11,7 @@ Nothing here is reachable by an agent except the tool server's replies.
 """
 from __future__ import annotations
 
-from ..intraday import EVALUATOR_REFUSAL, TRACK
+from ..intraday import TRACK
 from ..tools import ROLE_TOOLS, tools_for
 from ..workingcopy import STORE_ROOTS
 
@@ -28,12 +28,9 @@ class AgentError(Exception):
 
 
 def text_prefix(role: str, store: str) -> str:
-    """Select a role's texts before either command creates a run or a trial copy."""
-    if store == TRACK:
-        if role == "evaluator":
-            raise AgentError(EVALUATOR_REFUSAL)
-        return f"{role}_intraday"
-    return role
+    """Select a role's texts before either command creates a run or a trial copy. The evaluator has one set for
+    both tracks."""
+    return f"{role}_intraday" if store == TRACK and role != "evaluator" else role
 
 
 def agent_tool_names(role: str, record: dict | None = None) -> list[str]:

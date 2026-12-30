@@ -57,8 +57,8 @@ The system of record for data is a private S3-compatible bucket, not the local d
 - **Local disk:** a cache with a size limit, never the only copy.
 - **Credentials:** the bucket's keys stay with the engine. No agent and no submitted code can reach them.
 - **Its own folder:** the lake uses one folder in the bucket, and the engine's credentials are limited to that folder, so it cannot read or delete anything else stored there.
-- **Ledger backup:** the ledger is copied to the same bucket. It holds measurements and not data rows.
-- **Deleting:** removing an instance's data means emptying the lake's folder and the local cache.
+- **Ledger backup:** the ledger is copied to the same bucket with every daily update ([how](docs/ledger-copies.md)). It holds measurements and not data rows.
+- **Deleting:** removing an instance's data means emptying the lake's folder and the local cache. The copies of the ledger stay unless the owner asks for them to go.
 
 ## How each agent does its job
 

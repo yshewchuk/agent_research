@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 import yaml
 
+from engine.evaluation import evaluation_config
 from engine.gates import LOWER_RISK, RETURN, claim_of, evaluate, render, resolve_settings
 from engine.gates.claims import (Comparison, _shrunk, figure_lines, figures, lower_risk_evidence, may_be_given_up, return_slack, rules,
                                  stands)
@@ -246,14 +247,16 @@ def test_sizing_by_risk_passes_the_claim_it_makes_and_not_the_other(sized):
     assert "change in downside swings" in text and "annual edge None" not in text
 
     other = evaluated(dataclasses.replace(subject, claim=RETURN), inputs, cap, FAST)
-    assert other.verdict == "rejected" and other.claim == RETURN
+    assert other.verdict == "holdout_not_released" and other.claim == RETURN
+    assert "edge_t" in [w["check"] for w in other.weaknesses]
     assert other.figures["development"] == done.figures["development"]      # both claims' figures, whichever is made
 
 
 @pytest.mark.parametrize("kind", ["moved", "random"])
-def test_the_same_amounts_without_the_forecast_are_rejected(kind):
+def test_the_same_amounts_without_the_forecast_are_weak(kind):
     done = evaluated(*simulated(kind, 1), FAST)
-    assert done.verdict == "rejected" and not done.holdout_released
+    assert done.verdict == "holdout_not_released" and not done.holdout_released
+    assert "downside_t" in [w["check"] for w in done.weaknesses if w["gate"] == "screen"]
 
 
 def test_merely_holding_less_in_the_test_is_not_lower_risk(sized):
@@ -274,8 +277,8 @@ def test_the_familys_limit_covers_both_claims(sized):
     subject, inputs, cap = sized
     done = evaluated(dataclasses.replace(subject, prior_holdout_runs=3), inputs, cap,
                      {**FAST, "evidence": {"samples": 500, "threshold": 0.05}})
-    assert done.verdict == "insufficient_evidence" and done.failure == {"gate": "holdout", "checks": ["tests_left"]}
-    assert not done.holdout_released
+    assert done.verdict == "holdout_not_released" and done.failure is None and not done.holdout_released
+    assert [w["check"] for w in done.weaknesses] == ["tests_left"]
 
 
 def test_the_return_claim_is_untouched_by_the_new_settings(sized):
@@ -306,8 +309,7 @@ def test_an_older_instance_works_with_the_defaults_and_the_upgrade_adds_them(res
     given = old.pop("lower_risk")
     old["evidence"]["threshold"] = 0.33                              # an owner's own choice stays
     f.write_text(yaml.safe_dump(old))
-    thresholds = {k: v for k, v in old.items() if k not in ("holdout_last_day", "agent_may_release_holdout")}
-    assert resolve_settings(thresholds)["lower_risk"] == given
+    assert evaluation_config(research_instance)[0]["lower_risk"] == given
     (report,) = [r for r in inspect_instance(research_instance).configs if r.name == "evaluation.yaml"]
     assert {s.path for s in report.missing_settings} == {f"lower_risk.{k}" for k in given}
     apply_upgrade(research_instance)

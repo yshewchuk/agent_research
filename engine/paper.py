@@ -4,8 +4,9 @@ owner; engine/paper_page.py writes the page.
 
 The account is the evaluator's: its loading, its signals, its simulator (engine/evaluation.py,
 engine/sim). It is replayed from its first session at every update, because a strategy may keep
-state of its own, and the sessions not yet recorded are added. In the ledger, for the owner only
-(no agent tool reads the folder):
+state of its own, and the sessions not yet recorded are added. A followed strategy on five-minute
+bars is stepped by session in the same way (engine/paper_intraday.py). In the ledger, for the owner
+only (no agent tool reads the folder):
 
     paper/<strategy id>/account.json       when it starts, its funds, and the account settings it
                                            keeps, written with its first session
@@ -45,6 +46,7 @@ from .evaluation import (EvaluationError, _account, _load, _remove_jobs, _signal
 from .gates import PASSED, RETURN, claim_of
 from .gates.edge import fair_benchmark
 from .groups import table
+from .intraday import TRACK
 from .ledger import Ledger, _dump, read_ledger
 from .outcomes import group_of
 from .paper_follow import FORWARD, Period, development_weights, eligible, local_day, periods
@@ -68,9 +70,11 @@ FAIR_MIX = "fair_mix"
 # Two readings of one value are the same within a millionth: less than a cent on any fund, and more
 # than the rounding left when Yahoo's prices are put back as traded after a later split.
 TOLERANCE = 1e-6
+LAST_BARS = 6                   # the last half hour of a session
 DAILY = 5                       # a series with a value on each of so many sessions running has one every session,
                                 # and one that then has none for longer than so many has stopped
-FIVE_MINUTE = "it trades on five-minute bars, and paper trading covers daily bars only so far"
+FIVE_MINUTE = "it trades on five-minute bars, and paper trading covers only the claim `return` there"
+FOLLOWED_ONLY = "it trades on five-minute bars, and such a strategy can be followed and not approved"
 MADE_UP = "it was developed on made-up day numbers, which have no next session to wait for"
 
 
@@ -118,9 +122,9 @@ def passed(ledger: Ledger) -> list[tuple[dict, dict]]:
 
 
 def refused(spec: dict) -> str | None:
-    """Why a passed strategy has no paper account in this slice, or None."""
-    if spec.get("store") == "intraday" or spec.get("interval") == "5m":
-        return FIVE_MINUTE
+    """Why a strategy can have no paper account, or None."""
+    if spec.get("store") == TRACK:
+        return None if claim_of(spec) == RETURN and spec.get("max_risk") is None else FIVE_MINUTE
     return None if spec.get("store") == STORE else MADE_UP
 
 
@@ -203,8 +207,10 @@ def altered(ledger: Ledger, sid: str) -> list[str]:
     return sorted(r for r in touched if now(r) != ledger.first_committed(r))
 
 
-def store_end(index: dict) -> date | None:
-    """The last day of the store's daily bars, from its index."""
+def store_end(index: dict, store: str = STORE) -> date | None:
+    """The last day of the store's daily bars, or of its five-minute bars, from its index."""
+    if store == TRACK:
+        return max((parse_date(e["date_max"]) for e in index["files"] if e["dataset"] == "bars_5m"), default=None)
     span = _bars_span(index)
     return span[1] if span else None
 
@@ -262,17 +268,17 @@ def changes(record: Record, today: list[dict]) -> list[dict]:
     return found
 
 
-def _fingerprints(market, signals: dict, first: int, stop: int) -> list[str]:
-    """For each bar of [first, stop), one hash of every fund's bars and every signal's values from
-    the first bar of the store to that bar."""
+def _fingerprints(market, signals: dict, first: int, ends: np.ndarray) -> list[str]:
+    """For each day that ends on one of the bars `ends`, the first of them starting on bar `first`, one hash of every
+    fund's bars and every signal's values from the first bar of the store to that day's last."""
     columns = [market.arrays[f] for f in FIELDS] + [table(v).reshape(len(market), -1) for v in signals.values()]
     rows = np.hstack([market.keys[:, None].astype(float), *columns])
     rows[np.isnan(rows)] = np.nan
     digest = hashlib.sha256(json.dumps([market.symbols, list(signals)]).encode())
     digest.update(rows[:first].tobytes())
     out = []
-    for row in rows[first:stop]:
-        digest.update(row.tobytes())
+    for start, end in zip([first, *(ends[:-1] + 1)], ends):
+        digest.update(rows[start:end + 1].tobytes())
         out.append(digest.hexdigest())
     return out
 
@@ -318,7 +324,7 @@ def _as_far(run: Callable, first: int, stop: int) -> tuple:
 
 @dataclass
 class _Paper:
-    """One strategy's account on today's data."""
+    """One strategy's account on today's data. engine/paper_intraday.py has the one on five-minute bars."""
     runner: Runner
     tag: str
     spec: dict
@@ -330,6 +336,16 @@ class _Paper:
     first: int                          # the account's first bar
     stop: int                           # the bar after the last that can be recorded
     fair: dict                          # {"weights", "every"}: the fixed comparison mix
+
+    late = "session"                    # what the late copy of the account fills later by
+
+    def end_of(self, days: int) -> int:
+        """The bar after the last of the account's first `days` days."""
+        return self.first + days
+
+    def ran(self, run) -> int:
+        """How many days a simulation covers."""
+        return len(run.equity)
 
     def strategy(self, past: list[dict | None], delay: int = 0, stop: int | None = None):
         """((simulation, the strategy's answers by bar) or None, the error that stopped it or None).
@@ -441,14 +457,42 @@ def _late(has: np.ndarray) -> bool:
     return bool(len(has) - end <= DAILY <= end and has[end - DAILY:end].all())
 
 
-def _recordable(market, start: date, first: int, series: list[str]) -> tuple[int, str | None, bool]:
-    """(how many of the days from bar `first`, the session of `start`, can be recorded, what stops the
+def _day_ends(market) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """(the last bar of each day of the market, the number of that day, whether any fund has a bar on it). On daily bars
+    every bar is a day. A five-minute market holds every scheduled session, those without a bar too: the
+    ones after its last bar have not arrived and are left out."""
+    if market.clock is None:
+        return np.arange(len(market)), market.keys, np.ones(len(market), dtype=bool)
+    ends = np.flatnonzero(market.clock["to_close"] == 0)
+    traded = np.logical_or.reduceat(np.isfinite(market.arrays["raw_close"]).any(axis=1), np.r_[0, ends[:-1] + 1])
+    arrived = slice(0, int(np.flatnonzero(traded)[-1]) + 1)
+    return ends[arrived], market.clock["session"][ends][arrived], traded[arrived]
+
+
+def _absent(market, ends: np.ndarray) -> list[str]:
+    """The funds that had a bar on the day before the newest and have none on it. On five-minute bars one that stops
+    more than half an hour before the close is not there yet either: a file cut short must not be recorded."""
+    if len(ends) < 2:
+        return []
+    out, (before, last) = [], (int(e) for e in ends[-2:])
+    first_before = int(ends[-3]) + 1 if len(ends) > 2 else 0
+    from_ = last if market.clock is None else max(last - LAST_BARS + 1, before + 1)
+    for f in market.symbols:
+        there = np.isfinite(market.column(f, "raw_close"))
+        if there[first_before:before + 1].any() and not there[from_:last + 1].any():
+            out.append(f)
+    return out
+
+
+def _recordable(market, start: date, series: list[str]) -> tuple[int, str | None, bool]:
+    """(how many of the days from `start` can be recorded, what stops the
     next one, whether that is a fault). A record is never changed, so a day is written only on data
     that looks complete: every earlier session is there, and on the newest day so is each fund that
     had a bar the day before (any of them: code can read a fund it does not name), and each of
     `series` that `_late` finds behind. Once a later session is in the store, what is missing is
     taken as such."""
-    days = [_day(k) for k in market.keys[first:]]
+    ends, numbers, traded = _day_ends(market)
+    days = [day for day in map(_day, numbers[traded]) if day >= start]
     for i, (have, due) in enumerate(zip_longest(days, sessions_between(start, days[-1]))):
         if have == due:
             continue
@@ -456,10 +500,8 @@ def _recordable(market, start: date, first: int, series: list[str]) -> tuple[int
             return i, f"the store holds bars for {have}, when the exchange was closed", True
         return i, (f"the store has no bar of any fund for the session of {due}, and holds later ones; complete the "
                    "download"), True
-    last = len(market) - 1
-    absent = [f for f in market.symbols if last and math.isfinite(market.column(f, "raw_close")[last - 1])
-              and not math.isfinite(market.column(f, "raw_close")[last])]
-    silent = [s for s in series if _late(np.isfinite(market.reference[s]))]
+    absent = _absent(market, ends)
+    silent = [s for s in series if _late(np.isfinite(market.reference[s][ends]))]
     if absent or silent:
         what = [f"no {kind} for {', '.join(names)}" for kind, names in (("bar", absent), ("value", silent)) if names]
         return len(days) - 1, (f"{' and '.join(what)} on {days[-1]} yet: the day is recorded once it arrives, or the next "
@@ -477,18 +519,21 @@ class _Update:
     completed: date                                  # the last session whose close has passed
     loaded: dict = field(default_factory=dict)
 
-    def load(self, cap, symbols: tuple | None = None):
-        if (str(cap), symbols) not in self.loaded:
-            self.loaded[str(cap), symbols] = _load(self.inst, self.storage, STORE, cap,
-                                                   None if symbols is None else list(symbols))
-        return self.loaded[str(cap), symbols]
+    def load(self, cap, symbols: tuple | None = None, store: str = STORE):
+        key = str(cap), symbols, store
+        if key not in self.loaded:
+            if store == TRACK:                       # ten years of them take a gigabyte: never two at once
+                self.loaded = {k: v for k, v in self.loaded.items() if k[2] != store}
+            self.loaded[key] = _load(self.inst, self.storage, store, cap, None if symbols is None else list(symbols))
+        return self.loaded[key]
 
     def opened(self, spec: dict, evaluation: dict, start: date) -> dict:
         """A new account: the evaluator's funds, and the instance's settings as they are today."""
         return {"strategy_id": spec["strategy_id"], "checksum": spec["checksum"],
                 "evaluation_id": evaluation["evaluation_id"], "start": start.isoformat(),
                 "reinvest_dividends": True,
-                "symbols": self.load(spec["seen_through"]).market.symbols, "simulator": simulator_settings(self.inst)}
+                "symbols": self.load(spec["seen_through"], store=spec["store"]).market.symbols,
+                "simulator": simulator_settings(self.inst)}
 
     def advance(self, item: Account) -> Outcome:
         """Record the strategy's missing sessions, and what changed under the recorded ones."""
@@ -497,25 +542,31 @@ class _Update:
         if self.completed < start:
             return Outcome(sid, f"starts on {start}; no session to record yet")
         account = record.account or self.opened(spec, evaluation, start)
-        data = self.load(self.completed, tuple(account["symbols"]))
+        data, five = self.load(self.completed, tuple(account["symbols"]), spec["store"]), spec["store"] == TRACK
         if lost := sorted(set(account["symbols"]) - set(data.market.symbols)):
             raise EvaluationError(f"the store no longer holds {', '.join(lost)}, which the account was opened with")
-        inputs, local = _account(self.inst, STORE, data, account["simulator"])
+        inputs, local = _account(self.inst, spec["store"], data, account["simulator"])
         market, known = inputs.market, len(record.days)
-        first = int(np.searchsorted(market.keys, (start - date(1970, 1, 1)).days))
-        if [d["day"] for d in record.days] != [market.label(b) for b in range(first, min(first + known, len(market)))]:
+        ends, numbers, _ = _day_ends(market)
+        at = int(np.searchsorted(numbers, (start - date(1970, 1, 1)).days))       # the account's first day
+        first, ends = int(ends[at - 1]) + 1 if at else 0, ends[at:]
+        if [d["day"] for d in record.days] != [str(_day(n)) for n in numbers[at:at + known]]:
             raise EvaluationError("the store does not hold every session already recorded, so the account cannot go on")
-        if first == len(market):
-            return Outcome(sid, f"starts on {start}; the store's data ends on {market.label(first - 1)}", waiting=True)
+        if not len(ends):
+            return Outcome(sid, f"starts on {start}; the store's data ends on {_day(numbers[-1])}", waiting=True)
 
         codes = signal_codes(self.ledger, spec)
         code = self.ledger.read_strategy_code(sid)
         groups = {s: group for s in codes if (group := group_of(self.ledger.read_signal(s).get("outcome")))}
         reads = sorted({name for text in codes.values() for name in series_named(text, data.data.series_names)})
-        count, why, fault = _recordable(data.market, start, first, reads)
+        count, why, fault = _recordable(data.market, start, reads)
         count = max(count, known)
         tag = f"paper-{sid}-{secrets.token_hex(4)}"
         prepared, last_stock = signal_data(self.ledger, codes, data, self.storage, self.runner, tag)
+        if five and why is None and (newest := _day(numbers[-1])) < self.completed:
+            waits = f"waiting for the five-minute bars of {next_session(newest)}"
+        else:
+            waits = None
         if last_stock is not None and count > known and last_stock < market.keys[first + count - 1]:
             count = max(known, int(np.searchsorted(market.keys, last_stock, side="right")) - first)
             why = f"waiting for daily stock observations after {_day(last_stock)}"
@@ -524,12 +575,12 @@ class _Update:
             return Outcome(sid, why, fault, waiting=True)
         try:
             signals = _signal_values(self.runner, codes, prepared, tag, groups)
-            prints = _fingerprints(market, signals, first, first + count)
+            prints = _fingerprints(market, signals, first, ends[:count])
             troubles = [why] if why else []
             if known == count and prints[-1:] == [d["fingerprint"] for d in record.days[-1:]]:
                 self.save(item, None, [], troubles)
                 through = parse_date(record.days[-1]["day"]) if known else None
-                return Outcome(sid, why or f"nothing to add, recorded through {through}", fault,
+                return Outcome(sid, why or "; ".join(filter(None, [f"nothing to add, recorded through {through}", waits])), fault,
                                through=through, waiting=through != self.completed)
             # Only the return test carries the development mix into its first check.
             # The other tests fit a fresh mix on the test itself.
@@ -539,20 +590,24 @@ class _Update:
                 holdout = next(g for g in evaluation["report"]["gates"] if g["name"] == "holdout")
                 weights = holdout["checks"][0]["numbers"]["fair_benchmark_weights"]
             allowed = (evaluation.get("funds") or {}).get("allowed")
-            paper = _Paper(self.runner, tag, spec, code, allowed, inputs, local, signals, first, first + count, {
-                "weights": weights,
-                "every": evaluation["thresholds"]["edge"]["fixed_mix_every_bars"]})
+            if five:
+                from .paper_intraday import FiveMinutePaper as kind
+                fair = {"sizes": evaluation["sizes_by_time_of_day"]}
+            else:
+                kind = _Paper
+                fair = {"weights": weights, "every": evaluation["thresholds"]["edge"]["fixed_mix_every_bars"]}
+            paper = kind(self.runner, tag, spec, code, allowed, inputs, local, signals, first, int(ends[count - 1]) + 1, fair)
             main, error = paper.strategy(record.days)
             if error is not None:
                 fault = True
                 detail = "" if item.period else f": {error}"
                 troubles.insert(0, f"it stopped on {market.label(error.bar)}{detail}")
-            if main is None or len(main[0].equity) < known:
+            if main is None or paper.ran(main[0]) < known:
                 raise EvaluationError(troubles[0])
             late, late_error = paper.strategy([d["late"] for d in record.days], delay=1)
             if late_error is not None and error is None:
                 detail = "" if item.period else f": {late_error}"
-                troubles.append(f"with every fill one session late it stopped on {market.label(late_error.bar)}{detail}")
+                troubles.append(f"with every fill one {paper.late} late it stopped on {market.label(late_error.bar)}{detail}")
             # Accounts opened before reinvestment keep the original rule on every replay.
             comparisons = paper.comparisons(account.get("reinvest_dividends", False))
             today = paper.days(main, late, comparisons, prints)
@@ -562,16 +617,17 @@ class _Update:
                 for name in recorded.keys() & replayed.keys() & following.keys():
                     following[name]["adjustment"] = replayed[name]["equity"] - recorded[name]["equity"]
             if found := changes(record, today):
-                again, _ = paper.strategy([], stop=first + known)
+                again, _ = paper.strategy([], stop=paper.end_of(known))
                 notes.append({"kind": "revision", "through": record.days[-1]["day"], "changes": found, "equity": {
                     "recorded": record.days[-1]["equity"], "corrected": today[known - 1]["equity"],
-                    "decided_again": float(again[0].equity.iloc[-1]) if again and len(again[0].equity) == known else None}})
+                    "decided_again": float(again[0].equity.iloc[-1]) if again and paper.ran(again[0]) == known else None}})
         finally:
             _remove_jobs(self.runner, tag)
         self.save(item, None if record.account else account, new, troubles, notes)
         said = [f"{len(new)} session{'s' if len(new) != 1 else ''} added, through {new[-1]['day']}"] if new else []
         said += [f"{len(found)} value{'s' if len(found) != 1 else ''} revised under recorded sessions"] if found else []
         through = parse_date(today[-1]["day"])
+        said += [waits] if waits else []
         return Outcome(sid, "; ".join(said + troubles) or f"nothing to add, recorded through {through}", fault,
                        added=len(new), through=through, waiting=through != self.completed)
 
@@ -706,6 +762,9 @@ def accounts(ledger: Ledger) -> tuple[list[Account | Outcome], list[Account | Ou
             forward.append(Outcome(sid, why, True, True))
     for spec, evaluation in passed(ledger):
         sid = spec["strategy_id"]
+        if spec.get("store") == TRACK:
+            approved.append(Outcome(sid, FOLLOWED_ONLY))
+            continue
         if why := kept_out(ledger, spec):
             approved.append(Outcome(sid, why, refused(spec) is None))
             continue

@@ -17,8 +17,10 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from engine.sim.accounting import Inputs, Simulation
-from .edge import (Edge, average_weights, bar_by_length, block_length, edge_of, evidence_share, fair_benchmark, holding_period,
-                   length_needed)
+from engine.sim.time_of_day import Comparison as TimeOfDayMix
+from engine.sim.time_of_day import time_of_day
+from .edge import (Edge, average_weights, bar_by_length, block_length, days_in, days_with_fills, edge_of, evidence_share,
+                   fair_benchmark, holding_period, length_needed)
 
 # The developer's backtest searches for the holdout length that would be enough more coarsely
 # than the evaluator: with at most this many resamples, to within 1/precision. The search at
@@ -46,20 +48,24 @@ class DevelopmentEdge:
     holding_period: float            # bars, within edge.holding_period_bars
     block: int                       # the block length every t-statistic of the evaluation uses
     edge: Edge
-    mix: Simulation                  # the fair benchmark's own run
+    mix: Simulation | TimeOfDayMix   # the fair benchmark's own run
 
 
 def development_edge(run: Simulation, inputs: Inputs, *, starting_cash: float, settings: Mapping,
-                     mix: Simulation | None = None) -> DevelopmentEdge:
+                     mix: Simulation | TimeOfDayMix | None = None) -> DevelopmentEdge:
     """The edge of `run` (a simulation of `inputs` from the strategy's first measured bar,
     engine/sim/measured.py) over the fixed mix at its own average weights, on the same inputs
     and costs and from the same bar, with the block from its holding period. `mix` is that mix's
-    run where it was not held in one go: the walk-forward test starts again from cash at every block."""
+    run where it was not held in one go: the walk-forward test starts again from cash at every block.
+    On five-minute bars the benchmark is the cost-free mix at the run's average weights by time of day, and
+    the holding period counts sessions."""
     e = settings["edge"]
     weights = average_weights(run)
     holding = holding_period(run, e["holding_period_bars"])
     block = block_length(holding, e["min_block_bars"])
-    if mix is None:
+    if mix is None and run.interval == "5m":
+        mix = time_of_day(inputs, run)
+    elif mix is None:
         mix = fair_benchmark(inputs, weights, starting_cash=starting_cash, start=run.start,
                              every=e["fixed_mix_every_bars"])
     return DevelopmentEdge(weights, holding, block, edge_of(run, mix, block, settings["bars_per_year"]), mix)
@@ -121,9 +127,9 @@ def evidence(edge: Edge, run: Simulation, holdout_bars: int, prior_holdout_runs:
 
 
 def position_changes(run: Simulation, holdout_bars: int, settings: Mapping) -> dict:
-    """Whether the holdout would hold enough bars with a fill, at the development rate."""
-    fill_bars = len({f.bar for f in run.fills})
-    rate = fill_bars / len(run.equity)
+    """Whether the holdout would hold enough bars (sessions on five-minute bars) with a fill, at the
+    development rate."""
+    rate = days_with_fills(run) / days_in(run)
     expected = rate * holdout_bars
     floor = settings["evidence"]["min_position_changes"]
     return {"passed": expected >= floor, "expected": expected, "development_rate": rate, "holdout_bars": holdout_bars,

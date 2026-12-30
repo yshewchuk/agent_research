@@ -11,12 +11,14 @@ import pandas as pd
 import pytest
 import yaml
 
+from engine.evaluation import evaluation_config
 from engine.gates import FALLING, RETURN, STEADY, CannotJudge, Subject, in_store, render, resolve_settings
 from engine.gates import declines, steady
 from engine.gates.calibration import TargetSource
 from engine.gates.claims import figure_lines
 from engine.gates.jobs import Judge
 from engine.instance import TEMPLATES
+from engine.runner import StrategyError
 from engine.sim.accounting import build_inputs
 from engine.upgrade import apply_upgrade, inspect_instance
 from tests.study_strategy_jobs import CASH, NO_SKILL, SKILL, WARM, YEAR, evaluated, periods, simulated, verdicts
@@ -199,7 +201,6 @@ def test_only_earning_in_the_declines_by_choice_and_keeping_it_passes():
 def test_too_few_declines_are_counted_apart_in_development_and_in_the_test():
     market = bumpy(falls=3)
     found = falling_of(-market, -0.2 * market, market)
-    assert not found.enough(holdout=False) and found.enough(holdout=True)
     assert "enough_declines" in failed(found.rules(2.0)) and "enough_declines" not in failed(found.rules(1.28, holdout=True))
     calm = falling_of(np.zeros(500), np.zeros(500), np.full(500, 0.0003))                    # never fell
     assert calm.numbers["declines"] == 0 and not calm.stands() and calm.evidence(1764, 1.28)["share"] == 0
@@ -285,8 +286,7 @@ def test_an_older_instance_works_with_the_defaults_and_the_upgrade_adds_them(res
     old, sections = yaml.safe_load(f.read_text()), ("steady_growth", "falling_markets", "maximum_risk")
     given = {name: old.pop(name) for name in sections}
     f.write_text(yaml.safe_dump(old))
-    thresholds = {k: v for k, v in old.items() if k not in ("holdout_last_day", "agent_may_release_holdout")}
-    assert {name: resolve_settings(thresholds)[name] for name in sections} == given
+    assert {name: evaluation_config(research_instance)[0][name] for name in sections} == given
     (report,) = [r for r in inspect_instance(research_instance).configs if r.name == "evaluation.yaml"]
     missing = {s.path for s in report.missing_settings}
     assert {"steady_growth.plain_mix", "falling_markets.min_fall", "maximum_risk.kind_of_fund"} <= missing
@@ -323,9 +323,10 @@ def test_steady_skill_passes_the_claim_it_makes(leaning):
 
 
 @pytest.mark.parametrize("kind", ["leans moved", "mix always", "shelter moved", "bonds always"])
-def test_accounts_with_no_skill_are_rejected(kind):
+def test_accounts_with_no_skill_are_weak(kind):
     done = evaluated(*simulated(kind, 1), FAST)
-    assert done.verdict == "rejected" and not done.holdout_released
+    assert done.verdict == "holdout_not_released" and not done.holdout_released
+    assert "screen" in [w["gate"] for w in done.weaknesses]
 
 
 def test_a_plain_mix_that_cannot_be_formed_stops_the_evaluation_before_anything_is_released(leaning):
@@ -372,16 +373,33 @@ def test_earning_in_every_decline_passes_the_falling_markets_claim():
     assert "beyond_mix=" in text and "growth during the declines" in text
 
 
-def test_too_few_declines_are_insufficient_evidence_in_either_period():
+def test_too_few_declines_are_a_weakness_in_development_and_leave_the_claim_open_in_the_test():
     done = evaluated(*timed_account(falls=(3, 4)), FAST)
-    assert done.verdict == "insufficient_evidence" and not done.holdout_released
-    assert done.failure == {"gate": "evidence", "checks": ["enough_declines"]}
-    assert [g["name"] for g in done.gates] == ["account_fit", "audit", "evidence"]
-    # in the test the holdout is spent, and the verdict is still not a rejection
+    assert done.verdict == "holdout_not_released" and done.failure is None and not done.holdout_released
+    assert "enough_declines" in [w["check"] for w in done.weaknesses]
+    assert [g["name"] for g in done.gates][:5] == ["account_fit", "audit", "stress", "screen", "evidence"]
+    # in the test the holdout is spent, and that is still no fault
     low = {**FAST, "evidence": {"samples": 300, "threshold": 0.0, "min_position_changes": 1}}
     done = evaluated(*timed_account(falls=(6, 1)), low)
-    assert done.verdict == "insufficient_evidence" and done.holdout_released
-    assert done.failure == {"gate": "holdout", "checks": ["enough_declines"]}
+    assert done.verdict == "tested" and done.failure is None and done.holdout_released
+    few = next(c for c in done.gates[-1]["checks"] if c["name"] == "enough_declines")
+    assert few["numbers"]["clears_bar"] is False and not done.gates[-1]["numbers"]["clears_bar"]
+
+
+def test_a_final_test_that_the_machine_stopped_at_its_second_run_keeps_nothing_of_the_first():
+    subject, inputs, cap = timed_account()
+    tests = []
+
+    def make(params, seen):
+        if len(seen) == len(inputs.market):
+            tests.append(params)
+            if len(tests) == 2:                      # the run at twice the costs, after every figure of the first
+                raise StrategyError({"type": "TimeLimit", "line": None, "message": "10 s"})
+        return subject.make_source(params, seen)
+
+    done = evaluated(dataclasses.replace(subject, make_source=make), inputs, cap, FAST)
+    assert len(tests) == 2 and done.verdict == "not_finished" and done.holdout_released
+    assert set(done.figures) == set(done.maximum_risk) == {"development"} and done.gates[-1]["checks"] == []
 
 
 # ---------- a small part of the study ----------

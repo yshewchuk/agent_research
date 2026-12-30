@@ -34,7 +34,7 @@ def list_submissions(ctx, args):
     for spec in _pending(ctx):
         sid = spec["strategy_id"]
         rows.append({"strategy_id": sid, "title": spec["title"], "claim": claim_of(spec), "max_risk": spec.get("max_risk"), "signals": spec["signals"],
-                     "evaluations": [{"verdict": e["verdict"], "failure_category": e["failure_category"]}
+                     "evaluations": [{k: v for k, v in for_agents(e).items() if k != "evaluation_id"}
                                      for e in earlier if e["strategy_id"] == sid]})
     return Reply(result={"submissions": rows})
 
@@ -79,6 +79,8 @@ def read_submission(ctx, args):
         signals.append(item)
     result = {key: spec[key] for key in ("strategy_id", "title", "description", "rationale", "params")}
     result.update(claim=claim_of(spec), max_risk=spec.get("max_risk"), code=code["strategy"], signals=signals, trials_behind=trials_behind(ctx.ledger, spec))
+    if spec.get("interval") == "5m":
+        result.update({key: spec[key] for key in ("interval", "schedule", "placement_bars")})
     if spec.get("stand_ins"):
         # {signal: its stand-in}: the code may read the stand-in only where the signal has no value
         result["stand_ins"] = spec["stand_ins"]
@@ -150,7 +152,7 @@ def _close(ctx, tool):
 
 
 def evaluate(ctx, args):
-    from ..evaluation import evaluate_strategy
+    from ..evaluation import EvaluationNotFinished, evaluate_strategy
 
     inp = Inputs(args, "strategy_id")
     sid = inp.text("strategy_id", 40)
@@ -170,6 +172,9 @@ def evaluate(ctx, args):
         except HoldoutCountChanged:
             raise Rejected("holdout", "Another strategy sharing a signal released its holdout. "
                            "This holdout is unused. A new run is needed to repeat the gates.") from None
+        except EvaluationNotFinished as e:
+            raise Rejected("not_finished", f"The evaluation was {e}. Nothing was recorded, and this says nothing about the "
+                           "strategy. A new run is needed to repeat the gates.") from None
         if not _remaining(ctx):
             _close(ctx, "evaluate")
     result = {"strategy_id": sid, **for_agents(record), "holdout_released": record["holdout_released"],

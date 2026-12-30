@@ -52,6 +52,7 @@ from ..confirmation import CONFIRMED
 from ..config import Instance
 from ..gates.claims import LOWER_RISK, RETURN
 from ..gates.core import NOT_RELEASED
+from ..gates.findings import stopping_at_the_first
 from ..gates.tested import clears_bar
 from ..ledger import Ledger
 from ..outcomes import OutcomeSpec
@@ -526,7 +527,8 @@ def write_record(inst: Instance, market: EarlierMarket) -> tuple[dict[str, Signa
 
 
 def recorded_verdict(inst: Instance, strategy_id: str) -> str:
-    return [e for e in Ledger(inst.ledger_dir).evaluations() if e["strategy_id"] == strategy_id][-1]["verdict"]
+    """By the first gate that held something against it, so that the markets stay those of earlier benchmarks."""
+    return stopping_at_the_first([e for e in Ledger(inst.ledger_dir).evaluations() if e["strategy_id"] == strategy_id][-1])[0]
 
 
 def final_test_lost(inst: Instance, strategies: dict[str, str]) -> bool:

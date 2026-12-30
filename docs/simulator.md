@@ -457,10 +457,11 @@ the run's cap. Grid points, walk-forward blocks and neighbours get none.
 - `family_tests` gives the holdout runs already `used` across those families,
   the `limit` (`holdout.max_tests_per_family`), how many are `left`, and
   `holdout_bar_next_test`, the bar this strategy's test would have to reach.
-- `expected_result`: `result` (`rejected_at_screen`, `insufficient_evidence`,
-  `no_tests_left` or `holdout`), the same in words, and what it assumes: that the account,
+- `expected_result`: `result` (`weak_at_screen`, `too_few_declines`, `unlikely_to_show_in_holdout`, `no_tests_left`,
+  `holdout` or `over_declared_risk`), the same in words, and what it assumes: that the account,
   audit and stress checks pass, and that no other strategy in those families uses a test
-  before this one is evaluated.
+  before this one is evaluated. The evaluator records the first four as
+  [weaknesses](evaluation.md#faults-and-weaknesses), which keep no strategy out, and the last as a fault.
 
 Settings come from the instance's `config/evaluation.yaml` through `evaluation_config`, the
 evaluator's own loader. A part that cannot be worked out is `{"unavailable": reason}`: no
@@ -468,9 +469,8 @@ t-statistic (a run that never trades, or one shorter than two blocks), no bars a
 cap, a store calendar that cannot be read, or a missing settings file (the whole outlook). An error inside the outlook never fails the
 backtest. The trial-log entry records `outlook_seconds`. For the same strategy submitted
 straight after the backtest, every number but `holdout_bars_needed` equals what
-`research evaluate --no-holdout` reports at gates 2, 4, 5 and 6, when the evaluation reaches them
-(a test checks it field by field). A strategy stopped by the account, audit or stress checks
-gets no gate 4 or 5 numbers from the evaluator, so the outlook assumes those checks pass. If
+`research evaluate --no-holdout` reports at gates 2, 4, 5 and 6
+(a test checks it field by field). If
 this exact strategy's holdout has been run already, `expected_result` says the evaluator will
 not evaluate it again.
 

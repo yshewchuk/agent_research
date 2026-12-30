@@ -144,13 +144,20 @@ def test_queue_scope_earlier_verdict_and_submission_fields(inst):
     future = submit(ledger, seen=5020)
     decided = submit(ledger, code=CODE + "# earlier\n")
     last = submit(ledger, code=CODE + "# next\n")
-    for sid, verdict in (("str-0001", "holdout_not_released"), (decided, "rejected")):
-        ledger.write_evaluation(dict(strategy_id=sid, verdict=verdict, failure_category=None,
-                                     report={"secret_gate_results": 12}))
+    for sid, verdict in (("str-0001", "rejected"), (decided, "rejected")):
+        # one weak at dearer costs whose late run the machine stopped, one that broke a rule of the account
+        failed = ({"costs": {"secret_gate_result": 12}, "late_fills": {"error": "RunnerError: the sandbox did not start"}} if sid != decided
+                  else {"account_rules": {"breach": "long_only"}})
+        gate = {"name": "account_fit" if sid == decided else "stress", "passed": False,
+                "checks": [{"name": name, "passed": False, "numbers": numbers} for name, numbers in failed.items()]}
+        ledger.write_evaluation(dict(strategy_id=sid, verdict=verdict, failure_category=None, holdout_released=False,
+                                     report={"verdict": verdict, "failure": None, "gates": [gate]}))
     run = start(inst)
     rows = call_tool(inst, run, "list_submissions")["result"]["submissions"]
     assert [s["strategy_id"] for s in rows] == ["str-0001", last]
-    assert rows[0]["evaluations"] == [{"verdict": "holdout_not_released", "failure_category": None}]
+    # the names of its weaknesses, and no figure
+    assert rows[0]["evaluations"] == [{"verdict": "not_finished", "failure_category": None, "weaknesses": ["costs"]}]
+    assert "secret_gate_result" not in json.dumps(rows)
     universe = call_tool(inst, run, "list_universe")["result"]
     assert "fixed" in universe["gates"] and "strategy" in universe["interface"]
     assert universe["account"]["benchmark_fund"] == "AAA"
@@ -296,7 +303,7 @@ def test_review_must_quote_whole_lines_and_reject_stops_before_loading(inst, mon
     developer = start(inst, "developer")
     view = call_tool(inst, developer, "search_ledger", {"id": "str-0001"})["result"]["item"]
     assert view["evaluations"] == [{"evaluation_id": record["evaluation_id"], "verdict": "rejected",
-                                    "failure_category": "code_review"}]
+                                    "failure_category": "code_review", "weaknesses": []}]
     assert "private doubts" not in json.dumps(view) and EVIDENCE["why"] not in json.dumps(view)
     empty = start(inst)
     assert call_tool(inst, empty, "nothing_to_evaluate")["status"] == "ok"

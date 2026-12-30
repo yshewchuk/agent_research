@@ -1,7 +1,9 @@
 """The edge over the fair benchmark, its block-based t-statistic, and block resampling.
 
 The edge is the strategy's daily return minus the fair benchmark's: a fixed mix at the
-strategy's average closing weights, on the same inputs and costs.
+strategy's average closing weights, on the same inputs and costs. On five-minute bars a day is a
+session, and the benchmark is the cost-free mix at the strategy's average weights by time of day
+(engine/sim/time_of_day.py). Every count of bars below is then a count of sessions.
 """
 from __future__ import annotations
 
@@ -13,6 +15,8 @@ import numpy as np
 
 from engine.sim.accounting import Inputs, Simulation, simulate
 from engine.sim.stats import performance_frame
+from engine.sim.time_of_day import Comparison as TimeOfDayMix
+from engine.sim.time_of_day import session_returns
 
 
 class FixedMixSource:
@@ -41,10 +45,26 @@ def fair_benchmark(inputs: Inputs, weights: Mapping[str, float], *, starting_cas
                     start=start, stop=stop)
 
 
-def daily_returns(run: Simulation) -> np.ndarray:
+def daily_returns(run: Simulation | TimeOfDayMix) -> np.ndarray:
+    """One return a day. On five-minute bars one a session, the first from the starting cash."""
+    if isinstance(run, TimeOfDayMix):
+        return run.returns
+    if run.interval == "5m":
+        return session_returns(run)
     equity = run.equity.to_numpy(float)
     previous = equity[:-1]
     return np.divide(np.diff(equity), previous, out=np.zeros_like(previous), where=previous > 0)
+
+
+def days_in(run: Simulation) -> int:
+    """The days a run covers: its bars, or its sessions on five-minute bars."""
+    return len(run.session_equity if run.interval == "5m" else run.equity)
+
+
+def days_with_fills(run: Simulation) -> int:
+    if run.interval == "5m":
+        return int((performance_frame(run).orders > 0).sum())
+    return len({f.bar for f in run.fills})
 
 
 def holding_period(run: Simulation, bounds) -> float:
@@ -143,7 +163,7 @@ class Edge:
                 "returns": len(self.returns), "block_bars": self.block}
 
 
-def edge_of(run: Simulation, benchmark: Simulation, block: int, bars_per_year: int) -> Edge:
+def edge_of(run: Simulation, benchmark: Simulation | TimeOfDayMix, block: int, bars_per_year: int) -> Edge:
     return Edge(daily_returns(run) - daily_returns(benchmark), block, bars_per_year)
 
 

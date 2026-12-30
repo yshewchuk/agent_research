@@ -110,10 +110,12 @@ def test_unevaluated_strategy_then_latest_without_a_release(chain, capsys):
     text = trace(inst, capsys, "str-0001")
     assert "No evaluation yet" in text and "## The review" not in text
     ledger.write_evaluation(ev)
-    ledger.write_evaluation(dict(ev, verdict="rejected", failure_category="stress"))
+    weak = {"name": "stress", "passed": False, "checks": [{"name": "costs", "passed": False, "numbers": {}}]}
+    # an older record: rejected for what is a weakness today
+    ledger.write_evaluation(dict(ev, verdict="rejected", failure_category="stress", report={"gates": [weak]}))
     text = trace(inst, capsys, "str-0001")
-    assert "ev-0002" in text and "ev-0001" not in text
-    assert "stress" in text and "## The holdout release" not in text
+    assert "ev-0002" in text and "ev-0001" not in text and "Weaknesses**  dearer costs" in text
+    assert "holdout_not_released" in text and "## The holdout release" not in text
 
 
 def test_number_and_every_link(chain, capsys):

@@ -627,6 +627,9 @@ def test_beyond_other_columns_is_what_test_signal_gives_beyond_registered_signal
     known = X.notna() & AFTER.notna() & other.notna() & study.baseline(D, RET).notna()
     assert both["bars"] == known.sum() and both["partial_rank_correlation"] == pytest.approx(measure.partial_spearman(
         X[known].to_numpy(), AFTER[known].to_numpy(), [other[known].to_numpy(), study.baseline(D, RET)[known].to_numpy()]), abs=1e-12)
+    # and the same as `beyond` of test_signal, which always takes the baseline out too
+    tested = measure.measure_beyond(X.to_numpy(), AFTER.to_numpy(), [study.baseline(D, RET).to_numpy(), other.to_numpy()], labels, True, 3, samples=20)
+    assert tested["usable_bars"] == both["bars"] and tested["partial_rank_correlation"] == pytest.approx(both["partial_rank_correlation"], abs=1e-12)
 
 
 def test_beyond_goes_with_every_outcome_period_lag_and_setting():

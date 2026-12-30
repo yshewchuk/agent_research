@@ -6,7 +6,9 @@ count of tests left comes from the families already recorded in the ledger.
 """
 from __future__ import annotations
 
+import contextlib
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from itertools import combinations
 
@@ -21,11 +23,12 @@ from .ledger import LedgerError, read_ledger
 from .measure import MIN_PAIRS, spearman
 from .outcomes import group_of
 from .runner import RunnerError, StrategyError
-from .runs import RunError, rebuilt, research_settings, store_cap
+from .runs import RunError, one_copy, research_settings, same_data, store_cap
 from .sim.accounting import simulate
 from .sim.decisions import close_source
 from .sim.sandboxed import sandbox_factory
 from .sim.schedule import read_schedule
+from .stops import stopped
 from .storage import open_storage
 from .toolrequests import printable
 from .tools.common import Rejected
@@ -76,19 +79,30 @@ def _values(ctx, sid):
     return pd.DataFrame(groups.table(values), index=ctx.market.days, columns=group_of(card.get("outcome")))
 
 
-def _replay(inst, ledger, entries, store, strategies, read=None):
-    """Work from the submitted runs' settings and caps, with only transient working copies. `read`: what to keep of
-    each instead of its holdings or values."""
+def _replay(inst, ledger, entries, store, strategies, read=None, parallel=1):
+    """Work from the submitted runs' settings and caps, with only transient working copies: one at a time, which serves
+    every run on the same data. `read`: what to keep of each instead of its holdings or values. `parallel`: how many of a
+    copy's entries are read at a time. One that the machine stopped beside others (engine/stops.py) is read once more, alone."""
     read = read or (_holdings if strategies else _values)
     if store == intraday.TRACK:
         cap = intraday.blocks(inst)["signal_test_end" if strategies else "finder_cap"]
     else:
         cap, _ = store_cap(inst, open_storage(inst), store)
-    by_run = defaultdict(list)
+    by_run, by_data = defaultdict(list), defaultdict(list)
     for sid, entry in entries.items():
         by_run[entry.get("run")].append(sid)
     series, errors = {}, {}
     failures = (EvaluationError, LedgerError, RunError, Rejected, RunnerError, StrategyError, ValueError)
+
+    def one(item, again=parallel > 1):
+        ctx, sid = item
+        try:
+            series[sid] = read(ctx, sid)
+        except failures as exc:
+            if again and stopped(exc):
+                return item
+            errors[sid] = str(exc)
+
     for rid, ids in by_run.items():
         try:
             record = ledger.read_run(rid)
@@ -96,15 +110,32 @@ def _replay(inst, ledger, entries, store, strategies, read=None):
                 raise ValueError("the run is outside this store's development period")
             if any(record["cap"] != entries[sid]["seen_through"] for sid in ids):
                 raise ValueError("the submission and run caps disagree")
-            with rebuilt(inst, record, ledger) as ctx:
-                for sid in ids:
-                    try:
-                        series[sid] = read(ctx, sid)
-                    except failures as exc:
-                        errors[sid] = str(exc)
+            by_data[same_data(inst, record)].append((record, ids))
         except failures as exc:
             errors.update(dict.fromkeys(ids, str(exc)))
-    return series, errors
+    for some in by_data.values():
+        try:
+            with one_copy(inst, some[0][0], ledger) as context:
+                work = []
+                for record, ids in some:
+                    try:
+                        ctx = context(record, work[0][0] if work else None)
+                        work.extend((ctx, sid) for sid in ids)
+                    except failures as exc:
+                        errors.update(dict.fromkeys(ids, str(exc)))
+                with contextlib.suppress(*failures):
+                    work and work[0][0].market               # once, before several ask for it. If it fails, each entry says why
+                pool = ThreadPoolExecutor(parallel)
+                try:
+                    late = list(pool.map(one, work))
+                finally:
+                    pool.shutdown(cancel_futures=True)       # an interrupted list does not go on to its end
+                for item in filter(None, late):
+                    one(item, again=False)
+        except failures as exc:
+            errors.update(dict.fromkeys((sid for _, ids in some for sid in ids), str(exc)))
+    order = [sid for ids in by_run.values() for sid in ids]
+    return {sid: series[sid] for sid in order if sid in series}, errors
 
 
 def holdings_overlap(a, b):

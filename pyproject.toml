@@ -3,7 +3,7 @@ name = "agent-research"
 version = "0.1.0"
 description = "Base system for agent-driven investment research: data lake, checks and calibration stores."
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.11.4"
 dependencies = [
     "pandas>=2.2",
     "pyarrow>=15",

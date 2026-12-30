@@ -7,7 +7,7 @@ from functools import lru_cache
 
 import numpy as np
 
-from engine.gates import Subject, cut_inputs, evaluate, render
+from engine.gates import NOT_RELEASED, Subject, cut_inputs, evaluate, read, render
 from engine.gates.calibration import Context, TargetSource, _hold, _mean
 from engine.gates.market import Planted, synthetic_market
 
@@ -76,7 +76,7 @@ def test_a_weight_near_full_investment_is_judged_on_the_neighbours_the_account_p
     assert check["numbers"]["parameters_without_permitted_neighbour"] == []
     assert check["numbers"]["median_annual_edge"] == float(np.median([r["annual_edge"] for r in kept]))
     assert check["passed"] is True, render(evaluation)
-    assert "not permitted by the account (no_margin), left out" in render(evaluation)
+    assert "not allowed (no_margin), left out" in render(evaluation)
 
 
 def test_a_neighbour_that_fails_for_another_reason_still_counts_against_the_strategy():
@@ -85,18 +85,75 @@ def test_a_neighbour_that_fails_for_another_reason_still_counts_against_the_stra
     (row,) = [r for r in check["numbers"]["neighbours"] if r["parameter"] == "weight" and r["value"] == 0.95 * 0.9]
     assert row["permitted"] is True and "RuntimeError" in row["error"] and row["positive_required"]
     assert check["passed"] is False
-    assert evaluation.verdict == "rejected" and evaluation.failure == {"gate": "stress", "checks": ["nearby_parameters"]}
+    # a weakness, and no fault: the strategy's own settings do not raise
+    assert evaluation.verdict == NOT_RELEASED and [w["check"] for w in evaluation.weaknesses] == ["nearby_parameters"]
 
 
-def test_a_parameter_whose_every_neighbour_breaches_fails_the_check():
-    # breaching wherever a parameter moves would otherwise empty the check, like the
-    # exact-parameter flaw with a breach in place of noise
+def test_a_parameter_without_a_value_the_account_allows_is_listed_and_is_no_weakness():
     evaluation = run(subject(0.8, breach_elsewhere=True))
     check = nearby(evaluation)
     weights = [r for r in check["numbers"]["neighbours"] if r["parameter"] == "weight"]
     assert len(weights) == 4 and not any(r["permitted"] for r in weights)
     assert check["numbers"]["parameters_without_permitted_neighbour"] == ["weight"]
-    assert check["passed"] is False
+    assert check["passed"] is True and not evaluation.weaknesses and "note" not in check["numbers"]
+    assert "weight: not varied, no nearby value is allowed" in render(evaluation)
+
+
+def test_where_no_parameter_can_be_varied_the_check_says_so_and_is_no_weakness():
+    sub = subject(0.8, breach_elsewhere=True)
+    evaluation = run(Subject(lambda params, market: sub.make_source({"lookback": 3, **params}, market), {"weight": 0.8}))
+    check = nearby(evaluation)
+    assert check["passed"] is True and not evaluation.weaknesses
+    assert check["numbers"]["tried"] == check["numbers"]["not_permitted"] == 4 and check["numbers"]["median_annual_edge"] is None
+    assert "no parameter can be varied, so nothing was checked" in render(evaluation)
+
+
+def test_a_neighbour_that_holds_a_fund_outside_the_signals_is_left_out_and_the_strategy_itself_is_not_blamed():
+    inputs, _ = market()
+    sub = subject(0.8)
+    elsewhere = next(f for f in inputs.tradeable if f != "SC")
+
+    class Strays:
+        def __init__(self, source):
+            self.source = source
+
+        def decide(self, bar, holdings):
+            found = self.source.decide(bar, holdings)
+            return {elsewhere: 0.5} if found else found
+
+    def make(params, mkt):
+        source = sub.make_source(params, mkt)
+        return Strays(source) if params["weight"] > 0.85 else source
+
+    evaluation = run(Subject(make, sub.declared, allowed_funds=frozenset({"SC"})))
+    rows = [r for r in nearby(evaluation)["numbers"]["neighbours"] if not r["permitted"]]
+    assert [r["breach"]["rule"] for r in rows] == ["fund_not_named_by_signals"] * 2
+    assert evaluation.verdict == NOT_RELEASED and not evaluation.weaknesses
+    # at its own settings the same is a fault
+    evaluation = run(Subject(lambda params, mkt: Strays(sub.make_source(params, mkt)), sub.declared, allowed_funds=frozenset({"SC"})))
+    assert evaluation.verdict == "rejected" and evaluation.failure["checks"] == ["account_rules", "funds_named_by_signals"]
+
+
+def older(evaluation) -> dict:
+    """The evaluation as an engine before 30 December 2026 recorded it: a parameter without an allowed value failed the check,
+    and the gates after it were not run."""
+    report = evaluation.as_dict()
+    report["gates"] = report["gates"][:3]
+    check = report["gates"][2]["checks"][4]
+    assert check["name"] == "nearby_parameters"
+    check["passed"] = False
+    return {"verdict": "rejected", "failure_category": "stress", "report": {**report, "verdict": "rejected"}}
+
+
+def test_an_older_record_that_failed_only_for_a_parameter_without_an_allowed_value_has_no_weakness():
+    found = read(older(run(subject(0.8, breach_elsewhere=True))))
+    assert not (found.faults or found.weaknesses or found.stopped) and found.missing == ("screen", "evidence")
+    # with a neighbour that did badly as well, the weakness stands
+    record = older(run(subject(0.8, breach_elsewhere=True)))
+    rows = record["report"]["gates"][2]["checks"][4]["numbers"]["neighbours"]
+    bad = next(r for r in rows if r["permitted"])
+    bad.update(annual_edge=-0.01, positive_required=True)
+    assert [w["check"] for w in read(record).weaknesses] == ["nearby_parameters"]
 
 
 def test_small_integers_take_whole_steps_and_fractional_zero_is_listed():
