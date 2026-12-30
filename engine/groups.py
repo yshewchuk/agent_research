@@ -19,8 +19,8 @@ from collections.abc import Mapping
 
 import numpy as np
 
-from .measure import (BOOTSTRAP_SAMPLES, BOOTSTRAP_SEED, MAX_SIMILAR_LISTED, MIN_BLOCK, MIN_PAIRS, MIN_PERIOD_BARS,
-                      _sign, beyond_periods, period_labels, windows_apart)
+from .measure import (BOOTSTRAP_SAMPLES, BOOTSTRAP_SEED, COMPARED, MAX_SIMILAR_LISTED, MIN_BLOCK, MIN_PAIRS, MIN_PERIOD_BARS,
+                      _sign, beyond_periods, leading, period_labels, shared_bars, windows_apart)
 from .outcomes import GroupSpec, forward_return
 from .sandbox import later
 from .sandbox.later import MIN_FUNDS, daily_terms, overlap_kept
@@ -146,36 +146,40 @@ def mirrored(spec: GroupSpec, inverse_of: dict[str, str]) -> list[tuple[str, str
 # ---------- against other group signals ----------
 
 def similarity(values: np.ndarray, funds: tuple[str, ...], other: np.ndarray,
-               other_funds: tuple[str, ...]) -> tuple[int, float | None]:
-    """(funds in common, mean daily rank correlation of the two signals across them).
+               other_funds: tuple[str, ...]) -> tuple[int, float | None, dict]:
+    """(funds in common, mean daily rank correlation of the two signals across them, the days they share).
 
     Two groups are compared when they share at least half of the smaller one; otherwise there is
     no correlation. The same formula on a group with a fund added or dropped is then the same
     signal, and on mostly other funds it is a new question with evidence of its own. Half of the
     smallest group is three funds, the fewest whose order says more than a sign."""
     shared = [f for f in funds if f in other_funds]
+    mine, its = values[:, [funds.index(f) for f in shared]], other[:, [other_funds.index(f) for f in shared]]
+    days = shared_bars(*(np.isfinite(v).sum(axis=1) >= MIN_PAIRS for v in (mine, its)))
     if 2 * len(shared) < min(len(funds), len(other_funds)):
-        return len(shared), None
-    daily = daily_correlations(values[:, [funds.index(f) for f in shared]],
-                               other[:, [other_funds.index(f) for f in shared]], least=MIN_PAIRS)
-    return len(shared), _mean(daily)
+        return len(shared), None, days
+    return len(shared), _mean(daily_correlations(mine, its, least=MIN_PAIRS)), days
 
 
 def compared(values: np.ndarray, spec: GroupSpec, registered: list[dict]) -> list[dict]:
     """The registered group signals with their similarity to this one, most similar first."""
     each = []
     for r in registered:
-        shared, rho = similarity(values, spec.symbols, r["values"], r["group"])
-        each.append({"signal_id": r["signal_id"], "title": r.get("title"), "rank_correlation": rho,
+        shared, rho, days = similarity(values, spec.symbols, r["values"], r["group"])
+        each.append({"signal_id": r["signal_id"], "title": r.get("title"), "rank_correlation": rho, **days,
                      "same_outcome": r.get("outcome_key") == spec.key(), "shared_funds": shared})
     each.sort(key=lambda e: (e["rank_correlation"] is None, -abs(e["rank_correlation"] or 0.0)))
     return each
 
 
-def most_similar(each: list[dict]) -> dict | None:
-    if not each or each[0]["rank_correlation"] is None:
-        return None
-    return {k: each[0][k] for k in ("signal_id", "title", "rank_correlation", "shared_funds")}
+def most_similar(each: list[dict], same_outcome: bool = False) -> dict | None:
+    return leading(each, (*COMPARED, "shared_funds"), same_outcome)
+
+
+def _days_with_all(values: np.ndarray, outcomes: np.ndarray, controls: list[np.ndarray]) -> int:
+    """The days on which enough funds have everything for `remainder` to rank them."""
+    every = np.all([np.isfinite(v) for v in (values, outcomes, *controls)], axis=0)
+    return len(usable_days(np.where(every, values, np.nan), np.where(every, outcomes, np.nan)))
 
 
 def against_registered(values: np.ndarray, outcomes: np.ndarray, spec: GroupSpec, registered: list[dict]) -> dict:
@@ -184,9 +188,10 @@ def against_registered(values: np.ndarray, outcomes: np.ndarray, spec: GroupSpec
     same_outcome = [r for r in registered if r.get("outcome_key") == spec.key()]
     beyond = remainder(values, outcomes, [r["values"] for r in same_outcome]) if same_outcome else None
     return {"compared": sum(e["rank_correlation"] is not None for e in each), "most_similar": most_similar(each),
-            "rank_correlations": each[:MAX_SIMILAR_LISTED],
+            "closest_same_outcome": most_similar(each, same_outcome=True), "rank_correlations": each[:MAX_SIMILAR_LISTED],
             "same_outcome_signals": [r["signal_id"] for r in same_outcome],
-            "partial_rank_correlation": None if beyond is None else _mean(beyond)}
+            "partial_rank_correlation": None if beyond is None else _mean(beyond),
+            "partial_usable_bars": _days_with_all(values, outcomes, [r["values"] for r in same_outcome]) if same_outcome else None}
 
 
 # ---------- all of it ----------
@@ -268,7 +273,7 @@ def measure_group(values: np.ndarray, outcomes: np.ndarray, baselines: dict[str,
         "measured": MEASURED,
         "bars": len(labels),
         "usable_bars": days,
-        "independent_observations": days / float(h),
+        "independent_observations": windows_apart(np.flatnonzero(counts), h),
         "rank_correlation": rho,
         "rank_correlation_range_90": date_range(daily, h, seed, samples),
         "bootstrap": {"samples": int(samples), "block_length": max(2 * h, MIN_BLOCK), "block_unit": "days"},

@@ -184,7 +184,7 @@ def test_groups_are_compared_when_they_share_half_of_the_smaller_one():
     assert each["0-12"]["rank_correlation"] == pytest.approx(-1)
     assert each["3-9"]["rank_correlation"] == pytest.approx(1)           # three of six: half
     assert each["4-12"] == {"signal_id": "4-12", "title": None, "rank_correlation": None, "same_outcome": False,
-                            "shared_funds": 2}
+                            "shared_funds": 2, "shared_bars": 0, "share_of_this": None, "share_of_other": None}
     assert abs(each["0-6"]["rank_correlation"]) < 0.1
     assert most_similar(list(each.values()))["signal_id"] in ("0-7", "3-9", "0-12")
     assert most_similar([]) is None and most_similar([each["4-12"]]) is None
@@ -193,6 +193,14 @@ def test_groups_are_compared_when_they_share_half_of_the_smaller_one():
     m = measure_group(wide[:, :6], y, {"trailing_return": y[::-1]}, list(range(300)), False, spec,
                       [other(0, 7), other(4, 12)])
     assert m["registered"]["compared"] == 1 and len(m["registered"]["rank_correlations"]) == 2
+    assert m["registered"]["closest_same_outcome"] is m["registered"]["partial_usable_bars"] is None
+    # a ranking every tenth day beside one every fourth: they meet every twentieth, and each has windows of its own
+    spaced = [np.where((np.arange(300) % k == 0)[:, None], wide[:, :6], nan) for k in (10, 4)]
+    m = measure_group(spaced[0], y, {"trailing_return": y[::-1]}, list(range(300)), False, GroupSpec(names[:6], 5),
+                      [{**other(0, 6), "values": spaced[1], "outcome_key": GroupSpec(names[:6], 5).key()}], samples=10)
+    beside = m["registered"]["closest_same_outcome"]
+    assert (beside["shared_bars"], beside["share_of_this"], beside["share_of_other"]) == (15, 0.5, 0.2) and beside["shared_funds"] == 6
+    assert m["registered"]["partial_usable_bars"] == 15 and m["usable_bars"] == m["independent_observations"] == 30
 
 
 # ---------- the tools, through the server, with no model ----------

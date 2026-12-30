@@ -301,6 +301,25 @@ def period_labels(labels: list, calendar: bool) -> tuple[list[str], str]:
     return [f"block {i // BARS_PER_BLOCK + 1}" for i in range(len(labels))], f"{BARS_PER_BLOCK}-bar block"
 
 
+def shared_bars(mine: np.ndarray, other: np.ndarray) -> dict:
+    """How much two signals have in common in time: `mine` and `other` say on which bars (days, for a group) each has a
+    value. The shares are of each one's own bars: a correlation on a small share of either says little about the rest."""
+    both, own, its = (int(m.sum()) for m in (mine & other, mine, other))
+    return {"shared_bars": both, "share_of_this": round(both / own, 4) if own else None,
+            "share_of_other": round(both / its, 4) if its else None}
+
+
+COMPARED = ("signal_id", "title", "rank_correlation", "shared_bars", "share_of_this", "share_of_other")
+
+
+def leading(each: list[dict], fields: tuple[str, ...] = COMPARED, same_outcome: bool = False) -> dict | None:
+    """The first of the compared signals, most similar first, that has a correlation; or of those with the same outcome."""
+    for e in each:
+        if e["rank_correlation"] is not None and (e["same_outcome"] or not same_outcome):
+            return {k: e[k] for k in fields}
+    return None
+
+
 def against_registered(signal: np.ndarray, outcome: np.ndarray, registered: list[dict]) -> dict:
     """The `registered` block of measure_signal: the signal beside each of these registered signals."""
     finite_signal = np.isfinite(signal)
@@ -310,6 +329,7 @@ def against_registered(signal: np.ndarray, outcome: np.ndarray, registered: list
         both = finite_signal & np.isfinite(values)
         each.append({"signal_id": other["signal_id"], "title": other.get("title"),
                      "rank_correlation": spearman(signal[both], values[both]),
+                     **shared_bars(finite_signal, np.isfinite(values)),
                      "same_outcome": bool(other.get("same_outcome"))})
         if other.get("same_outcome"):
             controls.append(values)
@@ -317,17 +337,15 @@ def against_registered(signal: np.ndarray, outcome: np.ndarray, registered: list
     # most similar first, by absolute value; those with no correlation to speak of come last.
     # The sort keeps the given order among equals, so the first of two equally similar leads.
     each.sort(key=lambda e: (e["rank_correlation"] is None, -abs(e["rank_correlation"] or 0.0)))
-    most = None
-    if each and each[0]["rank_correlation"] is not None:
-        most = {k: each[0][k] for k in ("signal_id", "title", "rank_correlation")}
-    partial = None
+    partial = bars = None
     if controls:
         every = finite_signal & np.isfinite(outcome)
         for c in controls:
             every &= np.isfinite(c)
-        partial = partial_spearman(signal[every], outcome[every], [c[every] for c in controls])
-    return {"compared": len(registered), "most_similar": most, "rank_correlations": each[:MAX_SIMILAR_LISTED],
-            "same_outcome_signals": control_ids, "partial_rank_correlation": partial}
+        partial, bars = partial_spearman(signal[every], outcome[every], [c[every] for c in controls]), int(every.sum())
+    return {"compared": len(registered), "most_similar": leading(each), "closest_same_outcome": leading(each, same_outcome=True),
+            "rank_correlations": each[:MAX_SIMILAR_LISTED], "same_outcome_signals": control_ids,
+            "partial_rank_correlation": partial, "partial_usable_bars": bars}
 
 
 def measure_signal(signal: np.ndarray, outcome: np.ndarray, baseline: np.ndarray, labels: list, calendar: bool,
@@ -427,7 +445,7 @@ def measure_signal(signal: np.ndarray, outcome: np.ndarray, baseline: np.ndarray
     return {
         "bars": n,
         "usable_bars": count,
-        "independent_observations": count / float(horizon),
+        "independent_observations": windows_apart(np.flatnonzero(usable), horizon),
         "rank_correlation": rho,
         "rank_correlation_range_90": bootstrap_range(x, y, block, seed, samples),
         "bootstrap": {"samples": int(samples), "block_length": block},

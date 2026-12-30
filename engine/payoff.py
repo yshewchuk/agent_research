@@ -390,7 +390,8 @@ def in_short(measurements: dict) -> dict:
     known = m["registered"]
     if "beyond" in m:
         out["beyond"] = {k: v for k, v in m["beyond"].items() if k != "periods"}
-    out["registered"] = {**some(known, "compared", "partial_rank_correlation", "could_not_recompute"),
+    out["registered"] = {**some(known, "compared", "closest_same_outcome", "partial_rank_correlation", "partial_usable_bars",
+                                "could_not_recompute"),
                          "rank_correlations": known["rank_correlations"][:NEAREST]}
     if broken := m["coverage"]["signal_non_finite"]:
         out["coverage"] = {"signal_non_finite": broken}

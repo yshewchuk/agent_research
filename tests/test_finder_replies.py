@@ -126,7 +126,8 @@ def standard(m: dict) -> dict:
             "baseline": {"partial_rank_correlation": 0.1, "partial_rank_correlation_range_90": [0.01, 0.2], "difference": 0.3},
             "stability": {"periods": [], "periods_measured": 4, "periods_same_sign": 3, "partial_periods_measured": 4,
                           "partial_periods_same_sign": 2},
-            "registered": {"compared": 9, "partial_rank_correlation": 0.05, "could_not_recompute": ["sig-0007"],
+            "registered": {"compared": 9, "closest_same_outcome": {"signal_id": "sig-0008", "shared_bars": 4},
+                           "partial_rank_correlation": 0.05, "partial_usable_bars": 4, "could_not_recompute": ["sig-0007"],
                            "rank_correlations": [{"signal_id": f"sig-{i:04d}"} for i in range(9)]},
             "coverage": {"signal_non_finite": 0}, **m}
 
@@ -139,6 +140,8 @@ def test_the_short_reply_goes_by_the_claim_and_keeps_every_warning():
     assert short["rank_correlation"] == 0.1235 and short["rank_correlation_range_90"] is None
     assert [set(r) for r in short["delay"]["entered"]] == [{"opens_waited", "rank_correlation"}] * 4
     assert short["registered"]["could_not_recompute"] == ["sig-0007"] and len(short["registered"]["rank_correlations"]) == 3
+    assert short["registered"]["closest_same_outcome"] == {"signal_id": "sig-0008", "shared_bars": 4}
+    assert short["registered"]["partial_usable_bars"] == 4
     assert "coverage" not in short and "smallest_effect" not in short
     paid = in_short(standard(payoff))
     assert paid["claim"] == "payoff" and "rank_correlation" not in paid and paid["high_low"]["mean_difference"]

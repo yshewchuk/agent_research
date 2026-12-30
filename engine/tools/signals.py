@@ -34,7 +34,7 @@ from ..heldback import judge, stretch
 from ..intraday import session_schedule
 from ..ledger import AlreadyRegistered, LedgerError, now_utc
 from ..lookahead import equal_bands, registration_bands, run_lookahead_test, same_bars, test_bands
-from ..measure import against_registered, independent_windows, measure_signal, spearman
+from ..measure import against_registered, independent_windows, measure_signal, shared_bars, spearman
 from ..outcomes import (FIRST_DEFINITION, RETURN_KINDS, GroupSpec, baseline_name, baseline_values, group_of, measured_by,
                         outcome_values, parse_outcome, session_spans, stored_outcome, target_of)
 from ..own_work import OwnWork, as_told, copied_unseen
@@ -169,13 +169,15 @@ def registered_values(ctx: RunContext, wanted: Callable[[dict], bool] | None = N
 
 def closest(values: np.ndarray, others: list[dict]) -> dict | None:
     """Of these registered signals (as registered_values gives them), the one whose values are most
-    like `values`: {"signal_id", "title", "rank_correlation"}, or None."""
+    like `values`: {"signal_id", "title", "rank_correlation"} and on how many bars that rests
+    (measure.shared_bars), or None."""
     have, most = np.isfinite(values), None
     for other in others:
-        both = have & np.isfinite(other["values"])
+        its = np.isfinite(other["values"])
+        both = have & its
         rho = spearman(values[both], other["values"][both])
         if rho is not None and (most is None or abs(rho) > abs(most["rank_correlation"])):
-            most = {"signal_id": other["signal_id"], "title": other["title"], "rank_correlation": rho}
+            most = {"signal_id": other["signal_id"], "title": other["title"], "rank_correlation": rho, **shared_bars(have, its)}
     return most
 
 

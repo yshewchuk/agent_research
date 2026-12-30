@@ -6,7 +6,7 @@ import pytest
 
 from engine import measure
 from engine.measure import (bootstrap_range, measure_beyond, measure_signal, partial_bootstrap_range, partial_spearman, quintile,
-                            rank, session_bootstrap_range, spearman)
+                            rank, session_bootstrap_range, spearman, windows_apart)
 from tests import handcalc
 from tests.synth import day_labels
 
@@ -86,7 +86,8 @@ def test_every_measurement_matches_the_hand_calculation(calendar):
     want = handcalc.expected_measurements(signal, outcome, baseline, labels, calendar, 3, 11, 120)
     handcalc.assert_same(got, want)
     # and a few of the numbers written out
-    assert got["bars"] == 64 and got["usable_bars"] == 64 - 4 - 2 - 3 and got["independent_observations"] == 55 / 3
+    assert got["bars"] == 64 and got["usable_bars"] == 64 - 4 - 2 - 3
+    assert got["independent_observations"] == 6 + 13            # windows of three from bar 4 to 19, and from 22 to 60
     assert got["coverage"] == {"first_usable_bar": labels[4], "signal_missing": 4, "signal_non_finite": 2,
                                "outcome_missing": 3}
     assert got["baseline"]["usable_bars"] == 53 and sum(got["quintiles"]["counts"]) == 55
@@ -142,7 +143,11 @@ def test_comparison_with_registered_signals():
     for e in listed:
         assert e["rank_correlation"] == pytest.approx(by_hand[e["signal_id"]], rel=1e-10)
     assert abs(by_hand["sig-0002"]) > abs(by_hand["sig-0001"]) > 0.8 > 0.3 > abs(by_hand["sig-0003"])
-    assert {k: listed[0][k] for k in ("signal_id", "title", "rank_correlation")} == got["most_similar"]
+    assert {k: v for k, v in listed[0].items() if k != "same_outcome"} == got["most_similar"]
+    assert got["closest_same_outcome"] == {k: v for k, v in listed[1].items() if k != "same_outcome"}
+    # the noise has no value on the first ten bars of eighty
+    assert [(e["shared_bars"], e["share_of_this"], e["share_of_other"]) for e in listed] == [(80, 1, 1), (80, 1, 1), (70, 0.875, 1)]
+    assert got["partial_usable_bars"] == 70
     # partial correlation after removing both same-outcome signals, on the bars where all exist:
     # residuals of the ranks after least squares on the two controls' ranks, done here with plain algebra
     keep = slice(10, n)
@@ -152,8 +157,42 @@ def test_comparison_with_registered_signals():
     ex, ey = np.array(rx) - hat @ np.array(rx), np.array(ry) - hat @ np.array(ry)
     assert got["partial_rank_correlation"] == pytest.approx(handcalc.correlation(ex.tolist(), ey.tolist()), rel=1e-8)
     none = measure_signal(signal, outcome, np.zeros(n), list(range(n)), False, 1, [], samples=10)["registered"]
-    assert none == {"compared": 0, "most_similar": None, "rank_correlations": [], "same_outcome_signals": [],
-                    "partial_rank_correlation": None}
+    assert none == {"compared": 0, "most_similar": None, "closest_same_outcome": None, "rank_correlations": [],
+                    "same_outcome_signals": [], "partial_rank_correlation": None, "partial_usable_bars": None}
+
+
+def test_signals_that_speak_on_few_days_say_how_few_they_share():
+    """Two signals of 40 and 25 events in 400 bars that meet on five of them, and eleven others closer to the first."""
+    rng = np.random.default_rng(12)
+    n = 400
+    events, others = np.arange(40) * 10, np.concatenate([np.arange(5) * 10, np.arange(20) * 10 + 203])
+    value, outcome = rng.normal(size=n), rng.normal(size=n)
+    signal, rare = np.full(n, NAN), np.full(n, NAN)
+    signal[events] = value[events]
+    rare[others] = 0.5 * value[others] + rng.normal(size=25)
+    registered = [{"signal_id": "sig-0001", "title": "rare", "values": rare, "same_outcome": True}]
+    registered += [{"signal_id": f"sig-{i + 2:04d}", "title": "near", "values": value + 0.01 * i, "same_outcome": False} for i in range(11)]
+    got = measure_signal(signal, outcome, np.zeros(n), list(range(n)), False, 5, registered, samples=10)
+    beside = got["registered"]
+    assert len(beside["rank_correlations"]) == 10 and "sig-0001" not in [e["signal_id"] for e in beside["rank_correlations"]]
+    shared = events[:5]
+    assert beside["closest_same_outcome"] == {
+        "signal_id": "sig-0001", "title": "rare", "shared_bars": 5, "share_of_this": 5 / 40, "share_of_other": 5 / 25,
+        "rank_correlation": pytest.approx(handcalc.rank_correlation(signal[shared].tolist(), rare[shared].tolist()))}
+    assert beside["partial_usable_bars"] == 5
+    # each event has an outcome window of its own, though 40 bars over a horizon of 5 are only 8
+    assert got["usable_bars"] == got["independent_observations"] == 40
+    # nothing in common is no correlation, and is said
+    apart = np.where(np.isfinite(signal), NAN, value)
+    beside = measure_signal(signal, outcome, np.zeros(n), list(range(n)), False, 5,
+                            [{"signal_id": "sig-0009", "title": None, "values": apart, "same_outcome": True}], samples=10)["registered"]
+    assert beside["closest_same_outcome"] is beside["most_similar"] is beside["partial_rank_correlation"] is None
+    assert beside["partial_usable_bars"] == beside["rank_correlations"][0]["shared_bars"] == 0
+
+
+def test_windows_are_counted_as_they_lie_only_where_there_are_gaps():
+    assert windows_apart(np.arange(7, 62), 3) == 55 / 3 and windows_apart(np.arange(0), 5) == 0
+    assert windows_apart(np.array([0, 1, 2, 3, 40, 41, 80]), 5) == 3 and windows_apart(np.array([3, 5, 7, 9]), 1) == 4
 
 
 def test_the_list_of_similar_registered_signals_is_bounded_and_ordered():
