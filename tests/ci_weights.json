@@ -58,6 +58,7 @@
   "tests/test_evaluator_outlook.py": 17.0,
   "tests/test_sim_intraday.py": 16.7,
   "tests/test_intraday_checks_study.py": 15.0,
+  "tests/test_whole_day.py": 13.0,
   "tests/test_review.py": 10.9,
   "tests/test_calibration.py": 10.05,
   "tests/test_upgrade.py": 9.57,

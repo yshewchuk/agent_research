@@ -5,6 +5,7 @@ The blocks are shortened to fit: discovery is 2019, the signal test the first ha
 strategies' final test the second half. The last bars of a session echo its first ones in FABLE-01, which a finder's
 run registers as a signal and a developer's run trades. The tests share one instance and run in order: a
 final test, once released, stays released."""
+import json
 from datetime import date, timedelta
 
 import numpy as np
@@ -69,6 +70,10 @@ def decide(data, state, params):
 FORM = {"title": "Echo", "description": "Holds FABLE-01 into the close after a good opening.", "rationale": "The close echoes the opening."}
 
 
+# the comparison with the holding spread over the whole day is for the owner alone (engine/gates/whole_day.py)
+WHOLE_DAY = ("whole_day", "whole day", "time_of_day_brought", "spread over")
+
+
 def use(inst, run, name, **args):
     reply = call_tool(inst, run, name, args)
     assert reply["status"] == "ok", str(reply)
@@ -93,7 +98,8 @@ def setup(tmp_path_factory):
     developer = start_run(inst, open_storage(inst), "developer", "intraday")["id"]
     ids = {}
     for name, code in (("good", CODE), ("again", CODE.replace("0.9", "0.8")), ("followed", CODE.replace("0.9", "0.7"))):
-        use(inst, developer, "run_research_backtest", code=code)
+        shown = use(inst, developer, "run_research_backtest", code=code)
+        assert not [word for word in WHOLE_DAY if word in json.dumps(shown)]
         ids[name] = use(inst, developer, "submit_strategy", code=code, **FORM)["result"]["strategy_id"]
     end_run(inst, developer)
     return inst, ids
@@ -230,7 +236,7 @@ def test_a_spec_that_does_not_match_its_code_or_makes_another_claim_is_refused(s
             checked_spec(ledger, ids["good"])
 
 
-def test_an_evaluator_reviews_and_judges_a_strategy_of_the_track(setup, loads):
+def test_an_evaluator_reviews_and_judges_a_strategy_of_the_track(setup, loads, capsys):
     inst, ids = setup
     run = start_run(inst, open_storage(inst), "evaluator", "intraday", strategy_id=ids["again"])
     assert run["submissions"] == [ids["again"]] and run["cap"] == SEEN
@@ -244,7 +250,16 @@ def test_an_evaluator_reviews_and_judges_a_strategy_of_the_track(setup, loads):
     result = use(inst, run["id"], "evaluate", strategy_id=ids["again"])["result"]
     assert result["verdict"] == "holdout_not_released" and loads == [SEEN]        # only the owner opens a final test
     assert not Ledger(inst.ledger_dir).holdout_releases()
+    # the owner has its figures in the record and on the hand-off page, and the agent nothing of them
+    (record,) = Ledger(inst.ledger_dir).evaluations(ids["again"])[-1:]
+    assert set(record["whole_day"]) == {"development"}
+    assert not [word for word in WHOLE_DAY if word in json.dumps([run, view, listed, read, result])]
+    assert "whole_day" not in json.dumps(record["report"])
     end_run(inst, run["id"])
+    assert main(["handoff", "--instance", str(inst.path), "--run", run["id"]]) == 0
+    page = capsys.readouterr().out
+    assert "On development, beside its average holding spread over the whole day (this decides nothing):" in page
+    assert f"{record['whole_day']['development']['session']['annual_edge']:+.2%} a year" in page
 
 
 def test_a_strategy_that_went_through_the_gates_is_followed_on_paper(setup):
@@ -281,6 +296,9 @@ def test_the_owner_opens_the_final_test_once(setup, loads, capsys):
     development = int(sum(session_schedule(FIRST, date(2020, 6, 30))["since_open"] > 0))
     assert test["numbers"]["first_bar"] == development <= record["holdout"]["signal_cutoffs"][0]
     assert "Gate 6: holdout: tested" in printed
+    assert list(record["whole_day"]) == ["development", "holdout"]
+    for period in ("On development", "In the final test, with the average sizes of development"):
+        assert f"{period}, beside its average holding spread over the whole day (this decides nothing):" in printed
     assert printed.startswith(f"Opening the final test of {ids['good']}. If its edge shrank to 0.25 of what development shows, the unseen years "
                               "would show it with a chance of "), printed[:300]
     (release,) = ledger.holdout_releases()
@@ -289,7 +307,7 @@ def test_the_owner_opens_the_final_test_once(setup, loads, capsys):
         evaluate_strategy(inst, ids["good"])
 
 
-def test_the_list_ranks_the_strategies_of_the_track(setup, capsys):
+def test_the_list_ranks_the_strategies_of_the_track(setup, capsys, monkeypatch):
     """With the store's own last day and replays, and the first of the late fills as the run one bar late."""
     inst, ids = setup
     found = strategy_list(inst, "intraday")
@@ -304,9 +322,22 @@ def test_the_list_ranks_the_strategies_of_the_track(setup, capsys):
         assert s.versions["filled one bar late"] == late[0]["annual_edge"]
     out = "\n".join(report(found))
     assert "Strategies of the intraday store" in out and "   1.  " in out
+    assert out.count("Beside its holding spread over the whole day, on development and not counted: ") == len(ids)      # one line each
     kept = {f.name: f.stat().st_mtime_ns for f in (inst.cache_dir / kept_runs.FOLDER).iterdir()}
     assert len(kept) == len(ids) and "\n".join(report(strategy_list(inst, "intraday"))) == out          # the second time from those
     assert all(f.stat().st_mtime_ns > kept[f.name] for f in (inst.cache_dir / kept_runs.FOLDER).iterdir())
+    # a record without the comparison says so, and no other word of the list moves. The paper account reads its own strategy's
+    # record, which must be as it was committed
+    real = Ledger.evaluations
+    monkeypatch.setattr(Ledger, "evaluations", lambda self, sid=None: [
+        e if sid else {k: v for k, v in e.items() if k != "whole_day"} for e in real(self, sid)])
+    older = "\n".join(report(strategy_list(inst, "intraday")))
+    assert older.count("Beside its holding spread over the whole day: its evaluation is older than this comparison.") == len(ids)
+
+    def others(text):
+        return [line for line in text.splitlines() if "spread over the whole day" not in line]
+
+    assert others(older) == others(out)
     assert main(["strategies", "rank", "--instance", str(inst.path), "--store", "intraday", "--cards-only"]) == 0
     assert "Strategies of the intraday store" in capsys.readouterr().out
 

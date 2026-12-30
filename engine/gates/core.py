@@ -55,6 +55,7 @@ from .outlook import z_upper  # noqa: F401 - re-exported
 from .plain_rule import compare_plain
 from .risk import checked, maximum_risk, within
 from .settings import SESSIONS, for_sessions, resolve_settings
+from .whole_day import measure as whole_day
 
 # A fresh decision source, with fresh strategy state, for these parameter values on this market.
 SourceFactory = Callable[[Params, MarketData], DecisionSource]
@@ -139,6 +140,9 @@ class Evaluation:
     weaknesses: list[dict] = field(default_factory=list)
     # what stopped the final test, for `not_finished` (engine/stops.py). Any error among the checks is the strategy's own.
     stopped: str | None = None
+    # five-minute bars: the edge over the same holding spread over the whole day, for each period reached
+    # (engine/gates/whole_day.py). For the owner only, so beside the report and never in it
+    whole_day: dict = field(default_factory=dict)
 
     def as_dict(self) -> dict:
         return _plain({"verdict": self.verdict, "failure": self.failure, "gates": self.gates,
@@ -314,6 +318,7 @@ class _Run:
     figures: dict = field(default_factory=dict)
     risks: dict = field(default_factory=dict)        # maximum risk for each period reached
     plain_rule: dict = field(default_factory=dict)
+    whole_day: dict = field(default_factory=dict)    # five-minute bars: beside the holding spread over the whole day
     found: object = None             # the base run measured by a claim other than return
     funds_told: bool = False         # whether a gate has reported a fund outside the allowed ones
     judge: Judge = field(init=False)
@@ -844,6 +849,8 @@ def _holdout(r: _Run, full: Inputs) -> dict:
     if r.intraday:
         mix = time_of_day(full, run, r.mix.sizes)      # the average weights of development, fixed before the test
         beyond = r.mix.sizes.weight_beyond(full, run)
+        if r.for_report:
+            r.whole_day["holdout"] = whole_day(run, full, mix, r.block, r.settings["bars_per_year"])
     else:
         mix = fair_benchmark(full, r.weights, starting_cash=r.starting_cash, start=start,
                              every=r.settings["edge"]["fixed_mix_every_bars"])
@@ -1000,9 +1007,12 @@ def evaluate(subject: Subject, development: Inputs, *, release_holdout: Callable
                 costs.update(break_even_cost(development, lambda _params: r.source(), claim=subject.claim, start=r.start,
                                              starting_cash=starting_cash, settings=s, base_edge=r.edge.annual_mean,
                                              runs=costs["runs"], timing=r.timing()))
+        five = isinstance(r.mix, TimeOfDayMix)
+        if five and for_report:
+            r.whole_day = {"development": whole_day(r.base, development, r.mix, r.block, s["bars_per_year"]), **r.whole_day}
         return Evaluation(verdict, reading.failure, _plain(gates), shown, released, r.start, subject.claim, _plain(r.figures),
                           _plain(r.risks), _plain(r.plain_rule),
-                          r.mix.sizes.as_dict() if isinstance(r.mix, TimeOfDayMix) else {}, list(reading.weaknesses), stopped)
+                          r.mix.sizes.as_dict() if five else {}, list(reading.weaknesses), stopped, _plain(r.whole_day))
 
     for step in (_account_fit, _audit, _stress, _screen, lambda r: _evidence(r, holdout_bars)):
         gates.append(_with_funds_check(r, step(r)))
@@ -1039,7 +1049,7 @@ def evaluate(subject: Subject, development: Inputs, *, release_holdout: Callable
         if (why := stopped(exc)) is None:
             raise
         # nothing of the test is kept, not even of a run that came to its end, so that nobody has seen a result
-        for kept in (r.figures, r.risks, r.plain_rule):
+        for kept in (r.figures, r.risks, r.plain_rule, r.whole_day):
             for period in [p for p in kept if p != "development"]:
                 del kept[period]
         not_run(f"the machine stopped the final test, which is neither a fault nor a result: {why}")

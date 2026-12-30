@@ -1149,6 +1149,7 @@ records and release rules. The reasons for each choice are in
 - **The benchmark** is the cost-free mix that holds the same funds at the same times of day, in the
   strategy's own average sizes (`engine/sim/time_of_day.py`). The developer's backtest uses the same function.
   The final test uses the average sizes of development. The record keeps them as `sizes_by_time_of_day`.
+- **A second comparison, for the owner only**, is [the same holding spread over the whole day](#beside-the-holding-spread-over-the-whole-day).
 - **The stress gate** fills every order one five-minute bar late, and two bars late; the check asks for a positive edge at both. Dearer costs
   raise the dearer spread after the open too. The check `short_days` asks for a positive edge with the
   short sessions left out.
@@ -1173,6 +1174,32 @@ records and release rules. The reasons for each choice are in
   [tried once more, and then the evaluation ends without a verdict](#a-run-stopped-by-the-machine), on both tracks. Six years of five-minute bars for 19 funds are much more to hand over than daily bars. At low
   priority on an overloaded machine, single decisions passed 10 seconds, and one start for a final test took 69 seconds, a part of it
   under that limit. A final test that ends this way is spent, without a result. Run these evaluations, and above all the final test, when little else runs.
+
+### Beside the holding spread over the whole day
+
+The benchmark above holds the same funds at the same times of day. So a strategy that buys the same amount at the same time every day shows no
+edge there, even if that time of day pays. A second comparison shows such an effect. It decides nothing: no gate, verdict, threshold or figure
+of a ranking reads it.
+
+It spreads the strategy's average holding evenly, for each fund, and for full and short sessions apart. It has no costs, like the benchmark.
+
+- **Spread over the session.** The average over the session's bars is held in one size from the open to the close. What the
+  benchmark carries over night stays as it is.
+- **Spread over day and night.** The average over the 24 hours from one open to the next is held in one size through the session and the night.
+  This one is there only for a strategy that carries something over night. A weekend counts as one night.
+
+Each has its yearly edge, 90% range and t-statistic, from the same blocks of sessions as the edge of the checks. The difference between the two
+edges is what the choice of the time of day brought. The final test uses the sizes of development.
+
+A made-up example: a strategy holds half the account in a fund from 10:00 to 11:00 every day, and that hour gains 0.1% on average. Its edge
+in the checks is about zero. Spread over the session it would hold 0.5 x 12 / 78 of the account, so it earns 10.7% a year more than that.
+
+Such a gain is not yet an edge. One hour of the day can also have paid by chance, and nothing here asks how many hours were tried.
+
+The figures are in the evaluation's record as `whole_day`, beside the report and not in it. The owner sees them in the printed report,
+on the hand-off page, in `research strategies rank --store intraday` and on [the paper page](paper-trading.md#five-minute-strategies).
+A record from before 30 December 2026 lacks them. The hand-off page and the list then say so, and the paper page works out its part from
+the sizes in the record. No agent sees any of it.
 
 ### How the five-minute thresholds were set
 

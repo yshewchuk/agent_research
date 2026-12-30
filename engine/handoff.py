@@ -11,6 +11,7 @@ from .gates.claims import DESCRIBED, FALLING, LOWER_RISK, STEADY, claim_of, figu
 from .gates.findings import read as findings
 from .gates.risk import lines as risk_lines
 from .gates.tested import labels, read_verdict
+from .gates.whole_day import lines as whole_day_lines
 from .ledger import LedgerError, _check_id, _run_of_trial, read_ledger
 from .owner import MISSING, Page, display, quote_lines
 from .ranking.for_sessions import signal_rule, since_submitted
@@ -572,6 +573,9 @@ def _evaluator(page, run, results):
             risk = (ev.get("maximum_risk") or {}).get(period)
             page.block("\n".join(line.strip() for line in (
                 *figure_lines(found), *(risk_lines(risk, ev.get("max_risk")) if risk else ()))))
+        if beside := whole_day_lines(ev):
+            page.line("\nBeside its holding spread over the whole day\n")
+            page.block("\n".join(line.strip() for line in beside))
         if "measured_from" in ev:
             missing = "price" if "funds_have_prices" in (ev.get("failure") or {}).get("checks", []) else "value"
             page.field("Measured from", _measured_from(ev["measured_from"]) or "no bar: "

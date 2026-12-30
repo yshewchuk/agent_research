@@ -84,6 +84,7 @@ class Strategy:
     signals: frozenset = frozenset()             # their places among the ranked signals, near-copies as one
     copies: list["Strategy"] = field(default_factory=list)
     older: bool = False          # an evaluation from before `figures` holds no swings: what they are worth counts as 0
+    whole_day: dict = field(default_factory=dict)                 # five-minute bars: development beside its holding spread over the day; not counted
 
     @property
     def strategy_id(self) -> str:
@@ -418,4 +419,5 @@ def as_one(members: Sequence[Strategy]) -> Strategy:
                     middle(m.orders for m in members), middle(m.turnover for m in members),
                     f"{opened[0].test} for {', '.join(m.strategy_id for m in opened)} only" if opened else "not opened",
                     {name: middle(m.strength.get(name) for m in members) for name in first.strength},
-                    frozenset().union(*(m.signals for m in members)), list(members[1:]), any(m.older for m in members))
+                    frozenset().union(*(m.signals for m in members)), list(members[1:]), any(m.older for m in members),
+                    first.whole_day)

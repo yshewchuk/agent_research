@@ -13,6 +13,7 @@ from dataclasses import dataclass, fields
 from ..config import ConfigError, Instance
 from ..evaluation import evaluation_config
 from ..gates import CLAIMS, FALLING, LOWER_RISK, RETURN, STEADY
+from ..gates.whole_day import SPREADS
 from ..ledger import Ledger
 from ..paper import Account, accounts
 from ..similar import HOLDING_OVERLAP, _groups, _replay
@@ -219,6 +220,7 @@ def strategy_list(inst: Instance, store: str = "curated", cards_only: bool = Fal
                 raise ValueError(f"the machine stopped its evaluation, so evaluate it again: research evaluate --strategy {sid} --no-holdout")
             s = read(spec, side, settings.return_weight)
             s.weaknesses, s.missing = held.words, held.missing
+            s.whole_day = (evaluation.get("whole_day") or {}).get("development") or {}
             add_test(s, side, test, settings.return_weight)
             found[sid] = s
         except (ValueError, KeyError, TypeError) as e:
@@ -334,6 +336,15 @@ def _change(s: Strategy, settings: Settings) -> str:
     return f"more unseen days, of which it has {_stretch(s.unseen_years)}: {move}"
 
 
+def _whole_day(s: Strategy) -> str:
+    """A five-minute strategy beside its average holding spread over the whole day. It is no part of the figure or the order."""
+    if not s.whole_day:
+        return "Beside its holding spread over the whole day: its evaluation is older than this comparison"
+    said = [f"{_points(found['annual_edge'])} a year beyond it {what}, {_points(found['time_of_day_brought'])} of that from its choice of the time of day"
+            for name, what in SPREADS.items() if (found := s.whole_day.get(name))]
+    return f"Beside its holding spread over the whole day, on development and not counted: {'; '.join(said)}"
+
+
 def _strategy(place: int, row: Row, settings: Settings) -> Iterator[str]:
     s, e = row.strategy, row.expected
     main = s.sides["return"]
@@ -372,6 +383,8 @@ def _strategy(place: int, row: Row, settings: Settings) -> Iterator[str]:
     trades = "how much it trades is not known" if s.orders is None or s.turnover is None else (
         f"{s.orders:.0f} orders a year, {s.turnover:.1f} times the account traded")
     yield f"         Worst fall {fall}, worst day {day}; {trades}."
+    for each in (s, *s.copies) if s.spec.get("interval") == "5m" else ():
+        yield f"         {f'{each.strategy_id}: ' if s.copies else ''}{_whole_day(each)}."
     yield f"         What would change it most: {_change(s, settings)}."
     if s.copies:
         yield f"         Counted once with its near-copies, by their average: {', '.join(c.strategy_id for c in s.copies)}."

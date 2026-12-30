@@ -81,6 +81,7 @@ from .gates.report import chance_line
 from .gates.risk import checked, lines as risk_lines
 from .gates.settings import SESSIONS
 from .gates.tested import ERROR
+from .gates.whole_day import lines as whole_day_lines
 from .groups import by_fund, table
 from .ingest.market_days import MANIFEST_KEY as MARKET_DAYS_KEY
 from .ledger import Ledger, LedgerError
@@ -938,6 +939,8 @@ def evaluate_strategy(inst: Instance, strategy_id: str, *, release: bool = True,
         record["development_check"] = noted
     if evaluation.sizes:
         record["sizes_by_time_of_day"] = evaluation.sizes
+    if evaluation.whole_day:
+        record["whole_day"] = evaluation.whole_day
     if evaluation.plain_rule:
         record["plain_rule"] = evaluation.plain_rule
     first = evaluation.measured_from
@@ -1024,6 +1027,8 @@ def report_text(record: dict, evaluation=None) -> str:
                   "The holdout counts as used."]
     else:
         lines += _figures_lines(record)
+        if beside := whole_day_lines(record):
+            lines += [*beside, ""]
         lines += plain_lines(record.get("plain_rule", {}))
         lines.append(render(evaluation if evaluation is not None else record["report"]))
     return "\n".join(lines) + "\n"

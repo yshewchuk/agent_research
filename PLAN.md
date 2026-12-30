@@ -267,6 +267,7 @@ Found while trying a change to the role texts on made-up markets (a market with 
 
 - **A sudden fall on the fullest day.** No rule on past returns sees a rare loss that has not happened yet. The report shows the most ever invested; a stress check could apply a made-up sudden fall on that day to the strategy and to its mix.
 - **The other claims on five-minute bars.** That track's backtest measures the edge only, and the thresholds of `lower_risk`, `steady_growth` and `falling_markets` are not set for it. Nor is maximum risk reported there.
+- **Showing developers the holding spread over the whole day.** Since 30 December 2026 the owner sees what a five-minute strategy earns beyond its average holding spread over the whole day (docs/evaluation.md). No agent is shown it. Showing it in a developer's backtest could help to find times of day that pay. It could also draw developers to hours that paid by chance. So it needs a benchmark first, and it is the owner's later choice.
 
 ### Deferred with the steady-growth and falling-markets claims (2026-12-23)
 

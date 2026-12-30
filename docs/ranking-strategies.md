@@ -39,6 +39,10 @@ counts. The median stands for the settings of the evaluator's nearby-parameters 
 run broke off counts as the lowest among them. For lower risk each of the four is the return and the worth of the swings together. For
 return the swings are recorded as built only.
 
+**Beside the holding spread over the whole day.** A five-minute strategy has one more line: what it earned in development beyond
+[its average holding spread over the whole day](evaluation.md#beside-the-holding-spread-over-the-whole-day). It is no part of the figure or
+the order.
+
 **Older evaluations.** Until 30 December 2026 an evaluation stopped at the first check that failed. The ranking then uses what is there: the
 weakest of the results on record. The list names what is missing, and the command that adds it:
 `research evaluate --strategy ID --no-holdout`. A new evaluation ends a paper account that follows the strategy, which then
