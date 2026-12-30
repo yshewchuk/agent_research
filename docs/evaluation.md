@@ -1198,7 +1198,8 @@ Such a gain is not yet an edge. One hour of the day can also have paid by chance
 
 The figures are in the evaluation's record as `whole_day`, beside the report and not in it. The owner sees them in the printed report,
 on the hand-off page, in `research strategies rank --store intraday` and on [the paper page](paper-trading.md#five-minute-strategies).
-A record from before 30 December 2026 lacks them, and these places say so. No agent sees them.
+A record from before 30 December 2026 lacks them. The hand-off page and the list then say so, and the paper page works out its part from
+the sizes in the record. No agent sees any of it.
 
 ### How the five-minute thresholds were set
 
