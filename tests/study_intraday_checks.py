@@ -528,7 +528,10 @@ def speed(folder: Path, parallel: int, funds: int = 19) -> str:
 
     inst = Instance(init_instance(folder / "speed", "calibration"))
     runner = inst.config_dir / "runner.yaml"
-    runner.write_text(yaml.safe_dump({**yaml.safe_load(runner.read_text()), "parallel_simulations": parallel}))
+    given = yaml.safe_load(runner.read_text())
+    # a busy machine must not end the measurement: at the usual 10 seconds for one decision it can
+    given.update(parallel_simulations=parallel, limits={**given["limits"], "decision_seconds": 60})
+    runner.write_text(yaml.safe_dump(given))
     universe = {f"FABLE-{i:02d}": Fund(planted=2.5 if i == 1 else 0.0) for i in range(1, funds + 1)}
     write_market(inst, *make_market(universe, FIRST, date(2023, 12, 29), 0))
 
@@ -548,12 +551,19 @@ def speed(folder: Path, parallel: int, funds: int = 19) -> str:
     backtest = time.perf_counter() - started
     strategy = use(developer, "submit_strategy", code=HOLDS_IT, title="Echo", description="d", rationale="r")["result"]["strategy_id"]
     end_run(inst, developer)
-    started, spent = time.perf_counter(), time.process_time()
+
+    def processors(who) -> float:
+        used = resource.getrusage(who)
+        return used.ru_utime + used.ru_stime
+
+    started, before = time.perf_counter(), [processors(who) for who in (resource.RUSAGE_SELF, resource.RUSAGE_CHILDREN)]
     record = evaluate_strategy(inst, strategy, release=False)
+    took = time.perf_counter() - started
+    own, others = (processors(who) - was for who, was in zip((resource.RUSAGE_SELF, resource.RUSAGE_CHILDREN), before))
     used = [resource.getrusage(who).ru_maxrss / 1024 ** 2 for who in (resource.RUSAGE_SELF, resource.RUSAGE_CHILDREN)]
     audit = next(g for g in record["report"]["gates"] if g["name"] == "audit")["numbers"]
-    return (f"{audit['bars']} sessions, {funds} funds, {parallel} replay(s) at once: {record['verdict']} in {time.perf_counter() - started:.0f} s, {time.process_time() - spent:.0f} s "
-            f"of them this process's own work (the backtest took {backtest:.0f} s); at most {used[0]:.1f} GB here, the market's making "
+    return (f"{audit['bars']} sessions, {funds} funds, {parallel} replay(s) at once: {record['verdict']} in {took:.0f} s. Processor time: {own:.0f} s here "
+            f"and {others:.0f} s in the processes beside it. The backtest took {backtest:.0f} s. At most {used[0]:.1f} GB here, the market's making "
             f"included, and {used[1]:.1f} GB in the largest sandboxed process")
 
 

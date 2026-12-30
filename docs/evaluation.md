@@ -1050,6 +1050,11 @@ records and release rules. The reasons for each choice are in
   processes on its 12 processors. The engine used 1.1 GB, and the largest process beside it as much. The replays of the stress gate take most of
   the time and run side by side (`parallel_simulations`, 4 in the template). Measure again with
   `python -m tests.study_intraday_checks speed --out DIR`.
+- **A busy machine can fail a strategy.** The sandbox gives a strategy 10 seconds for one decision (`limits.decision_seconds` in
+  `config/runner.yaml`) and 60 seconds to start with its history, which is fixed in the runner. The gates count a breach of either as the
+  strategy's fault, on both tracks. Ten years of five-minute bars for 19 funds are much more to hand over than daily bars. At low
+  priority on an overloaded machine, single decisions passed 10 seconds, and one start for a final test took 69 seconds, a part of it
+  under that limit. A final test that fails this way is spent. Run these evaluations, and above all the final test, when little else runs.
 
 ## The shared function: `engine.gates.outlook`
 
