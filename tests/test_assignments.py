@@ -76,14 +76,14 @@ def test_every_text_is_whole_and_names_only_the_funds_of_the_template(inst, name
 
 def test_the_developer_texts_say_what_those_in_use_say(inst):
     """The blocks, the lines and the frames, word for word. The checksums are over every text of the script that the sets come
-    from, with "one of these points" for "one of these three points"; it fixed these factors in all of them."""
+    from, with the few changes made to their words since; it fixed these factors in all of them."""
     sets = load_sets(inst)
     old = {"developers_daily": ("job", "funds", "holding_time", "begin"), "developers_five_minute": ("funds", "holding_time", "begin")}
     digests = {name: hashlib.sha256("".join(
         sets[name].text(dict(zip(factors, blocks))) for blocks in itertools.product(*(sets[name].factors[f] for f in factors))
         if "open" not in blocks                          # a job of the set's own: the agent chooses
     ).encode()).hexdigest() for name, factors in old.items()}
-    assert digests == {"developers_daily": "449dada333e84abd8c87fd40d4c216db349569268fe8d44de2fdeafd6b867994", "developers_five_minute": "e04f0a11f39f912f1c32daebcdc28c8db281ecbada9b2d0a5762d2a84d0dd5f4"}
+    assert digests == {"developers_daily": "5415b4990c810f1427ac9722f0da4bb13c91086d681a2b942f3435589465963c", "developers_five_minute": "c879076e3cb97710ff50d7eb89dcb326de90017817f655f03228087c6dcc9a93"}
 
 
 def test_a_text_with_two_factors_fixed(inst):
@@ -97,7 +97,7 @@ This is the ground to search:
 - **Funds:** Treasuries and corporate bonds: TLT, LQD and HYG, and their inverse funds where the store has them.
 - **What the signals decide:** how much to hold, by degrees.
 
-Everything else is yours to choose: which signals, which rule, how much to hold and when to act. Search this ground with curiosity and patience. If the evidence leads you past one of these points, follow it and say why, but keep to the job.
+Everything else is yours to choose. Search this ground with curiosity and patience. If the evidence leads you past one of these points, follow it and say why, but keep to the job.
 
 Submit each distinct strategy that holds up, with its rationale. If none does, decline: name the signals you considered, say what you tried and what came closest, so that the next developer can go on from there.
 """

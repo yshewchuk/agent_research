@@ -37,11 +37,13 @@ One line for each session, in the order to run: `order`, `file`, `role`, `store`
 
 ## The sets that come with the engine
 
-| Set | For | Each assignment fixes | Sessions before every pair comes up |
+| Set | For | Each assignment fixes | Sessions before every pair of blocks comes up |
 |---|---|---|---|
 | `developers_daily` | strategies on daily bars | the job, and 2 or 3 of: funds, holding time, where to begin, what the signals decide, how many funds | about 70 |
 | `developers_five_minute` | strategies on five-minute bars | 3 of the same five; no job, because the checks of that track judge return only | about 50 |
-| `finders_daily` | signals on daily bars | 3 of: what to predict, funds, kind of data, how far ahead | about 115, or 55 without the data that not every instance has |
+| `finders_daily` | signals on daily bars | 3 of: what to predict, funds, kind of data, how far ahead | about 110, or 55 without the data that not every instance has |
+
+So do not expect every pair of a round of 24: it leaves out between a third and two thirds of them. They come together over several rounds.
 
 Developers need confirmed signals to build on, so begin with finder rounds.
 

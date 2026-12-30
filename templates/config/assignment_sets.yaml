@@ -34,7 +34,7 @@ sets:
 
       {points}
 
-      Everything else is yours to choose: which signals, which rule, how much to hold and when to act. Search this ground with curiosity and patience. If the evidence leads you past one of these points, follow it and say why, but keep to the job.
+      Everything else is yours to choose. Search this ground with curiosity and patience. If the evidence leads you past one of these points, follow it and say why, but keep to the job.
 
       Submit each distinct strategy that holds up, with its rationale. If none does, decline: name the signals you considered, say what you tried and what came closest, so that the next developer can go on from there.
     always: [job]
@@ -46,7 +46,7 @@ sets:
           lower_risk: "`lower_risk`: it loses clearly less than the fixed mix of the same funds at its own average holdings, for little or no lost return."
           steady_growth: "`steady_growth`: it grows dependably, whatever the market does. A modest gain that keeps coming is worth more here than a large one that comes now and then."
           falling_markets: "`falling_markets`: it earns while the market falls, when most other things lose. It may wait in cash for years."
-          open: Choose the job that the signals serve best, from the four your role describes, before you see its results.
+          open: The one that your signals serve best. Choose it from the four that your role describes, before you see its results.
       funds:
         line: "- **Funds:** {funds}, and their inverse funds where the store has them."
         blocks:
@@ -64,7 +64,7 @@ sets:
         line: "- **Where to begin:** {begin}"
         blocks:
           unused: "with confirmed signals that no strategy has used yet; `search_ledger` lists them under `not_used_in`."
-          improve: "with a strategy already on record there. Find out what holds it back, and build a better version. If there is none, begin with the signals."
+          improve: "with a strategy already on record. Find out what holds it back, and build a better version. If none fits these points, begin with the signals."
           combine: "by combining confirmed signals that draw on different kinds of information, so that each says something the others do not."
           simple: "with one signal and the plainest rule that uses it. Add only what clearly earns its place."
       decide:
@@ -95,7 +95,7 @@ sets:
 
       {points}
 
-      Everything else is yours to choose: which signals, which rule, how much to hold and when to act. Search this ground with curiosity and patience. If the evidence leads you past one of these points, follow it and say why.
+      Everything else is yours to choose. Search this ground with curiosity and patience. If the evidence leads you past one of these points, follow it and say why.
 
       Submit each distinct strategy that holds up, with its rationale. If none does, decline: name the signals you considered, say what you tried and what came closest, so that the next developer can go on from there.
     others: 3
@@ -117,7 +117,7 @@ sets:
         line: "- **Where to begin:** {begin}"
         blocks:
           unused: "with confirmed signals that no strategy has used yet; `search_ledger` lists them under `not_used_in`."
-          improve: "with a strategy already on record there. Find out what holds it back, and build a better version. If there is none, begin with the signals."
+          improve: "with a strategy already on record. Find out what holds it back, and build a better version. If none fits these points, begin with the signals."
           combine: "by combining confirmed signals that draw on different kinds of information, so that each says something the others do not."
           simple: "with one signal and the plainest rule that uses it. Add only what clearly earns its place."
       decide:
@@ -175,8 +175,8 @@ sets:
       data:
         line: "- **Kind of data:** {data}."
         blocks:
-          own_price: the past prices of the same fund or funds (returns over various windows, trends, reversals, distance from highs and lows, volatility)
-          own_volume_shape: the past volume and daily bar shape of the same fund or funds (unusual volume, the day's range, where the close sits in the range, gaps at the open)
+          own_price: the past prices of the fund or funds whose outcome is predicted (returns over various windows, trends, reversals, distance from highs and lows, volatility)
+          own_volume_shape: the past volume and daily bar shape of the fund or funds whose outcome is predicted (unusual volume, the day's range, where the close sits in the range, gaps at the open)
           other_funds: the other funds in the store (leads and lags, divergences, relative moves, conditions in other asset classes)
           calendar: the calendar (day of the week, turn of the month, quarter ends, days around holidays, option expiry weeks)
           option_prices:
