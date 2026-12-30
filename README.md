@@ -32,7 +32,7 @@ Switching the source of an instance that already has a curated zone: download wi
 
 ## Setup, from a clean clone to a built curated zone
 
-Requirements: [uv](https://docs.astral.sh/uv/) and Python 3.11 or newer.
+Requirements: [uv](https://docs.astral.sh/uv/) and Python 3.11.4 or newer.
 
 ```sh
 git clone https://github.com/yshewchuk/agent_research.git
@@ -114,7 +114,7 @@ read its terms and turned it on. See [docs/series.md](docs/series.md).
 |---|---|
 | `research init PATH [--kind research\|calibration]` | Create an instance from `templates/`. Refuses to overwrite. |
 | `research upgrade-instance [--apply] [--roles] [--take-new-defaults]` | Report how an instance's `config/`, `roles/` and `assignments/` differ from the current templates; with `--apply`, back up `config/` and `roles/`, rebuild settings files keeping owner values and inline comments, copy missing files, and validate every settings file (rolling back on failure). |
-| `research daily [--dry-run]` | Update prices, the market calendar, enabled series and the year's stock sample, build and check the data, then update paper accounts and their page. See [the daily schedule](docs/paper-trading.md#each-day). |
+| `research daily [--dry-run]` | Update prices, the market calendar, enabled series and the year's stock sample, build and check the data, update paper accounts and their page, then copy the ledger to the storage. See [the daily schedule](docs/paper-trading.md#each-day). |
 | `research ingest funds [--universe FILE] [--to DATE] [--refresh-reference]` | Daily bars, splits and dividends for each ticker into the raw zone, as the source `funds_source` names sends them, with a manifest. Massive's raw bars are as traded; Yahoo's raw files hold its split-adjusted answer, and only the curated build puts those prices back as traded. |
 | `research ingest intraday [--to DATE]` | Unadjusted five-minute bars for each fund, in resumable monthly ranges. |
 | `research ingest market-days [--from DATE] [--to DATE] [--retry-empty]` | Whole-market daily bars for every weekday; holidays are recorded. |
@@ -128,7 +128,8 @@ read its terms and turned it on. See [docs/series.md](docs/series.md).
 | `research working-copy --cap DATE [--store S] [--dataset D] [--keep]` | Capped working copy under `cache/`, deleted afterwards unless `--keep`. |
 | `research build-calibration --source PATH --mode disguised\|noise --seed N` | Calibration store in a calibration instance, from a research instance's curated data. |
 | `research check-data [--store S]` | Quality report in `reports/`; exit 1 only on duplicates, non-positive prices or a series value known before its day. |
-| `research purge-data --yes` | Empty the lake folder and `cache/`, nothing else. |
+| `research ledger-copies make\|list\|unpack NAME FOLDER` | Copy the ledger to the instance's storage now, list the copies there, or unpack one into an empty folder. See [copies of the ledger](docs/ledger-copies.md). |
+| `research purge-data --yes [--ledger-copies]` | Empty the lake folder and `cache/`, nothing else. The copies of the ledger in the lake folder stay; `--ledger-copies` removes this instance's too. |
 | `research check-repo [--repo PATH]` | Fail if credentials, data, ledger or result files are tracked or staged. |
 | `research install-hook [--repo PATH]` | Install `check-repo` as a git pre-commit hook. |
 | `research setup-runner [--dir PATH] [--user NAME] [--python PATH] [--copy-from-engine]` | As root: build the runtime and the system user that submitted code runs as. Safe to repeat. Only for a runtime [installed by hand](#runner-setup): by default the engine prepares its own. |

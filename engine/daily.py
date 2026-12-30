@@ -3,12 +3,10 @@ A vendor exception can contain a credential, and a paper outcome can quote submi
 """
 from __future__ import annotations
 
-import fcntl
-import os
 from datetime import date, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from . import cli, paper, paper_page, series
+from . import cli, ledger_copies, paper, paper_page, series
 from .cache import Cache
 from .config import ConfigError, Instance, resolve_instance
 from .curated import load_index
@@ -234,6 +232,17 @@ class Daily:
         self.step("Paper update", lambda: self.record(clock))
         self.step("Paper page", lambda: self.show(clock))
 
+    def copy_ledger(self, clock):
+        storage = open_storage(self.inst)
+        ledger_copies.make(self.inst, storage, clock())
+        self.step("Tidying of ledger copies", lambda: ledger_copies.tidy(self.inst, storage))
+
+    def last_copy(self):
+        storage = open_storage(self.inst)
+        good = ledger_copies.own_good(self.inst, storage)
+        self.page.field("Last good ledger copy", f"{good[-1].when}, {len(good)} kept {ledger_copies.place(storage)}"
+                        if good else "none")
+
     def finish(self):
         if self.attention:
             self.page.field("Needs attention", ", ".join(self.attention))
@@ -261,23 +270,20 @@ def run(inst: Instance, *, dry_run=False, clock=paper.now) -> int:
         sources = [f"funds ({cli.funds_source(inst)})", "market days"]
         sources.extend(name for name, _ in update.optional_sources())
         print(f"Dry run through {end}. Would update {', '.join(sources)}, build curated data, "
-              "check data, update paper accounts and write the paper page. Freshness unchecked.")
+              "check data, update paper accounts, write the paper page and copy the ledger. Freshness unchecked.")
         if update.attention:
             print(", ".join(update.attention))
         return 1
 
-    # Lock the instance directory itself. No lock file to create, remove or leave behind.
-    lock = os.open(inst.path, os.O_RDONLY | os.O_DIRECTORY)
     try:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            print("A daily update is already running for this instance. Nothing changed.")
-            return 1
-        update.step("Daily update", lambda: update.run(clock))
-        return update.finish()
-    finally:
-        os.close(lock)
+        with inst.alone():
+            update.step("Daily update", lambda: update.run(clock))
+            update.step("Ledger copy", lambda: update.copy_ledger(clock))
+            update.step("Listing of ledger copies", update.last_copy)
+            return update.finish()
+    except BlockingIOError:
+        print("A daily update or a ledger copy is already running for this instance. Nothing changed.")
+        return 1
 
 
 def cmd_daily(args) -> int:

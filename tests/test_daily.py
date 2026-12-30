@@ -1,5 +1,6 @@
 """The daily command with fake vendors, a local lake and real paper records on made-up funds."""
 import gzip
+import io
 import json
 import shutil
 import subprocess
@@ -9,15 +10,16 @@ from threading import Event
 
 import pytest
 
-from engine import cli, paper, series
+from engine import cli, ledger_copies, paper, series
 from engine.cache import Cache
 from engine.curated import load_index, read_dataset
 from engine.daily import Daily
 from engine.ingest import treasury, yahoo
 from engine.ingest.massive import MassiveClient
 from engine.instance import TEMPLATES
+from engine.ledger import read_ledger
 from engine.sessions import closes, next_session, sessions_between
-from engine.storage import open_storage
+from engine.storage import LocalStorage, open_storage
 from engine.util import weekdays
 from tests import test_paper_intraday as five_minutes
 from tests.fakes import FakeMassive, FakeYahoo
@@ -72,6 +74,11 @@ def daily(*args):
     return cli.main(["daily", *args])
 
 
+def data(storage):
+    """The lake but for the copies of the ledger, of which every update adds one."""
+    return {k: storage.get(k) for k in storage.list() if not k.startswith(f"{ledger_copies.FOLDER}/")}
+
+
 def test_evening_then_before_open(world, capsys):
     sid = world.untested()
     follow(world, sid)
@@ -90,14 +97,14 @@ def test_evening_then_before_open(world, capsys):
     assert len(world.minutes.requests) == len(FUNDS) and not world.orats.urls
     store = open_storage(world.inst)
     assert {"VIX", "OPEX.TO"} <= load_index(store)["series"].keys()
-    saved = {k: store.get(k) for k in store.list()}
+    saved = data(store)
     files = world.files()
     world.massive.requests.clear()
     world.minutes.requests.clear()
     world.now = datetime(2026, 2, 3, 8, tzinfo=NY)
     assert daily() == 0 and "nothing to add" in world.latest.read_text()
     assert not world.massive.requests and not world.minutes.requests and len(world.cboe.urls) == 1
-    assert world.files() == files and saved == {k: store.get(k) for k in store.list()}
+    assert world.files() == files and saved == data(store)
 
 
 @pytest.mark.parametrize("hour", [10, 16, 19])
@@ -394,6 +401,50 @@ def test_hard_error_stops_paper(world, monkeypatch):
     monkeypatch.setattr(world.massive, "get", bad_price)
     assert daily() == 1 and not world.files()
     assert "4 hard errors" in world.latest.read_text() and "paper update skipped" in world.latest.read_text()
+
+
+def test_the_update_ends_with_a_copy_of_the_ledger(world, tmp_path_factory):
+    world.strategy(HOLD)
+    assert daily() == 0
+    page, store = world.latest.read_text(), open_storage(world.inst)
+    first, = ledger_copies.own_good(world.inst, store)
+    assert f"Last good ledger copy**  {first.when}, 1 kept on this machine (local storage)" in page
+    folder, _ = ledger_copies.unpack(world.inst, store, first.name, tmp_path_factory.mktemp("out"))
+    with read_ledger(folder / "ledger") as ledger:
+        assert (ledger.path / "paper").is_dir() and ledger.commit_messages() == world.ledger.commit_messages()
+    assert daily() == 0 and len(ledger_copies.own_good(world.inst, store)) == 1      # the newest of the day
+    assert ledger_copies.own_good(world.inst, store) != [first]
+
+
+def test_a_failed_copy_does_not_stop_the_update(world, monkeypatch, capsys):
+    world.strategy(HOLD)
+    put = LocalStorage._put
+
+    def full(self, key, *a):
+        if key.startswith(ledger_copies.FOLDER):
+            raise OSError("never-print-this")
+        put(self, key, *a)
+
+    monkeypatch.setattr(LocalStorage, "_put", full)
+    assert daily() == 1 and len(world.record().days) == 1
+    page = world.latest.read_text()
+    assert "Needs attention**  Ledger copy failed" in page and "Last good ledger copy**  none" in page
+    out = capsys.readouterr()
+    assert "never-print-this" not in out.out + out.err + page
+    monkeypatch.setattr(LocalStorage, "_put", put)
+    assert daily() == 0
+    good = ledger_copies.own_good(world.inst, open_storage(world.inst))
+    world.now += timedelta(hours=1)
+    monkeypatch.setattr(LocalStorage, "_open", lambda self, key: io.BytesIO(b"not what was written"))
+    assert daily() == 1
+    page = world.latest.read_text()
+    assert "Ledger copy failed" in page and f"Last good ledger copy**  {good[-1].when}, 1 kept" in page
+
+
+def test_the_copy_is_made_when_nothing_else_works(world, monkeypatch):
+    monkeypatch.setattr(Daily, "run", lambda self, clock: 1 / 0)
+    assert daily() == 1 and "Needs attention**  Daily update failed" in world.latest.read_text()
+    assert len(ledger_copies.own_good(world.inst, open_storage(world.inst))) == 1
 
 
 def test_two_at_once(world, monkeypatch, capsys):

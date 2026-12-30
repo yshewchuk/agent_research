@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 from abc import ABC, abstractmethod
 from pathlib import Path
+from typing import BinaryIO
 
 
 class StorageError(Exception):
@@ -40,6 +41,17 @@ def normalize_key(key: str, allow_empty: bool = False) -> str:
     return key
 
 
+def _digest(source: BinaryIO, dest: BinaryIO | None = None) -> tuple[str, int]:
+    """The sha256 and size of what is read from `source`, a piece at a time, written to `dest` if there is one."""
+    sha, size = hashlib.sha256(), 0
+    while piece := source.read(1 << 20):
+        sha.update(piece)
+        size += len(piece)
+        if dest is not None:
+            dest.write(piece)
+    return sha.hexdigest(), size
+
+
 class Storage(ABC):
     """Guarded storage. Subclasses implement the underscore methods, which only ever
     receive keys that have passed the guard."""
@@ -70,6 +82,23 @@ class Storage(ABC):
         Path(path).write_bytes(data)
         return len(data)
 
+    def put_large(self, key: str, path: str | Path) -> tuple[str, int]:
+        """Write a file without holding it in memory, then read all of it back and compare. Returns its sha256 and size."""
+        key = normalize_key(key)
+        with open(path, "rb") as f:
+            sha, size = _digest(f)
+            f.seek(0)
+            self._put(key, f, sha)
+        with self._open(key) as stored:
+            if _digest(stored) != (sha, size):
+                raise ChecksumMismatch(f"what was read back of {key} is not what was written")
+        return sha, size
+
+    def get_large(self, key: str, path: str | Path) -> tuple[str, int]:
+        """Read into a file without holding it in memory. Returns the sha256 and size of what was read."""
+        with self._open(normalize_key(key)) as stored, open(path, "wb") as f:
+            return _digest(stored, f)
+
     def exists(self, key: str) -> bool:
         return self._exists(normalize_key(key))
 
@@ -83,9 +112,10 @@ class Storage(ABC):
     def delete(self, key: str) -> None:
         self._delete(normalize_key(key))
 
-    def delete_all(self) -> int:
-        """Empty the lake folder. Returns the number of objects removed."""
-        keys = self.list("")
+    def delete_all(self, keep: str | None = None) -> int:
+        """Empty the lake folder, but for the folder `keep` in it. Returns the number of objects removed."""
+        kept = f"{normalize_key(keep)}/" if keep else None
+        keys = [k for k in self.list("") if not (kept and k.startswith(kept))]
         for k in keys:
             self._delete(k)
         self._after_delete_all()
@@ -93,13 +123,16 @@ class Storage(ABC):
 
     # --- backend hooks ---
     @abstractmethod
-    def _put(self, key: str, data: bytes, sha256: str) -> None: ...
+    def _put(self, key: str, data: bytes | BinaryIO, sha256: str) -> None: ...
 
     @abstractmethod
     def _verify(self, key: str, sha256: str, size: int) -> None: ...
 
     @abstractmethod
     def _get(self, key: str) -> bytes: ...
+
+    @abstractmethod
+    def _open(self, key: str) -> BinaryIO: ...
 
     def _stored_sha256(self, key: str) -> str | None:
         """The checksum that the backend itself worked out over the whole content, or None when it has none."""
