@@ -15,6 +15,7 @@ from engine.agents import AgentError
 from engine.agents import launcher as launcher_module
 from engine.agents.launcher import ALLOWED_EXTRA_TOOLS, check_init, run_agent, without_pictures
 from engine.agents.toolserver import ToolSession
+from engine.assignments import drawn_from
 from engine.cli import main
 from engine.instance import TEMPLATES
 from engine.ledger import Ledger
@@ -92,6 +93,21 @@ def test_the_record_keeps_the_choices_behind_a_drawn_text_and_how_the_session_en
     other = Ledger(inst.ledger_dir).read_run(run_agent(inst, "finder", "disguised", "finder_open.md")["run"])
     assert "round" not in other and other["session"]["ended"] == "finished"
     assert (other["measured_with"]["engine_commit"], other["measured_with"]["engine_modified"]) == (None, None)
+
+
+def test_a_run_started_by_hand_keeps_the_choices_too(inst, capsys):
+    assert main(["draw-assignments", "--instance", str(inst.path), "--set", "finders_daily", "--store", "disguised", "--sessions", "2", "--seed", "5"]) == 0
+    file = inst.path / "assignments" / "finders_daily_5_02.md"
+
+    def started() -> dict:
+        capsys.readouterr()
+        assert main(["run", "start", "--instance", str(inst.path), "--role", "finder", "--store", "disguised", "--assignment", str(file)]) == 0
+        return runs.end_run(inst, capsys.readouterr().out.strip())
+
+    known = drawn_from(file, file.read_text())
+    assert known["seed"] == 5 and started()["round"] == known
+    file.write_text(file.read_text() + "One more thing.\n")
+    assert "round" not in started()                                          # no longer the drawn text
 
 
 def test_the_record_of_a_lost_session_says_so(inst, work, tmp_path, monkeypatch):

@@ -515,7 +515,8 @@ def start_run(inst: Instance, storage: Storage, role: str, store: str, assignmen
     `fresh_eyes`: whether a finder sees earlier work, and how that was decided (engine/agents/fresh_eyes.py). Without
     it the run sees the record, and its own record says nothing of it.
     `web`: whether the session can search and read the web, and how that was decided (engine/agents/web_access.py).
-    `drawn`: the choices behind an assignment that comes from a drawn round (`drawn_from` in engine/assignments.py). For the
+    `drawn`: the choices behind an assignment that comes from a drawn round, from a caller whose `assignment_file` is not
+    the drawn text itself. Without it they are looked up beside the file (`drawn_from` in engine/assignments.py). For the
     owner, under `round` in the record: no tool shows it to an agent."""
     if role not in ROLES:
         raise RunError(f"role must be one of: {', '.join(ROLES)}")
@@ -523,6 +524,9 @@ def start_run(inst: Instance, storage: Storage, role: str, store: str, assignmen
         raise RunError("only a finder may be started without earlier work")
     if has_web({"web": web}) and (role == "evaluator" or not real_store(inst, store)):
         raise RunError("web access is for finders and developers on the owner's own store")
+    if drawn is None and (assignment := _read_assignment(assignment_file)):
+        from .assignments import drawn_from          # here, since that module reads this one's rules
+        drawn = drawn_from(Path(assignment_file), assignment["text"])
     if store == intraday.TRACK:
         if strategy_id is not None and role != "evaluator":
             raise RunError("a strategy assignment is only for the evaluator")
