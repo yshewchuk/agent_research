@@ -1045,6 +1045,11 @@ records and release rules. The reasons for each choice are in
   shared: `bars_per_year`, the audit's tolerance and the tests a signal family gets.
 - **Only the claim `return`** is checked, and no maximum risk is measured. A strategy with another claim or a
   declared maximum risk is refused before anything runs.
+- **Time and memory.** A made-up market of the track's size has 1,510 development sessions and 19 funds. There gates 1 to 5 of
+  one strategy took 421 seconds with two replays at once, at low priority on a machine with about 18 other busy
+  processes on its 12 processors. The engine used 1.1 GB, and the largest process beside it as much. The replays of the stress gate take most of
+  the time and run side by side (`parallel_simulations`, 4 in the template). Measure again with
+  `python -m tests.study_intraday_checks speed --out DIR`.
 
 ## The shared function: `engine.gates.outlook`
 

@@ -7,6 +7,7 @@ run registers as a signal and a developer's run trades. The tests share one inst
 final test, once released, stays released."""
 from datetime import date
 
+import numpy as np
 import pytest
 import yaml
 
@@ -45,6 +46,13 @@ PEEKS = SIGNAL + '''    if len(data.days) > 25000:
     return out
 '''
 HONEST = SIGNAL + "    return out\n"
+# The same in the final test: a value of its first weeks is another one once nearly all of the test is known.
+PEEKS_LATER = SIGNAL + '''    if len(data.days) > 37000:
+        out = out.copy()
+        given = np.flatnonzero(out.notna())
+        out.iloc[int(given[given > 30000][0])] *= 1.001
+    return out
+'''
 CODE = '''PARAMS = {"size": 0.9}
 SIGNALS = ["sig-0001"]
 DECISIONS = ["close-7", "close-2"]
@@ -158,6 +166,24 @@ def test_a_signal_that_changes_an_earlier_value_later_on_is_rejected(setup, load
     assert loads == [SEEN] and not Ledger(inst.ledger_dir).holdout_releases()
 
 
+def test_histories_are_cut_inside_sessions_and_at_their_closes():
+    clock = session_schedule(FIRST, date(2020, 12, 31))
+    first = int(np.flatnonzero(clock["to_close"] == 0)[300]) + 1
+
+    class Bars:
+        def __init__(self, clock):
+            self.clock = clock
+
+        def __len__(self):
+            return len(clock["to_close"])
+
+    for _ in range(20):
+        cuts = wiring._cutoffs(Bars(clock), first)
+        closes = [clock["to_close"][cut] == 0 for cut in cuts]
+        assert min(cuts) >= first and any(closes) and not all(closes)
+    assert len(wiring._cutoffs(Bars(None), first)) >= 3          # daily bars keep the draw as it is
+
+
 def test_the_track_has_a_last_day_of_its_own(setup):
     inst, _ids = setup
     storage = open_storage(inst)
@@ -233,3 +259,12 @@ def test_the_owner_opens_the_final_test_once(setup, loads, capsys):
     assert release["store"] == "intraday" and release["holdout_bars"] == sessions and release["holdout_last_day"] == LAST
     with pytest.raises(EvaluationError, match="was released already"):
         evaluate_strategy(inst, ids["good"])
+
+
+def test_a_signal_that_reads_later_bars_of_the_final_test_is_rejected(setup, loads, monkeypatch):
+    inst, ids = setup
+    monkeypatch.setattr(wiring, "signal_codes", lambda _ledger, _spec: {"sig-0001": PEEKS_LATER})
+    record = evaluate_strategy(inst, ids["again"])
+    assert loads == [SEEN, LAST] and gate(record, "audit")["passed"]
+    assert (record["verdict"], record["failure_category"]) == ("rejected", SIGNAL_CHANGED)
+    assert record["failure"] == {"gate": "holdout", "checks": ["holdout_signals_unchanged"]}
