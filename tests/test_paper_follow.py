@@ -100,9 +100,9 @@ def test_only_the_latest_evaluation_and_an_unused_test_qualify(world, change, re
 
 
 def test_no_evaluation_or_unsupported_store(world):
-    for store, why in (("curated", "no evaluation"), ("intraday", "five-minute"), ("disguised", "made-up")):
+    for store, claim, why in (("curated", "return", "no evaluation"), ("intraday", "lower_risk", "five-minute"), ("disguised", "return", "made-up")):
         with pytest.raises(EvaluationError, match=why):
-            follow(world, world.strategy(HOLD, store=store, verdict=None))
+            follow(world, world.strategy(HOLD, store=store, claim=claim, verdict=None))
 
 
 # A decision during the test would buy 500 AAA at 100, worth 61,728,390 on the next close.
