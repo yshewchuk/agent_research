@@ -8,7 +8,7 @@ import pandas as pd
 import pytest
 
 from engine import ledger as ledger_module
-from engine import paper
+from engine import paper, paper_page
 from engine.config import Instance
 from engine.evaluation import EvaluationError
 from engine.instance import init_instance
@@ -216,7 +216,8 @@ def test_it_waits_for_the_bars_of_a_day_and_catches_up_in_order(world, gap):
     world.at(DAYS[2])
     (outcome,) = world.update()
     assert outcome.added == 2 and [d["day"] for d in world.followed(sid).days] == [str(d) for d in DAYS[:3]]
-    assert [d["in_time"] for d in world.followed(sid).days] == [True, False, True]
+    days = world.followed(sid).days
+    assert [d["in_time"] for d in days] == [True, False, True] == paper_page.in_time(days).tolist()     # each by its own record
 
 
 def test_a_day_without_any_bar_stops_the_account_and_is_not_skipped(world):
@@ -235,11 +236,14 @@ def test_revised_bars_leave_the_record_and_its_orders_as_written(world):
         world.evening(day)
     before = world.files()
     old = world.followed(sid).days
-    fill = next(f for d in old for f in d["fills"])
+    fill = [f for f in old[-1]["fills"] if f["fund"] == "FABLE-02" and f["shares"] > 0][-1]
     five = MARKET[0].copy()
     end = f"{pd.Timestamp(fill['time']) + pd.Timedelta(minutes=5):%Y-%m-%d %H:%M}"
     row = (five["ticker"] == fill["fund"]) & (pd.to_datetime(five["bar_end"]).dt.strftime("%Y-%m-%d %H:%M") == end)
     assert row.sum() == 1
+    # the close the order was sized at was wrong too: a new decision would buy another number of shares
+    sized = (five["ticker"] == fill["fund"]) & (pd.to_datetime(five["bar_end"]).dt.strftime("%Y-%m-%d %H:%M") == fill["decided"])
+    five.loc[sized, ["close", "high"]] *= 1.03
     five.loc[row, "open"] *= 1.01
     five.loc[row, "high"] = five.loc[row, ["open", "high"]].max(axis=1)
     world.evening(DAYS[3], five)
@@ -247,6 +251,8 @@ def test_revised_bars_leave_the_record_and_its_orders_as_written(world):
     assert {k: v for k, v in world.files().items() if k in before} == before
     (note,) = [n for n in record.notes if n["kind"] == "revision"]
     assert f"{fill['fund']} open of the bar to {end}" in [c["what"] for c in note["changes"]]
+    sold = sum(f["shares"] for f in record.days[3]["fills"] if f["fund"] == "FABLE-02" and f["shares"] < 0)
+    assert -sold == old[-1]["shares"]["FABLE-02"]
     # the shares bought stand, at the corrected price: the step is the shares times the difference
     step = record.days[3]["adjustment"]
     assert step == pytest.approx(note["equity"]["corrected"] - note["equity"]["recorded"]) and step != 0
