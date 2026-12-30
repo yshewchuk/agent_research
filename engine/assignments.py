@@ -28,19 +28,19 @@ from .config import ConfigError, Instance
 from .curated import load_index
 from .instance import TEMPLATES
 from .runs import ROLES, RunError, finder_cap, offered_series, research_settings, store_cap
+from .sources import real_store
 from .storage import open_storage
 from .workingcopy import STORE_ROOTS
 
 FILE = "assignment_sets.yaml"
 STORES = (*STORE_ROOTS, intraday.TRACK)
-REAL_STORES = ("curated", intraday.TRACK)            # the others have names of their own for the funds
 STOCK_GROUPS = "stock_groups"
-KINDS_OF_DATA = ("cboe", "events", "orats", "treasury", STOCK_GROUPS)     # what a block may need: a source of series, or this
-COLUMNS = ("order", "file", "role", "store", "set", "sha256")     # of the list of a round; its factors come after them
+REAL_MARKET = "real_market"                          # kinds of funds, and dates: a made-up market has neither
+NEEDS = ("cboe", "events", "orats", "treasury", STOCK_GROUPS, REAL_MARKET)       # what a block may need: a source of series, or these
+COLUMNS = ("order", "file", "role", "store", "set", "seed", "sha256")     # of the list of a round; its factors come after them
 POINTS = "points"                                    # the place in the frame for the lines of the fixed factors
 NAME = re.compile(r"[A-Za-z0-9_-]+")
 PLACE = re.compile(r"\{([A-Za-z0-9_-]+)\}")
-CAPITALS = re.compile(r"(?<!\w)[A-Z][A-Z0-9]+(?:[.-][A-Z0-9]+)*(?!\w)")
 
 
 # ---------- the sets ----------
@@ -56,8 +56,7 @@ class AssignmentSet:
     always: frozenset[str]                           # factors that every assignment fixes
     others: tuple[int, int]                          # the fewest and the most of the other factors that one fixes
     leave_out: tuple[dict[str, tuple[str, ...]], ...]      # {factor: blocks}: no assignment has one of each
-    needs: dict[tuple[str, str], str]                # (factor, block) -> the kind of data it speaks of
-    not_funds: frozenset[str]                        # words in capitals that are no fund
+    needs: dict[tuple[str, str], str]                # (factor, block) -> what it needs, one of NEEDS
     file: Path
 
     def text(self, blocks: Mapping[str, str]) -> str:
@@ -91,8 +90,8 @@ class AssignmentSet:
 
 def load_sets(inst: Instance) -> dict[str, AssignmentSet]:
     """The sets of config/assignment_sets.yaml, or the template's where the instance has no such file. Raises ConfigError
-    for one that cannot be used. The funds and the data are not looked at (`for_instance`): an instance may hold sets
-    that are not for what it has."""
+    for one that cannot be used. What a set needs is not looked at (`for_instance`): an instance may hold sets that are
+    not for what it has."""
     f = inst.config_dir / FILE
     if not f.is_file():
         f = TEMPLATES / "config" / FILE
@@ -100,17 +99,13 @@ def load_sets(inst: Instance) -> dict[str, AssignmentSet]:
         given = yaml.safe_load(f.read_text(encoding="utf-8")) or {}
     except (yaml.YAMLError, UnicodeDecodeError) as e:
         raise ConfigError(f"{f} is not valid YAML: {' '.join(str(e).split())[:200]}") from None
-    if not isinstance(given, dict) or not set(given) <= {"sets", "not_funds"}:
-        raise ConfigError(f"{f} may hold `sets` and `not_funds` and nothing else")
-    not_funds, sets = given.get("not_funds") or [], given.get("sets")
-    if not isinstance(not_funds, list) or not all(isinstance(w, str) for w in not_funds):
-        raise ConfigError(f"{f}: not_funds must be a list of words, e.g. [US, ETF]")
-    if not isinstance(sets, dict) or not sets:
-        raise ConfigError(f"{f} has no sets")
-    return {name: _set(name, about, frozenset(not_funds), f) for name, about in sets.items()}
+    sets = given.get("sets") if isinstance(given, dict) else None
+    if not isinstance(sets, dict) or not sets or len(given) > 1:
+        raise ConfigError(f"{f} must hold `sets`, with at least one set, and nothing else")
+    return {name: _set(name, about, f) for name, about in sets.items()}
 
 
-def _set(name, about, not_funds: frozenset[str], f: Path) -> AssignmentSet:
+def _set(name, about, f: Path) -> AssignmentSet:
     where = f"{f}, set {name}"
 
     def need(condition, message: str) -> None:
@@ -134,8 +129,8 @@ def _set(name, about, not_funds: frozenset[str], f: Path) -> AssignmentSet:
     for factor, has in factors.items():
         named(factor)
         need(factor not in (*COLUMNS, POINTS), f"a factor cannot be called {factor}, a word used for something else; give it another name")
-        need(isinstance(has, dict) and "blocks" in has and set(has) <= {"line", "blocks"} and isinstance(has["blocks"], dict)
-             and has["blocks"], f"factor {factor} must have blocks, each a short name and its words, and may have a line")
+        need(isinstance(has, dict) and "blocks" in has and set(has) <= {"needs", "line", "blocks"} and isinstance(has["blocks"], dict)
+             and has["blocks"], f"factor {factor} must have blocks, each a short name and its words, and may have a line and needs")
         if "line" in has:
             need(isinstance(has["line"], str) and set(PLACE.findall(has["line"])) == {factor},
                  f"the line of {factor} must be a text with the place {{{factor}}} and no other")
@@ -143,11 +138,13 @@ def _set(name, about, not_funds: frozenset[str], f: Path) -> AssignmentSet:
         blocks[factor] = {}
         for block, words in has["blocks"].items():
             named(block)
-            what = f"block {block} of {factor}"
+            what, kind = f"block {block} of {factor}", has.get("needs")
             if isinstance(words, dict):
                 need(set(words) == {"needs", "words"}, f"{what} must be its words, or have needs and words")
-                need(words["needs"] in KINDS_OF_DATA, f"{what} needs {words['needs']!r}; it must be one of {', '.join(KINDS_OF_DATA)}")
-                needs[factor, block], words = words["needs"], words["words"]
+                kind, words = words["needs"], words["words"]
+            if kind is not None:
+                need(kind in NEEDS, f"{what} needs {kind!r}; it must be one of {', '.join(NEEDS)}")
+                needs[factor, block] = kind
             need(isinstance(words, str) and words.strip(), f"{what} must have words")
             need(not PLACE.search(words), f"{what} has a place to fill in, which only the frame and the lines may have")
             blocks[factor][block] = words
@@ -186,8 +183,7 @@ def _set(name, about, not_funds: frozenset[str], f: Path) -> AssignmentSet:
                 need(factor in blocks and isinstance(block, str) and block in blocks[factor],
                      f"leave_out names {factor}: {block}, and the set has no such block")
         leave_out.append(ruled)
-    s = AssignmentSet(name, role, store, frame, blocks, lines, frozenset(always), (others[0], others[1]), tuple(leave_out), needs,
-                      not_funds, f)
+    s = AssignmentSet(name, role, store, frame, blocks, lines, frozenset(always), (others[0], others[1]), tuple(leave_out), needs, f)
     _check_possible(s)
     return s
 
@@ -203,39 +199,36 @@ def _check_possible(s: AssignmentSet) -> None:
 
 # ---------- a set for one instance ----------
 
+def on_store(s: AssignmentSet, store: str) -> AssignmentSet:
+    """The set for another store than its own, such as that of a made-up market."""
+    if (store == intraday.TRACK) != (s.store == intraday.TRACK):
+        raise ConfigError(f"set {s.name} is for the {s.store} store, and {store} has bars of another length")
+    return replace(s, store=store)
+
+
 def for_instance(inst: Instance, s: AssignmentSet) -> tuple[AssignmentSet, list[str]]:
-    """The set with only the blocks whose data the instance offers, and a word on each of the others. Raises ConfigError
-    when the set names a fund that the instance does not have."""
-    _check_funds(inst, s)
+    """The set with only the blocks whose needs the instance's sessions are offered, without the factors that have no block
+    left, and a word on each thing left out."""
     offered = _offered(inst, s) if s.needs else set()
     gone = {at: kind for at, kind in s.needs.items() if kind not in offered}
     if not gone:
         return s, []
-    factors = {f: {b: words for b, words in blocks.items() if (f, b) not in gone} for f, blocks in s.factors.items()}
-    if empty := [f for f, blocks in factors.items() if not blocks]:
-        raise ConfigError(f"{s.file}, set {s.name}: every block of {', '.join(empty)} needs data that this instance does not offer")
-    left = replace(s, factors=factors)
+    factors = {f: left for f, blocks in s.factors.items() if (left := {b: words for b, words in blocks.items() if (f, b) not in gone})}
+    lost = {f: ", ".join(sorted({gone[f, b] for b in blocks})) for f, blocks in s.factors.items() if f not in factors}
+    lines, always = {f: line for f, line in s.lines.items() if f in factors}, s.always & factors.keys()
+    fewest, most = (min(n, len(factors) - len(always)) for n in s.others)
+    if lost and (lost.keys() - s.lines.keys() or not (fewest or lines.keys() & always)):
+        raise ConfigError(f"{s.file}, set {s.name}: no whole assignment is left without {', '.join(lost)}, which needs "
+                          f"{', '.join(lost.values())}. Sessions on the {s.store} store of this instance are not offered that")
+    left = replace(s, factors=factors, lines=lines, always=always, others=(fewest, most))
     _check_possible(left)
-    return left, [f"{block} of {factor} (needs {kind})" for (factor, block), kind in gone.items()]
-
-
-def _check_funds(inst: Instance, s: AssignmentSet) -> None:
-    """A word of two or more capitals counts as a fund."""
-    real = s.store in REAL_STORES
-    known = {*s.not_funds, *(inst.all_tickers if real else ())}
-    texts = [("the frame", s.frame), *((f"the line of {f}", line) for f, line in s.lines.items()),
-             *((f"block {b} of {f}", words) for f, blocks in s.factors.items() for b, words in blocks.items())]
-    for what, text in texts:
-        found = dict.fromkeys(CAPITALS.findall(text))
-        if missing := [w for w in found if w not in known and not known.issuperset(re.split("[.-]", w))]:
-            why = "not in this instance's config/universe.yaml" if real else f"and the {s.store} store has names of its own"
-            raise ConfigError(f"{s.file}, set {s.name}: {what} names {', '.join(missing)}, {why}. Change the words, or list "
-                              "under not_funds what is no fund")
+    return left, [*(f"{f} ({kinds})" for f, kinds in lost.items()), *(f"{b} of {f} ({kind})" for (f, b), kind in gone.items() if f not in lost)]
 
 
 def _offered(inst: Instance, s: AssignmentSet) -> set[str]:
-    """The kinds of data that a session on this store is offered, by the rules that decide it when one starts (engine/runs.py)."""
+    """Which of NEEDS a session on this store is offered, by the rules that decide it when one starts (engine/runs.py)."""
     storage, settings = open_storage(inst), research_settings(inst)
+    kinds = {REAL_MARKET} if real_store(inst, s.store) else set()
     try:
         if s.store == intraday.TRACK:
             blocks = intraday.blocks(inst)
@@ -244,9 +237,9 @@ def _offered(inst: Instance, s: AssignmentSet) -> set[str]:
             root, (last, days), held = s.store, store_cap(inst, storage, s.store), settings["finder_unseen_bars"]
             cap = finder_cap(storage, s.store, last, days, held) if held else last
     except RunError:
-        return set()                                 # nothing downloaded or built yet: no session could start
+        return kinds                                 # nothing downloaded or built yet: no session could start
     cap, last = (str(day) if root == "curated" else day for day in (cap, last))
-    kinds = {e["source"] for e in offered_series(inst, storage, root, cap, (cap, last) if cap != last else None)["offered"]}
+    kinds.update(e["source"] for e in offered_series(inst, storage, root, cap, (cap, last) if cap != last else None)["offered"])
     if (s.role, s.store) == ("finder", "curated") and settings[STOCK_GROUPS] and stock_groups.available(load_index(storage), cap):
         kinds.add(STOCK_GROUPS)
     return kinds
@@ -395,7 +388,7 @@ def write_round(inst: Instance, s: AssignmentSet, r: Round, seed: int) -> Path:
     """Write the texts and then the list of the round into the instance's assignments/. Returns the list. Raises
     ValueError, with nothing written, when one of the files is there already.
 
-    The list says how each text was made, for a program that has its file name or its checksum: the set, and the block of
+    The list says how each text was made, for a program that has its file name or its checksum: the set, the seed, and the block of
     each factor that was fixed. The checksum is that of the file. A run records its assignment's file name and the checksum of
     what the agent read, which is another one where the launcher rewords the text (agents/strength_texts.py)."""
     folder, files = inst.path / "assignments", files_of(s, r, seed)
@@ -408,7 +401,7 @@ def write_round(inst: Instance, s: AssignmentSet, r: Round, seed: int) -> Path:
         text = s.text(blocks)
         with open(folder / file, "x", encoding="utf-8") as f:
             f.write(text)
-        lines.append([n, file, s.role, s.store, s.name, hashlib.sha256(text.encode()).hexdigest(), *(blocks.get(x, "") for x in s.factors)])
+        lines.append([n, file, s.role, s.store, s.name, seed, hashlib.sha256(text.encode()).hexdigest(), *(blocks.get(x, "") for x in s.factors)])
     with open(listed, "x", encoding="utf-8", newline="") as f:
         csv.writer(f, lineterminator="\n").writerows([[*COLUMNS, *s.factors], *lines])
     return listed

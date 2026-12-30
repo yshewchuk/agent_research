@@ -33,28 +33,30 @@ The same settings, data, number and seed always give the same round. Every facto
 
 ### The list
 
-One line for each session, in the order to run: `order`, `file`, `role`, `store`, `set`, `sha256` (the checksum of the text), then a column for each factor of the set with the block that was fixed, empty where the factor was not. So the choices behind a text can be found again from its file name or its checksum. Keep the lists. (With `strategy_signals: strength`, developer texts are reworded as a session starts, so the checksum in a run's summary is another one. Go by the file name there.)
+One line for each session, in the order to run: `order`, `file`, `role`, `store`, `set`, `seed`, `sha256` (the checksum of the text), then a column for each factor of the set with the block that was fixed, empty where the factor was not. So the choices behind a text can be found again from its file name or its checksum. Keep the lists. (With `strategy_signals: strength`, developer texts are reworded as a session starts, so the checksum in a run's summary is another one. Go by the file name there.)
 
 ## The sets that come with the engine
 
 | Set | For | Each assignment fixes | Sessions before every pair of blocks comes up |
 |---|---|---|---|
 | `developers_daily` | strategies on daily bars | the job, and 2 or 3 of: funds, holding time, where to begin, what the signals decide, how many funds | about 70 |
-| `developers_five_minute` | strategies on five-minute bars | 3 of the same five; no job, because the checks of that track judge return only | about 50 |
-| `finders_daily` | signals on daily bars | 3 of: what to predict, funds, kind of data, how far ahead | about 110, or 55 without the data that not every instance has |
+| `developers_five_minute` | strategies on five-minute bars | 3 of the same five; no job, because the checks of that track judge return only | about 55 |
+| `finders_daily` | signals on daily bars | 3 of: what to predict, funds, kind of data, how far ahead | about 95, or 50 without the data that not every instance has |
 
-So do not expect every pair of a round of 24: it leaves out between a third and two thirds of them. They come together over several rounds.
+So do not expect every pair of a round of 24: it leaves out between a third and a half of them. They come together over several rounds.
 
 Developers need confirmed signals to build on, so begin with finder rounds.
 
-## Your own funds and words
+## Your own words, and what a block needs
 
 The sets are in `config/assignment_sets.yaml`, which explains each setting. An instance made before that file uses the template's. `research upgrade-instance --apply` copies it in, and leaves sets that you have changed alone.
 
-- **Other funds.** Change the blocks of `funds` to the funds in your `config/universe.yaml`. A set that names a fund you do not have is refused. Every word of two or more capitals counts as a fund; list those that are none, such as `US`, under `not_funds`. A fund you add to the universe is in no assignment until a block names it.
-- **Blocks that do not go together** are listed under `leave_out`, such as a ranking and a group of two funds. Look at these when you change a group.
-- **Data that not every instance has.** A block can say what it needs: `cboe`, `events`, `orats`, `treasury` ([series](series.md)) or `stock_groups` ([stock groups](series.md#stock-groups)). Where sessions of your instance would not be offered that data, the draw leaves the block out and says so.
+- **Funds by their kind.** The blocks of `funds` say "international shares" and never name a fund, so the same words fit another universe. If yours holds none of a kind, such as no bonds, take that block out.
+- **Blocks that do not go together** are listed under `leave_out`, such as a ranking and a kind with few funds. These rules fit the template's funds. Look at them when your universe is another one.
+- **What not every store has.** A block or a whole factor can say what it needs: `cboe`, `events`, `orats`, `treasury` ([series](series.md)), `stock_groups` ([stock groups](series.md#stock-groups)) or `real_market`. Where sessions would not be offered that, the draw leaves the block out and says so.
 - **Good blocks** say where to look and never what will be found there. Name no signal, no strategy and no result.
+
+**For a made-up market**, add `--store disguised`. Its funds have invented names and no kinds, and its days are numbered and not dated. So the round comes from the same set without the factor `funds` and without the block on the calendar (`real_market`).
 
 ## General finder assignments
 

@@ -10,20 +10,20 @@ import pytest
 import yaml
 
 from engine.agents.launcher import NEEDS_RECORD, resolve_assignment, without_marks
-from engine.assignments import CAPITALS, FILE, draw, enough_sessions, for_instance, load_sets, report
+from engine.assignments import FILE, draw, enough_sessions, for_instance, load_sets, on_store, report
 from engine.cli import main
 from engine.config import ConfigError, Instance
 from engine.curated import save_index
 from engine.ingest.market_days import MANIFEST_KEY
 from engine.instance import TEMPLATES, init_instance
-from engine.outcomes import MIN_GROUP
 from engine.series import entry
 from engine.storage import open_storage
 from engine.upgrade import apply_upgrade, format_report, inspect_instance
 from tests.stores import set_config
 
 NAMES = ("developers_daily", "developers_five_minute", "finders_daily")
-FUNDS = {*yaml.safe_load((TEMPLATES / "config" / "universe.research.yaml").read_text())["tradeable"]}
+UNIVERSE = yaml.safe_load((TEMPLATES / "config" / "universe.research.yaml").read_text())
+FUNDS = {*UNIVERSE["tradeable"], *UNIVERSE["non_traded"]}
 # no line without words, no two lines run together, no list without an item, no place left to fill in
 GAP = re.compile(r"[{}]|\*\* *(\.|,|$)|^- *$|\n\n\n|search:\n\n(?!- \*\*)|None", re.M)
 
@@ -57,14 +57,13 @@ def rows(s):
 # ---------- the shipped sets ----------
 
 @pytest.mark.parametrize("name", NAMES)
-def test_every_text_is_whole_and_names_only_the_funds_of_the_template(inst, name):
+def test_every_text_is_whole_and_names_no_fund(inst, name):
     s = load_sets(inst)[name]
-    for_instance(inst, s)                                # refuses a fund that is not in the universe
     fixed, texts = {"developers_daily": {3, 4}, "developers_five_minute": {3}, "finders_daily": {3}}[name], set()
     for row in rows(s):
         text = s.text(row)
         assert len(row) in fixed and s.always <= set(row)
-        assert not GAP.search(text) and text.endswith(".\n") and {*CAPITALS.findall(text)} - {"US"} <= FUNDS
+        assert not GAP.search(text) and text.endswith(".\n") and FUNDS.isdisjoint(re.findall(r"\w+", text))
         assert text.count("\n- **") == len(row) - len(s.always)
         for factor, blocks in s.factors.items():         # a factor that is not fixed leaves no trace
             place = "{" + factor + "}"
@@ -72,18 +71,6 @@ def test_every_text_is_whole_and_names_only_the_funds_of_the_template(inst, name
                 assert (s.lines.get(factor, place).replace(place, words) in text) == (row.get(factor) == block)
         texts.add(text)
     assert len(texts) == sum(1 for _ in rows(s))
-
-
-def test_the_developer_texts_say_what_those_in_use_say(inst):
-    """The blocks, the lines and the frames, word for word. The checksums are over every text of the script that the sets come
-    from, with the few changes made to their words since; it fixed these factors in all of them."""
-    sets = load_sets(inst)
-    old = {"developers_daily": ("job", "funds", "holding_time", "begin"), "developers_five_minute": ("funds", "holding_time", "begin")}
-    digests = {name: hashlib.sha256("".join(
-        sets[name].text(dict(zip(factors, blocks))) for blocks in itertools.product(*(sets[name].factors[f] for f in factors))
-        if "open" not in blocks                          # a job of the set's own: the agent chooses
-    ).encode()).hexdigest() for name, factors in old.items()}
-    assert digests == {"developers_daily": "5415b4990c810f1427ac9722f0da4bb13c91086d681a2b942f3435589465963c", "developers_five_minute": "c879076e3cb97710ff50d7eb89dcb326de90017817f655f03228087c6dcc9a93"}
 
 
 def test_a_text_with_two_factors_fixed(inst):
@@ -94,7 +81,7 @@ Build a strategy from the confirmed signals in `search_ledger`. It should do one
 
 This is the ground to search:
 
-- **Funds:** Treasuries and corporate bonds: TLT, LQD and HYG, and their inverse funds where the store has them.
+- **Funds:** bonds, and their inverse funds where the store has them.
 - **What the signals decide:** how much to hold, by degrees.
 
 Everything else is yours to choose. Search this ground with curiosity and patience. If the evidence leads you past one of these points, follow it and say why, but keep to the job.
@@ -103,23 +90,24 @@ Submit each distinct strategy that holds up, with its rationale. If none does, d
 """
 
 
-def test_a_shipped_group_is_large_enough_for_what_is_asked_of_it(inst):
+def test_what_the_templates_funds_do_not_allow_is_never_asked(inst):
+    """Two funds for international shares, one for each sector and for government bonds, and a ranking needs five."""
     sets = load_sets(inst)
-    size = {name: {b: len(set(CAPITALS.findall(words)) - {"US"}) for b, words in sets[name].factors["funds"].items()} for name in NAMES}
     for row in rows(sets["finders_daily"]):
-        if "funds" in row and "predict" in row:
-            assert size["finders_daily"][row["funds"]] >= {"ranking": MIN_GROUP, "relative": 2}.get(row["predict"], 1)
+        assert row.get("predict") != "ranking" or row.get("funds", "together") == "together"
+        assert row.get("predict") != "relative" or row.get("funds") not in ("sector", "government")
     for name in NAMES[:2]:
         for row in rows(sets[name]):
-            assert (row.get("decide"), row.get("how_many")) != ("which", "one")
-            assert row.get("how_many") != "several" or "funds" not in row or size[name][row["funds"]] >= 3
+            assert row.get("decide") != "which" or (row.get("how_many") != "one" and row.get("funds") != "sector")
+            assert row.get("how_many") not in ("two", "several") or row.get("funds") != "sector"
+            assert row.get("how_many") != "several" or row.get("funds") != "intl"
 
 
-def test_the_general_finder_texts_carry_only_the_mark_for_the_record():
+def test_the_general_finder_texts_name_no_fund_and_carry_only_the_mark_for_the_record():
     marked = set()
     for name in ("adds", "events", "implied_volatility", "rates", "returns"):
         text, marks = without_marks((TEMPLATES / "assignments" / f"finder_{name}.md").read_text())
-        assert "{" not in text and "Register each distinct signal that holds up, with its reason" in text
+        assert FUNDS.isdisjoint(re.findall(r"\w+", text)) and "{" not in text and "Register each distinct signal that holds up, with its reason" in text
         if marks:
             assert marks == {NEEDS_RECORD}
             marked.add(name)
@@ -168,9 +156,9 @@ def test_a_round_with_too_few_sessions_says_what_is_left_out_and_how_many_would_
     r = draw(s, 40, 8)
     enough = enough_sessions(s, r, 8)
     assert r.never_met and 42 < enough < 60 and draw(s, enough, 8).never_met == 0 < draw(s, enough - 1, 8).never_met
-    assert list(report(s, r, 8))[-1] == (f"{r.never_met} of 126 pairs of blocks are left out. {enough} sessions with this seed "
+    assert list(report(s, r, 8))[-1] == (f"{r.never_met} of 124 pairs of blocks are left out. {enough} sessions with this seed "
                                          "would leave none out.")
-    assert list(report(s, draw(s, enough, 8), 8))[-1] == "All 126 pairs of blocks come up at least once."
+    assert list(report(s, draw(s, enough, 8), 8))[-1] == "All 124 pairs of blocks come up at least once."
 
 
 def small(others, leave_out=(), **sizes):
@@ -215,9 +203,9 @@ def with_data(inst, asked, **ends):
 
 def left_out(inst):
     s, without = for_instance(inst, load_sets(inst)["finders_daily"])
-    assert [f"{b} of data" for b in load_sets(inst)["finders_daily"].factors["data"] if b not in s.factors["data"]] == [
-        w.split(" (")[0] for w in without]
-    return [w.split(" ")[0] for w in without]
+    gone = [b for b in load_sets(inst)["finders_daily"].factors["data"] if b not in s.factors["data"]]
+    assert [w.split(" of data (")[0] for w in without] == gone
+    return gone
 
 
 def test_a_block_is_left_out_where_the_instance_does_not_offer_its_data(inst, capsys, quick):
@@ -233,16 +221,39 @@ def test_a_block_is_left_out_where_the_instance_does_not_offer_its_data(inst, ca
     set_config(inst, "research", stock_groups=False)
     assert main(["draw-assignments", "--instance", str(inst.path), "--set", "finders_daily", "--sessions", "30", "--dry-run"]) == 0
     said = capsys.readouterr().out
-    assert "Not drawn, because sessions of this instance are not offered the data: stock_groups of data (needs stock_groups)." in said
+    assert "Left out, because sessions on the curated store are not offered what they need: stock_groups of data (stock_groups)." in said
     assert "  rates" in said and "  stock_groups" not in said
 
 
-def test_a_factor_without_any_block_left_is_refused(inst):
-    def only_rates(about):
-        about["sets"]["finders_daily"]["factors"]["data"]["blocks"] = {"rates": {"needs": "treasury", "words": "interest rates"}}
-    change(inst, only_rates)
-    with pytest.raises(ConfigError, match="every block of data needs data that this instance does not offer"):
-        for_instance(inst, load_sets(inst)["finders_daily"])
+def test_a_made_up_market_gets_the_same_set_without_the_kinds_of_funds(inst, capsys, quick):
+    sets = load_sets(inst)
+    for name, others in (("developers_daily", (2, 3)), ("finders_daily", (3, 3))):
+        s, without = for_instance(inst, on_store(sets[name], "disguised"))
+        assert [*s.factors] == [f for f in sets[name].factors if f != "funds"] and s.others == others
+        assert without[0] == "funds (real_market)" and s.frame == sets[name].frame and s.always == sets[name].always
+        for row in draw(s, 12, 1).rows:
+            assert "Funds:" not in s.text(row) and "calendar" not in s.text(row) and not GAP.search(s.text(row))
+    # five-minute bars are for five-minute strategies, whichever market they come from
+    with pytest.raises(ConfigError, match="developers_five_minute is for the intraday store, and disguised has bars of another length"):
+        on_store(sets["developers_five_minute"], "disguised")
+    assert main(["draw-assignments", "--instance", str(inst.path), "--set", "developers_daily", "--store", "disguised",
+                 "--sessions", "6", "--seed", "2"]) == 0
+    assert "Left out, because sessions on the disguised store are not offered what they need: funds (real_market)." in capsys.readouterr().out
+    with open(inst.path / "assignments" / "developers_daily_2.csv", newline="") as f:
+        assert {row["store"] for row in csv.DictReader(f)} == {"disguised"}
+
+
+def test_every_store_of_a_made_up_instance_is_a_made_up_market(tmp_path):
+    made_up = Instance(init_instance(tmp_path / "c", "calibration"))
+    s, without = for_instance(made_up, load_sets(made_up)["developers_five_minute"])
+    assert without == ["funds (real_market)"] and "funds" not in s.factors and s.others == (3, 3)
+
+
+def test_a_set_that_needs_what_is_missing_everywhere_is_refused(inst):
+    change(inst, lambda about: about["sets"].update(rates={**small(1, x=2), "factors": {
+        "x": {"needs": "treasury", "line": "- {x}", "blocks": {"a": "short rates", "b": "long rates"}}}}))
+    with pytest.raises(ConfigError, match="no whole assignment is left without x, which needs treasury"):
+        for_instance(inst, load_sets(inst)["rates"])
 
 
 # ---------- what is refused ----------
@@ -274,6 +285,7 @@ def block(name, **words):
     (factor("begin", blocks={}), "factor begin must have blocks"),
     (block("begin", simple="with {funds}"), "block simple of begin has a place to fill in"),
     (block("begin", simple=""), "block simple of begin must have words"),
+    (factor("funds", needs="luck"), "block us of funds needs 'luck'; it must be one of cboe"),
     (block("begin", simple={"needs": "tea leaves", "words": "with them"}), "block simple of begin needs 'tea leaves'; it must be one of cboe"),
     (block("begin", **{"my way": "as you like"}), "the name 'my way' must be letters, digits"),
     (lambda about: about["sets"]["developers_daily"]["factors"]["begin"]["blocks"].update({True: "at once"}), "the name True must be"),
@@ -282,36 +294,14 @@ def block(name, **words):
     (daily(leave_out=[{"job": "return"}]), "names blocks of two or more factors"),
     (daily(leave_out=[{"job": "return", "funds": ["us", "gold"]}]), "leave_out names funds: gold, and the set has no such block"),
     (daily(others=5, leave_out=[{"job": "return", "holding_time": ["days", "weeks", "months"]}]), "leave_out leaves no assignment with job: return"),
-    (lambda about: about.pop("sets"), "has no sets"),
-    (lambda about: about.update(not_funds="US"), "not_funds must be a list of words"),
+    (lambda about: about.pop("sets"), "must hold `sets`, with at least one set, and nothing else"),
+    (lambda about: about.update(funds=["US"]), "must hold `sets`, with at least one set, and nothing else"),
 ])
 def test_a_set_that_cannot_be_used_is_refused(inst, capsys, alter, message):
     change(inst, alter)
     assert main(["draw-assignments", "--instance", str(inst.path), "--set", "developers_daily", "--sessions", "4"]) == 2
     assert message in (said := capsys.readouterr()).err and FILE in said.err and not said.out
     assert not list((inst.path / "assignments").glob("developers_daily*"))
-
-
-def test_a_fund_the_instance_does_not_have_is_refused(inst, capsys, quick):
-    f = inst.config_dir / "universe.yaml"
-    f.write_text(f.read_text().replace("XLF, GDX", "XLF, BRK.B"))
-    command = ["draw-assignments", "--instance", str(inst.path), "--sessions", "2", "--dry-run", "--set"]
-    assert main([*command, "developers_daily"]) == 2
-    assert "block sectors of funds names GDX, not in this instance's config/universe.yaml" in capsys.readouterr().err
-    # an owner with other funds changes the settings and no code
-    change(inst, block("funds", sectors="the financial sector and one large holding: XLF and BRK.B (no ETF)"))
-    assert main([*command, "developers_daily"]) == 2
-    assert "names ETF, not in" in capsys.readouterr().err
-    change(inst, lambda about: about["not_funds"].append("ETF"))
-    assert main([*command, "developers_daily"]) == 0
-    assert main([*command, "finders_daily"]) == 2        # that set still names the old fund
-    assert "names GDX" in capsys.readouterr().err
-
-
-def test_real_funds_are_refused_for_a_store_with_names_of_its_own(inst):
-    change(inst, daily(store="disguised"))
-    with pytest.raises(ConfigError, match="block us of funds names SPY, QQQ, IWM, and the disguised store has names of its own"):
-        for_instance(inst, load_sets(inst)["developers_daily"])
 
 
 @pytest.mark.parametrize("arguments,message", [
@@ -341,10 +331,10 @@ def test_a_round_is_written_once_and_never_over_a_file(inst, capsys, quick):
     s = load_sets(inst)["developers_daily"]
     with open(inst.path / "assignments" / "developers_daily_7.csv", newline="") as f:
         listed = list(csv.DictReader(f))
-    assert list(listed[0]) == ["order", "file", "role", "store", "set", "sha256", *s.factors]
+    assert list(listed[0]) == ["order", "file", "role", "store", "set", "seed", "sha256", *s.factors]
     assert [row["order"] for row in listed] == [str(n) for n in range(1, 13)]
     for row, fixed in zip(listed, draw(s, 12, 7).rows, strict=True):
-        assert (row["role"], row["store"], row["set"]) == ("developer", "curated", "developers_daily")
+        assert (row["role"], row["store"], row["set"], row["seed"]) == ("developer", "curated", "developers_daily", "7")
         assert row["sha256"] == hashlib.sha256((inst.path / "assignments" / row["file"]).read_bytes()).hexdigest()
         assert {f: row[f] for f in s.factors if row[f]} == fixed                    # empty where a factor is not fixed
         # by the name in the list, as `research agent run --assignment` finds it
@@ -377,7 +367,7 @@ def test_an_instance_without_the_file_uses_the_template(inst):
 def test_an_upgrade_keeps_the_owners_sets(inst):
     def mine(about):
         del about["sets"]["finders_daily"], about["sets"]["developers_daily"]["factors"]["funds"]["blocks"]["bonds"]
-        block("funds", us="US shares: XYZ")(about)       # a fund that the upgrade need not know
+        block("funds", gold="gold")(about)
     change(inst, mine)
     before = yaml.safe_load((inst.config_dir / FILE).read_text())
     assert "sets: developers_daily, developers_five_minute (too long to show)" in format_report(inspect_instance(inst))

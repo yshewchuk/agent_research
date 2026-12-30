@@ -1,5 +1,5 @@
 # Assignments put together from building blocks (docs/assignments.md). `research draw-assignments` draws a round from
-# one set and writes its texts into assignments/. Change funds, words or factors here; no code needs to change.
+# one set and writes its texts into assignments/. Change words, blocks or factors here; no code needs to change.
 #
 # For each set:
 #   role, store   who gets the texts, as in `research agent run --role ROLE --store STORE`
@@ -12,13 +12,13 @@
 #                 turns, and an assignment says nothing of those it does not fix. Left out: all of them
 #   leave_out     blocks that do not go together, a line for each: {job: return, funds: [us, intl]} never brings the
 #                 job `return` together with one of those two groups of funds
-# A block that speaks of data not every instance has names it: {needs: orats, words: ...}, with one of cboe, events,
-# orats, treasury (series, docs/series.md) and stock_groups. It is left out of a round where sessions are not offered it.
+# A block that speaks of something not every store has names it: {needs: orats, words: ...}. A factor can have `needs`
+# too, for all of its blocks. It is one of cboe, events, orats, treasury (series, docs/series.md), stock_groups, and
+# real_market: the kinds of funds and the dates, which a made-up market lacks. Where sessions are not offered it, the
+# block is left out of the round, and so is a factor without any block left.
 #
-# A block says where to look. It names no signal, strategy or result, and hints at no answer.
-
-# Every word of two or more capitals in a set must be a fund in universe.yaml, unless it is listed here.
-not_funds: [US]
+# A block says where to look. It describes funds by their kind and never names one. It names no signal, strategy or
+# result either, and hints at no answer.
 
 sets:
   # Strategies on daily bars.
@@ -48,12 +48,13 @@ sets:
           falling_markets: "`falling_markets`: it earns while the market falls, when most other things lose. It may wait in cash for years."
           open: The one that your signals serve best. Choose it from the four that your role describes, before you see its results.
       funds:
+        needs: real_market
         line: "- **Funds:** {funds}, and their inverse funds where the store has them."
         blocks:
-          us: "US shares: SPY, QQQ and IWM"
-          intl: "international shares: EFA and EEM"
-          bonds: "Treasuries and corporate bonds: TLT, LQD and HYG"
-          sectors: "the financial sector and gold miners: XLF and GDX"
+          us: US shares as a whole
+          intl: international shares
+          bonds: bonds
+          sector: a single sector or industry
       holding_time:
         line: "- **Holding time:** {holding_time}, however far ahead the signals themselves look."
         blocks:
@@ -82,7 +83,10 @@ sets:
           several: three or more funds at once
     leave_out:
       - {decide: which, how_many: one}
-      - {how_many: several, funds: [intl, sectors]}      # groups of two funds
+      # these fit the template's funds: two for international shares, and one for each sector or industry
+      - {how_many: several, funds: [intl, sector]}
+      - {how_many: two, funds: sector}
+      - {decide: which, funds: sector}
 
   # Strategies on five-minute bars. No job: the checks of that track judge return only.
   developers_five_minute:
@@ -101,12 +105,13 @@ sets:
     others: 3
     factors:
       funds:
+        needs: real_market
         line: "- **Funds:** {funds}, and their inverse funds where the store has them."
         blocks:
-          us: "US shares: SPY, QQQ and IWM"
-          intl: "international shares: EFA and EEM"
-          bonds: "Treasuries and corporate bonds: TLT, LQD and HYG"
-          sectors: "the financial sector and gold miners: XLF and GDX"
+          us: US shares as a whole
+          intl: international shares
+          bonds: bonds
+          sector: a single sector or industry
       holding_time:
         line: "- **Holding time:** {holding_time}, however far ahead the signals themselves look."
         blocks:
@@ -135,7 +140,10 @@ sets:
           several: three or more funds at once
     leave_out:
       - {decide: which, how_many: one}
-      - {how_many: several, funds: [intl, sectors]}      # groups of two funds
+      # these fit the template's funds: two for international shares, and one for each sector or industry
+      - {how_many: several, funds: [intl, sector]}
+      - {how_many: two, funds: sector}
+      - {decide: which, funds: sector}
 
   # Signals on daily bars.
   finders_daily:
@@ -163,22 +171,24 @@ sets:
           ranking: how the returns of a group of funds will rank against each other
           falls: how far a fund will swing on its falling days
       funds:
+        needs: real_market
         line: "- **Funds:** {funds}."
         blocks:
-          us_large: "US large companies: SPY and QQQ"
-          small_fin: "small companies and the financial sector: IWM and XLF"
-          intl: "international shares: EFA and EEM"
-          miners: "gold miners: GDX"
-          bonds: "Treasury and investment-grade bonds: TLT and LQD"
-          high_yield: "high-yield bonds: HYG"
-          together: "equity and bond funds together: SPY, QQQ, IWM, XLF, EFA, EEM, GDX, TLT, LQD and HYG"
+          us: US shares as a whole
+          intl: international shares
+          sector: a single sector or industry
+          government: government bonds
+          corporate: corporate bonds
+          together: shares and bonds together
       data:
         line: "- **Kind of data:** {data}."
         blocks:
           own_price: the past prices of the fund or funds whose outcome is predicted (returns over various windows, trends, reversals, distance from highs and lows, volatility)
           own_volume_shape: the past volume and daily bar shape of the fund or funds whose outcome is predicted (unusual volume, the day's range, where the close sits in the range, gaps at the open)
           other_funds: the other funds in the store (leads and lags, divergences, relative moves, conditions in other asset classes)
-          calendar: the calendar (day of the week, turn of the month, quarter ends, days around holidays, option expiry weeks)
+          calendar:
+            needs: real_market
+            words: the calendar (day of the week, turn of the month, quarter ends, days around holidays, option expiry weeks)
           option_prices:
             needs: orats
             words: option prices (the implied volatility of some of the funds, and what goes with it)
@@ -198,5 +208,7 @@ sets:
           one_two_weeks: 5 to 10 trading days
           three_four_weeks: 15 to 20 trading days
     leave_out:
-      - {predict: ranking, funds: [us_large, small_fin, intl, miners, bonds, high_yield]}      # a ranking needs 5 funds
-      - {predict: relative, funds: [miners, high_yield]}                                       # one fund alone
+      # these fit the template's funds: a ranking needs five, and there is one fund for each sector or industry and one
+      # for government bonds
+      - {predict: ranking, funds: [us, intl, sector, government, corporate]}
+      - {predict: relative, funds: [sector, government]}

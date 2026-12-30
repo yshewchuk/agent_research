@@ -1144,7 +1144,7 @@ def validate_instance_configs(inst: Instance, *, templates_dir: Path = TEMPLATES
     for role in MODEL_KEYS:
         effort_for(fresh, role)         # budgets.yaml (efforts)
     load_agents_config(fresh)           # agents.yaml
-    load_sets(fresh)                    # assignment_sets.yaml; funds and data are checked when a round is drawn
+    load_sets(fresh)                    # assignment_sets.yaml; what a set needs is checked when a round is drawn
     _validate_data_config(fresh)        # data.yaml
     _validate_storage_config(fresh)     # storage.yaml
 

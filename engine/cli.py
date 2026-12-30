@@ -20,7 +20,7 @@ import yaml
 
 from .agents import AgentError
 from .agents.cli import add_parsers as add_agent_parsers
-from .assignments import draw, for_instance, load_sets, report as round_report, write_round
+from .assignments import STORES, draw, for_instance, load_sets, on_store, report as round_report, write_round
 from .cache import Cache, CacheLimitExceeded
 from .calibration import build_calibration_store
 from .config import ENV_VAR, ConfigError, Instance, resolve_instance
@@ -282,6 +282,8 @@ def build_parser() -> argparse.ArgumentParser:
     _add_instance(p)
     p.add_argument("--set", required=True, dest="set_name", metavar="NAME", help="a set in config/assignment_sets.yaml")
     p.add_argument("--sessions", required=True, type=int, metavar="N", help="how many assignments to draw")
+    p.add_argument("--store", choices=STORES, help="another store than the set's own: `disguised` for a made-up market, which "
+                                                  "has no kinds of funds")
     p.add_argument("--seed", type=int, metavar="S", help="the same seed and settings give the same round (default: chosen, and shown)")
     p.add_argument("--dry-run", action="store_true", help="show the round and its first text without writing anything")
     p.set_defaults(func=cmd_draw_assignments)
@@ -804,13 +806,14 @@ def cmd_draw_assignments(args) -> int:
     seed = secrets.randbelow(1_000_000) if args.seed is None else args.seed
     if seed < 0:
         raise ValueError("--seed must be at least 0")
-    chosen, without = for_instance(inst, sets[args.set_name])
+    chosen = sets[args.set_name]
+    chosen, without = for_instance(inst, on_store(chosen, args.store or chosen.store))
     drawn = draw(chosen, args.sessions, seed)
     listed = None if args.dry_run else write_round(inst, chosen, drawn, seed)
     for line in round_report(chosen, drawn, seed):
         print(line)
     if without:
-        print(f"Not drawn, because sessions of this instance are not offered the data: {', '.join(without)}.")
+        print(f"Left out, because sessions on the {chosen.store} store are not offered what they need: {', '.join(without)}.")
     if listed:
         print(f"Written to {listed.parent}: the texts, and the list {listed.name}")
     else:
