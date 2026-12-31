@@ -1,6 +1,7 @@
 """Five-minute backtests. The daily tools own admission, trials and submission."""
 from __future__ import annotations
 
+import time
 from dataclasses import replace
 
 import numpy as np
@@ -19,7 +20,8 @@ from ..sim.walkforward import Pool, chain_frames, nearby_parameters, neighbours,
 from .beside_mix import CHAINED, by_year, one_block, or_unavailable, row, view
 from .common import Rejected, Reply
 from .strategies import (HEADLINE, MAX_GRID_POINTS, Prepared, _breach, _distinct_points, _factory, _funds_record,
-                         _funds_refused, account, execution)
+                         _funds_refused, _time_shift, account, execution)
+from .time_shift import MOVES, alone
 from .what_it_did import SETTING as DETAILS
 from .what_it_did import what_it_did
 
@@ -156,7 +158,17 @@ def _stress(inputs, make_source, declared, options, settings, parallel, full, de
     return results
 
 
-def backtest(ctx, code: str, p: Prepared, grid, apart=None) -> Reply:
+def _late(ctx, p, inputs, make_source, settings, options, parallel, apart) -> dict:
+    """How much of the edge is left with the signals late, within the bound on decisions that the backtest itself keeps."""
+    versions = 1 + MOVES * (1 + len(alone(p.ids)))
+    asked = versions * len(p.schedule.resolve(inputs.market, p.start))
+    if asked > MAX_DECISIONS:
+        return {"unavailable": f"its {versions} simulations would ask for up to {asked} scheduled decisions, above the limit of {MAX_DECISIONS}: up to "
+                               f"{MAX_DECISIONS // (versions * p.measured['sessions'])} times a session fit"}
+    return _time_shift(ctx, p, inputs, make_source, claims.RETURN, settings, options, parallel, apart)
+
+
+def backtest(ctx, code: str, p: Prepared, grid, apart=None, shift: bool = False) -> Reply:
     inputs, local = account(ctx)
     m, settings = inputs.market, ctx.intraday_settings
     train, test, gap = (settings[f"walk_forward_{k}_sessions"] for k in ("train", "test", "gap"))
@@ -246,4 +258,8 @@ def backtest(ctx, code: str, p: Prepared, grid, apart=None) -> Reply:
     }
     record.update(simulations=simulations, grid_points_tried=wf.grid_points_tried, undeclared_numbers=len(undeclared),
                   backtest=result, funds=_funds_record(p.funds))
+    if shift:
+        clock = time.perf_counter()
+        result["time_shift"] = _late(ctx, p, inputs, make_source, judged, options, parallel, apart)
+        record["time_shift_seconds"] = round(time.perf_counter() - clock, 3)
     return Reply(result=result, trials=points, record=record)

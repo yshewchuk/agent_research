@@ -860,8 +860,8 @@ def tool_definitions(role: str, store: str | None = None, record: dict | None = 
             elif name == "register_signal":
                 schema = deepcopy(schema)
                 schema["properties"]["predicts"] = _text("What it predicts and over which window.", 500)
-        if name == "run_research_backtest" and store != TRACK and settings.get(time_shift.SETTING):
-            description += time_shift.OFFERED
+        if name == "run_research_backtest" and settings.get(time_shift.SETTING):
+            description += time_shift.OFFERED if store != TRACK else time_shift.SESSIONS_OFFERED
             schema = deepcopy(schema)
             schema["properties"]["time_shift"] = time_shift.FIELD
         if rule:                                         # signals are chosen by strength in this run

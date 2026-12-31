@@ -14,21 +14,16 @@ from collections import Counter
 import yaml
 
 from ..config import ConfigError, Instance
-from ..intraday import TRACK
 from ..ledger import Ledger
 from ..sources import real_store
 from . import AgentError
 from .drawn import by_share
 from .settings import FEATURES, load_agents_config
 
-DAILY_ONLY = ("backtest_time_shift",)          # not offered on five-minute bars, so it is not drawn there
-
 
 def _shares(inst: Instance, role: str, store: str) -> dict[str, float]:
     shares = load_agents_config(inst).developer_features if role == "developer" else {}
-    if not shares or not real_store(inst, store):
-        return {}
-    return {name: share for name, share in shares.items() if store != TRACK or name not in DAILY_ONLY}
+    return shares if shares and real_store(inst, store) else {}
 
 
 def _on_a_page(inst: Instance, store: str) -> dict[str, float]:

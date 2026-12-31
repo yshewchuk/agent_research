@@ -204,8 +204,7 @@ one's timing was worth, in the tested years, to this rule. Where the own result 
 | `lower_risk` | by how much its falling days are smaller than its own fixed mix's |
 
 `steady_growth` and `falling_markets` are refused: they rest on a few long stretches and declines, too few to compare delayed versions by. So are
-five-minute strategies, whose signals would have to move by whole sessions, and strategies with fewer than 756 measured days or without a signal. With more than four signals
-they are only late all together.
+strategies with fewer than 756 measured days or without a signal. With more than four signals they are only late all together.
 
 **What it does not say.** The reply, the option's description and the command's output all say this too:
 
@@ -228,6 +227,21 @@ round they earn by looking ahead, moved late they earn nothing.
 every view. On 148 made-up strategies the share left was off by 4 to 6 points from that of every delay there is. That makes 21 simulations with one signal, 61 with two, 81 with three
 and 101 with four. In the sandbox one took about 2.3 seconds on 2,500 days, on a busy machine and with a small strategy: for two signals about two and a half minutes one after
 another, or 50 seconds with three side by side.
+
+**On five-minute bars** the signals speak late by whole sessions, at the same time of day: what a strategy reads at 10:00 is a value of 10:00 of an earlier session. Moved by bars, the
+check would mix what a signal says with the time of day at which it says it. The other rules hold with sessions for days: the delays, the first quarter left out and the
+756 that are needed. The mix is the one [by time of day](intraday-simulator.md#comparisons-and-stress).
+
+- **Half days.** Where the earlier session closed at 13:00, the afternoon has the value of the last session before it that was open at that time. So a value is sometimes
+  older than the delay, never newer, and never from another time of day. A strategy that decides some bars before the close reads on a half day what the signal said
+  at that hour of the clock on a full day.
+- **Missing bars.** Every scheduled bar has its place, traded or not. Where the signal gave no value it gives none when it is late, and nothing is put there. So a delayed version has as many
+  gaps as the strategy itself.
+- **A late start.** The measured sessions begin with the first one that is measured from its open.
+- **The horizon** counts in sessions and is never more than one, so the delays always begin at 20.
+
+In the sandbox a simulation took about 5.4 seconds on 1,500 sessions with two decisions each, on a busy machine: about 2 minutes with one signal and 9 with four, one after another.
+A quarter of that starts the locked-down process and half goes into asking the strategy at each decision. Both are each version's own, so the versions share nothing.
 
 ### What it can and cannot tell
 

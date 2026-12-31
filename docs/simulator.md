@@ -429,7 +429,7 @@ that of each one ([the time shift](ranking-strategies.md#the-time-shift)). These
   90% range, the result behind it, how much was invested and the orders a year.
 - It takes 20 simulations for each view and one for the strategy's own result: 21 with one signal, 61 with two, 101 with four. They go through the pool of the nearby
   values and count no trial, since nothing is chosen among them. The trial log records `time_shift_seconds`.
-- It is on daily bars only, for the claims `return` and `lower_risk`. A part that cannot be worked out is `{"unavailable": reason}` and never fails the
+- It is there for the claims `return` and `lower_risk`, and [on five-minute bars](intraday-simulator.md#comparisons-and-stress), by whole sessions. A part that cannot be worked out is `{"unavailable": reason}` and never fails the
   backtest. `search_ledger` leaves it out of a strategy's card.
 - Without the setting neither the tool's description nor its inputs name it, and sending it is refused as any unknown input is.
 
@@ -475,7 +475,7 @@ without it can be compared later:
 - `research agent run` draws for each developer session as it starts, each feature by itself, from 0 (none) to 1 (all). A feature that is named goes by its share,
   whatever `research.yaml` says; one that is not named stays as that file says. `least_strength` always comes from there.
 - **On the instance's own store only** (`curated` or `intraday` of a `research` instance). Trials, benchmarks, made-up markets and `research run start` go by
-  `research.yaml` alone. `backtest_time_shift` is not drawn on five-minute bars, which do not have it.
+  `research.yaml` alone.
 - What was drawn takes the place of the file's line in the settings that the run keeps. So texts, tools and replies are those of a run started with that line.
 - **The record.** The run record, the session's summary and the strategies it hands in have `features`: for each feature its `setting` (the line as it held
   for the session), `chosen: drawn` and the `share`. No tool shows it, and the session is not told. The handoff page names it, and `research agent web-access` counts the

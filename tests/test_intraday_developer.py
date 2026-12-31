@@ -1,6 +1,7 @@
 """Session accounting, admission and developer tools, using only made-up markets."""
 import json
 from datetime import date
+from functools import partial
 
 import numpy as np
 import pytest
@@ -17,6 +18,7 @@ from engine.gates.settings import for_sessions
 from engine.intraday import developer_settings, session_schedule
 from engine.intraday_market import Fund, make_market, write_market
 from engine.ledger import Ledger
+from engine.ranking import strategy_shift
 from engine.runs import end_run, open_run, start_run
 from engine.sandbox import lockdown
 from engine.sim.accounting import build_inputs, simulate
@@ -25,8 +27,10 @@ from engine.sim.schedule import parse_schedule
 from engine.sim.time_of_day import session_returns, time_of_day
 from engine.sim.walkforward import session_windows, walk_forward_sessions
 from engine.storage import open_storage
+from engine.tools import strategies
 from engine.tools.intraday import _beside, _edge_of, _stress
 from engine.tools.strategies import cash_returns, code_checksum
+from engine.tools.time_shift import CAVEATS, section, time_shift
 from tests.stores import set_config
 from tests.test_sim_intraday import ScriptedDecisions, make_simple_5m
 
@@ -376,6 +380,39 @@ def test_scripted_developer_submits_and_traces(developer, capsys):
     assert main(["run", "list", *args]) == 0
     page = capsys.readouterr().out
     assert "time_of_day" in page and "--store intraday --role evaluator" in page
+
+
+@sandbox
+@pytest.mark.heavy
+def test_the_time_shift_moves_a_strategy_by_whole_sessions(developer, monkeypatch, capsys):
+    inst = developer
+    monkeypatch.setattr(strategies, "time_shift", partial(time_shift, count=4))
+    monkeypatch.setattr(strategy_shift, "time_shift", partial(time_shift, count=4))
+    rid = start_run(inst, open_storage(inst), "developer", "intraday")["id"]
+    refused = tools.run_research_backtest(inst, rid, {"code": CODE, "time_shift": True})
+    assert "unknown input field(s): time_shift" in refused["rejection"]["message"] and refused["trials"] == 0
+    end_run(inst, rid)
+    set_config(inst, "research", backtest_time_shift=True)
+    try:
+        rid = start_run(inst, open_storage(inst), "developer", "intraday")["id"]
+    finally:
+        set_config(inst, "research", backtest_time_shift=False)
+    session = ToolSession(inst, rid)
+    result = call(session, "run_research_backtest", code=CODE, time_shift=True)
+    found, trial = result["time_shift"], Ledger(inst.ledger_dir).trials(rid)[-1]
+    assert result["trials_counted"] == trial["trials"] == 1 and trial["time_shift_seconds"] > 0
+    (row,) = found["delayed"]
+    assert row["late"] == "all signals" and row["versions"] == 4 and abs(row["left"]) < 0.3 < 1 < 10 * found["own"] and found["what_it_does_not_say"] == CAVEATS
+    first = open_run(inst, rid).market.clock["session"][result["measured_from"]["bar"]:]
+    assert found["sessions"] == pytest.approx(0.75 * len(np.unique(first)), abs=2) and found["measured_to"] == "2022-12-30" and "sessions late" in found["note"]
+    sid = call(session, "submit_strategy", code=CODE, title="Pulse late", description="Test", rationale="Test")["strategy_id"]
+    assert "time_shift" not in json.dumps(call(session, "search_ledger", id=sid))
+    end_run(inst, rid)
+    # the owner's command runs it again on a new copy, and finds the same
+    assert main(["strategies", "shift", "--strategy", sid, "--instance", str(inst.path)]) == 0
+    page, (kept,) = capsys.readouterr().out, Ledger(inst.ledger_dir).time_shifts(sid)
+    assert section(kept) == found and kept["interval"] == "5m"
+    assert "sessions, at the same time of day, in each row" in page and "beyond its own mix by time of day" in page and CAVEATS in page
 
 
 @sandbox

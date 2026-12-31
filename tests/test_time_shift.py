@@ -340,7 +340,10 @@ def test_the_setting_is_off_and_leaves_no_trace_until_it_is_on():
 
     (before,) = [t for t in tool_definitions("developer", "curated") if t.name == "run_research_backtest"]
     assert offered("curated") == before and "time_shift" not in json.dumps(before.input_schema) + before.description
-    assert offered("intraday", backtest_time_shift=True) == offered("intraday")
+    five, late = offered("intraday"), offered("intraday", backtest_time_shift=True)
+    assert "time_shift" not in json.dumps(five.input_schema) + five.description
+    assert late.description == five.description + module.SESSIONS_OFFERED and late.input_schema["properties"].pop("time_shift") == module.FIELD
+    assert late.input_schema == five.input_schema
     on = offered("curated", backtest_time_shift=True)
     assert "time_shift" in on.input_schema["properties"] and on.description == before.description + module.OFFERED
 
@@ -382,16 +385,17 @@ def test_a_backtest_gives_it_when_asked_and_counts_one_trial(inst, monkeypatch):
 
 
 def test_a_backtest_stands_whatever_happens_to_it(monkeypatch):
-    ctx, prepared = SimpleNamespace(ledger=SimpleNamespace(read_signal=lambda sid: {})), SimpleNamespace(declared={}, start=0, ids=["sig-0001"])
+    ctx = SimpleNamespace(ledger=SimpleNamespace(read_signal=lambda sid: {}), interval="1d")
+    prepared = SimpleNamespace(declared={}, start=0, ids=["sig-0001"])
 
-    def section(ids=("sig-0001",), measures=SimpleNamespace(settings=SETTINGS)):
+    def section(ids=("sig-0001",), settings=SETTINGS):
         prepared.ids = list(ids)
-        return strategies._time_shift(ctx, prepared, None, None, "return", measures, OPTIONS, 1, None)
+        return strategies._time_shift(ctx, prepared, None, None, "return", settings, OPTIONS, 1, None)
 
     monkeypatch.setattr(strategies, "time_shift", lambda *a, **k: 1 / 0)
     assert section() == {"unavailable": "the time shift could not be worked out (ZeroDivisionError)"}
     assert section(ids=()) == {"unavailable": "it reads no signal, so there is nothing to move"}
-    assert section(measures=None) == {"unavailable": "it is measured as the outlook is, and the outlook is unavailable"}
+    assert section(settings=None) == {"unavailable": "it is measured as the outlook is, and the outlook is unavailable"}
 
 
 def strategies_settings(ctx):
@@ -440,14 +444,10 @@ def test_no_day_after_the_cap_changes_it(owner):
 
 
 def test_what_cannot_be_measured_is_said_and_not_kept(owner, capsys):
-    from tests.paperkit import HOLD
     no_signal, other = add(owner), add(owner, SWITCH, claim="steady_growth")
     for sid, why in ((no_signal, "it reads no signal"), (other, "the claim steady_growth rests on")):
         assert cli.main(["strategies", "shift", "--strategy", sid, "--instance", str(owner.inst.path)]) == 1
         assert f"Not measured: {why}" in capsys.readouterr().out and owner.ledger.time_shifts(sid) == []
-    five = owner.ledger.write_strategy({"title": "x", "status": "submitted", "store": "intraday", "checksum": "9", "signals": [], "params": {}}, HOLD)[0]["strategy_id"]
-    assert cli.main(["strategies", "shift", "--strategy", five, "--instance", str(owner.inst.path)]) == 1
-    assert "five-minute strategies are not measured yet" in capsys.readouterr().out
 
 
 def test_no_tool_and_no_text_for_agents_reads_what_the_owner_keeps():

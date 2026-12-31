@@ -10,12 +10,12 @@ from __future__ import annotations
 import time
 from collections.abc import Iterator, Mapping
 
-from .. import intraday
 from ..config import Instance
 from ..evaluation import checked_spec, evaluation_config, signal_codes
 from ..gates import claim_of
-from ..gates.settings import in_store
+from ..gates.settings import for_sessions, in_store
 from ..ledger import Ledger
+from ..sim.schedule import read_schedule
 from ..similar import _replay
 from ..tools.signals import values_of
 from ..tools.strategies import _apart, _factory, account, fund_record, measured_bar
@@ -31,16 +31,20 @@ def _measured(ctx, sid: str) -> dict:
     """The time shift of a recorded strategy on this run's data and account, from its own first measured day."""
     spec, code = checked_spec(ctx.ledger, sid)
     signal_codes(ctx.ledger, spec)                               # check the hashes and the store before anything runs
-    horizon = longest_horizon(ctx.ledger.read_signal(s) for s in spec["signals"])
+    horizon = longest_horizon((ctx.ledger.read_signal(s) for s in spec["signals"]), ctx.interval)
     signals, funds = values_of(ctx, spec["signals"]), fund_record(ctx, spec["signals"])
     start, _ = measured_bar(ctx, signals, spec.get("stand_ins"), funds)
     inputs, local = account(ctx)
     make_source, _ = _factory(ctx, code, inputs, signals, funds)
     settings = in_store(evaluation_config(ctx.inst, ctx.store)[0], store_names(ctx))
+    options = {k: local[k] for k in ("starting_cash", "max_orders_per_week")}
+    if ctx.interval == "5m":
+        settings = for_sessions(settings)
+        options.update(schedule=read_schedule(code), placement_bars=spec["placement_bars"])
     clock = time.monotonic()
     with _apart(ctx, code, inputs, signals, funds) as apart:
         found = time_shift(inputs, make_source, spec["params"], signals=spec["signals"], claim=claim_of(spec), start=start, horizon=horizon,
-                           settings=settings, options={k: local[k] for k in ("starting_cash", "max_orders_per_week")}, parallel=ctx.runner.config.parallel, apart=apart)
+                           settings=settings, options=options, parallel=ctx.runner.config.parallel, apart=apart)
     return {"strategy_id": sid, "checksum": spec["checksum"], "seen_through": spec["seen_through"], **found, "seconds": round(time.monotonic() - clock, 1)}
 
 
@@ -48,8 +52,6 @@ def shift(inst: Instance, sid: str) -> dict:
     """Measure one strategy and keep the result."""
     ledger = Ledger(inst.ledger_dir)
     spec = ledger.read_strategy(sid)
-    if spec.get("store") == intraday.TRACK:
-        raise Refused("five-minute strategies are not measured yet: their signals would have to move by whole sessions")
     found, errors = _replay(inst, ledger, {sid: spec}, spec["store"], True, _measured)
     if sid in errors:
         raise Refused(errors[sid])
@@ -62,13 +64,16 @@ def report(r: Mapping) -> Iterator[str]:
         return f"{100 * x:+.1f}"
 
     unit = "points a year" if r["measure"] == "annual_edge" else "percent"
+    days, at, says = "days", "", SAYS[r["claim"]]
+    if r.get("interval") == "5m":
+        days, at, says = "sessions", ", at the same time of day,", says.replace("fixed mix", "mix by time of day")
     yield f"{r['strategy_id']}: how much is left when its signals are read late. For you only, and it decides nothing."
     for line in answers(r):
         yield f"  {line}"
     yield f"  {CAVEATS}"
-    yield (f"  Measured: {SAYS[r['claim']]}, in {unit}, from {r['measured_from']} to {r['measured_to']}, the last three quarters of its "
-           f"development days. Its own result there: {percent(r['own'])}, {r['orders_a_year']:.0f} orders a year, {r['average_invested']:.0%} invested.")
-    yield f"  The same {len(r['delays'])} delays of {min(r['delays'])} to {max(r['delays'])} days in each row:"
+    yield (f"  Measured: {says}, in {unit}, from {r['measured_from']} to {r['measured_to']}, the last three quarters of its "
+           f"development {days}. Its own result there: {percent(r['own'])}, {r['orders_a_year']:.0f} orders a year, {r['average_invested']:.0%} invested.")
+    yield f"  The same {len(r['delays'])} delays of {min(r['delays'])} to {max(r['delays'])} {days}{at} in each row:"
     for v in r["views"]:
         if "unavailable" in v:
             continue

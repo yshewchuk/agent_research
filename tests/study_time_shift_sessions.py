@@ -17,7 +17,7 @@ and is out two bars before the close, with costs. Four kinds of signal, all with
     idle        a new value on every bar that says nothing
 
 Strategies.  `four` holds a quarter of the account for each of the four that is above its level. The pairs hold half for each: idle beside one of the others.
-Nothing is chosen on these years, neither signals nor settings, so this is easier than a real strategy is. The effects were
+20 markets for each strategy. Nothing is chosen on these years, neither signals nor settings, so this is easier than a real strategy is. The effects were
 set on other seeds, so that the own result has a t of about 3 in the middle. That makes each useful signal of `four` weak: a t of less than 2 by itself.
 
 The check.  The engine's own function, with its 20 delays, every version a simulation (in this process, without the sandbox).
@@ -136,7 +136,7 @@ if __name__ == "__main__":
     ask = argparse.ArgumentParser()
     ask.add_argument("what", choices=("make", "read"))
     ask.add_argument("out")
-    ask.add_argument("--markets", type=int, default=30)
+    ask.add_argument("--markets", type=int, default=20)
     ask.add_argument("--workers", type=int, default=1)
     ask.add_argument("--minutes", type=float, default=1)
     given = ask.parse_args()

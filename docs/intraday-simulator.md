@@ -335,6 +335,9 @@ benchmark returns from the original paired series. It leaves the strategy's path
 Where the session's own setting `backtest_details` is true, the reply also has `what_it_did`, as on daily bars
 ([simulator.md](simulator.md#what-it-did)). That setting is the line in `config/research.yaml`, or what the session
 [drew](simulator.md#features-for-a-share-of-the-sessions) in its place.
+Where it is offered (`backtest_time_shift`, or drawn too) and asked for, `time_shift` says how much of the edge is left with the signals late, as [on daily bars](simulator.md#the-time-shift):
+by whole sessions, at the same time of day ([half days and missing bars](ranking-strategies.md#the-time-shift)). The reply counts `sessions` where the daily one counts `bars`. Its simulations
+may ask for no more scheduled decisions than the backtest's own, 1,000,000 in all; with more the section says so and how many times a session fit.
 `manual_orders` counts days with an order decision, including unsuccessful attempts, and
 lists both decision and fill times in New York.
 

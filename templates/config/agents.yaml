@@ -58,5 +58,5 @@ source_discount: 2
 # 1, whatever research.yaml says. A line that is absent: as research.yaml says, for every session.
 # developer_features:
 #   backtest_details: 0.5
-#   backtest_time_shift: 0.5       # daily bars only
+#   backtest_time_shift: 0.5
 #   strategy_signals: 0.5          # the share that chooses signals by strength; least_strength stays in research.yaml
