@@ -28,7 +28,8 @@ COLUMNS = ("fund", "orders", "days_held", "weight", "spells", "spell_bars", "fir
 NOTE = ("One row for each fund ever held, the largest first. days_held: share of all days. weight: the average while held. spell_bars: "
         "how long it was held at a time, in bars: lower quarter point, median, upper quarter point. yearly_costs and yearly_edge "
         "are shares of the account a year; the funds' yearly_edge and edge_from_cash_interest add up to the outlook's annual_edge.")
-SESSIONS = " A day is a session, and a fund is held on it if held at any time; a bar is five minutes."
+SESSIONS = (" A day is a session, and a fund is held on it if held at any time; a bar is five minutes. Funds held at once are the most at "
+            "the same bar of that session: one fund after another counts as 1.")
 CUT = " In orders_missed, `cash` counts buys cut to the cash there was."
 FALLS = " Each decline runs to its low; over_cash and over_mix are log growth and add up to the outlook's above_cash and beyond_mix."
 DECLINE_COLUMNS = ("first_day", "last_day", "benchmark_fund", "over_cash", "over_mix")
@@ -127,7 +128,7 @@ def _what_it_did(run, inputs, dev, judge) -> dict:
     else:
         out["first_position"] = None
     out["longest_in_cash"] = _longest(together == 0, label)
-    out["share_of_days_by_funds_held"] = {**{str(k): _short(np.mean(together == k)) for k in range(3)},
+    out["share_of_days_by_funds_held_at_once"] = {**{str(k): _short(np.mean(together == k)) for k in range(3)},
                                           "3_or_more": _short(np.mean(together > 2))}
     out["most_orders_in_five_days"] = int(np.convolve(np.bincount(order_days, minlength=days), np.ones(5, dtype=int)).max())
     out["orders_missed"] = dict(sorted(missed.items()))

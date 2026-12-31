@@ -106,7 +106,7 @@ def test_the_parts_add_up_to_each_days_return_and_to_the_edge(market, settings, 
               else np.arange(days))
     costs = sum(f.cost / before[of_day[f.bar - run.start]] for f in run.fills) / len(dev.edge.returns) * 252
     assert sum(r["yearly_costs"] for r in rows.values()) == pytest.approx(costs, abs=5e-5 * len(rows))
-    assert sum(found["share_of_days_by_funds_held"].values()) == pytest.approx(1, abs=2e-4)
+    assert sum(found["share_of_days_by_funds_held_at_once"].values()) == pytest.approx(1, abs=2e-4)
 
 
 def test_the_gains_of_each_fund_are_its_own():
@@ -143,7 +143,7 @@ def test_spells_days_and_waiting_are_counted_from_the_first_measured_day():
     assert (rows["B"]["spells"], rows["B"]["spell_bars"], rows["B"]["days_held"]) == (1, [6, 6, 6], round(6 / 36, 4))
     assert found["first_position"] == {"day": label(11), "bars_after_start": 7}
     assert found["longest_in_cash"] == {"days": 9, "first_day": label(31), "last_day": label(39)}
-    assert found["share_of_days_by_funds_held"] == {"0": 0.5, "1": round(12 / 36, 4), "2": round(6 / 36, 4), "3_or_more": 0.0}
+    assert found["share_of_days_by_funds_held_at_once"] == {"0": 0.5, "1": round(12 / 36, 4), "2": round(6 / 36, 4), "3_or_more": 0.0}
     assert found["most_orders_in_five_days"] == 4 and found["orders_missed"] == {}
     assert found["edge_from_cash_interest"] is None and "looks_like_a_fault" not in found and "sessions_held_overnight" not in found
 
@@ -167,10 +167,20 @@ def test_on_five_minute_bars_a_day_is_a_session():
     rows = by_fund(found)
     assert (rows["A"]["days_held"], rows["A"]["spell_bars"], rows["A"]["last_day"]) == (0.75, [224] * 3, "2024-01-08")
     assert (rows["B"]["days_held"], rows["B"]["spell_bars"], rows["B"]["first_day"]) == (0.25, [10] * 3, "2024-01-08")
-    assert found["sessions_held_overnight"] == 2 and found["share_of_days_by_funds_held"] == {"0": 0.25, "1": 0.5, "2": 0.25, "3_or_more": 0.0}
+    assert found["sessions_held_overnight"] == 2 and found["share_of_days_by_funds_held_at_once"] == {"0": 0.25, "1": 0.5, "2": 0.25, "3_or_more": 0.0}
     assert found["first_position"] == {"day": "2024-01-04 10:10", "bars_after_start": 7}
     assert found["longest_in_cash"] == {"days": 1, "first_day": "2024-01-09", "last_day": "2024-01-09"}
     assert "a bar is five minutes" in found["note"]
+
+
+def test_funds_held_one_after_another_in_a_session_are_not_held_at_once():
+    bars, _, _, clock = make_simple_5m(date(2024, 1, 4), date(2024, 1, 5), {"A": 100.0, "B": 100.0})
+    run = simulate(build_inputs(bars, clock=clock), Planned({5: {"A": 0.5}, 20: {}, 40: {"B": 0.5}, 60: {}}), starting_cash=10_000,
+                   schedule="every", flat=False)
+    found = what_it_did(run, build_inputs(bars, clock=clock), None)
+    assert {row["days_held"] for row in by_fund(found).values()} == {0.5}
+    assert found["share_of_days_by_funds_held_at_once"] == {"0": 0.5, "1": 0.5, "2": 0.0, "3_or_more": 0.0}
+    assert "one fund after another counts as 1" in found["note"]
 
 
 def test_what_looks_like_a_fault_is_said_in_one_line():
@@ -202,7 +212,7 @@ def test_of_many_funds_the_largest_have_a_row_and_the_rest_are_summed_up():
     assert [row[0] for row in found["rows"]] == [*names[:-MOST_ROWS:-1], "7 others"] and len(found["rows"]) == MOST_ROWS
     rest = by_fund(found)["7 others"]
     assert rest["orders"] == 14 and rest["yearly_edge"] == 0 and rest["spell_bars"] is None
-    assert found["share_of_days_by_funds_held"]["3_or_more"] == round(38 / 60, 4)
+    assert found["share_of_days_by_funds_held_at_once"]["3_or_more"] == round(38 / 60, 4)
 
 
 def test_it_is_short_with_four_funds():
