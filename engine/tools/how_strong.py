@@ -15,7 +15,7 @@ from collections.abc import Callable, Mapping, Sequence
 from ..gates.claims import FALLING, LOWER_RISK, RETURN, STEADY
 from ..gates.core import days_of
 from ..gates.edge import days_in
-from ..gates.part_of_stress import part_of_stress
+from ..gates.part_of_stress import known_nearby, part_of_stress, replays
 from ..runs import RunContext
 from ..sim.accounting import Simulation
 from ..stops import NotFinished
@@ -32,6 +32,7 @@ UNIT = {RETURN: "of the account a year beyond its own mix, with what smaller or 
         FALLING: "of the account a year beyond its own mix in the declines, counted over all years"}
 UNIT[LOWER_RISK] = UNIT[RETURN]
 NO_FIGURE = "there is nothing to go by, as for a strategy that never trades or does the same as its mix"
+NO_ROOM = "it takes {runs} more runs of the strategy, which do not fit beside this backtest in max_decisions_per_backtest"
 # added to the descriptions of the two tools
 IN_A_BACKTEST = (
     "\n\n`expected_from_here` is what to expect of the strategy from here on, by its claim, as a share of the account a year: `expected`, its 90% range and "
@@ -49,16 +50,20 @@ ON_RECORD = (
 
 
 def from_here(ctx: RunContext, strategy, full: Simulation, figures: Callable[[], Mapping], backtest: Mapping, near: Sequence[Mapping], tries: int,
-              submit: Callable) -> dict:
+              submit: Callable, room: int | None = None) -> dict:
     """The section of a backtest, or why there is none. `strategy`: of engine/gates/part_of_stress.py, or None where the outlook, whose settings
     it takes, is unavailable. `figures`: gives those that an evaluation has for the development days. `near`: the rows of the nearby
-    settings, with what was `measured` of each. `tries`: what this call counts. `submit`: a Pool's."""
+    settings, with what was `measured` of each. `tries`: what this call counts. `submit`: a Pool's. `room`: how many
+    more runs as long as the strategy's own the backtest may make, where that is bounded."""
     if strategy is None:
         return {"unavailable": "it is measured as the outlook is, and the outlook is unavailable"}
     claim = strategy.subject.claim
     try:
         from ..ranking import for_developers          # here: it imports engine.evaluation, which imports these tools
-        stress = part_of_stress(strategy, submit, {(row["parameter"], row["value"]): row["measured"] for row in near if "measured" in row})
+        nearby = known_nearby(near)
+        if room is not None and (runs := len(replays(strategy, nearby))) > room:
+            return {"unavailable": NO_ROOM.format(runs=runs)}
+        stress = part_of_stress(strategy, submit, nearby)
         found = for_developers.of_backtest(
             ctx.inst, ctx.ledger, store=ctx.store, cap=ctx.cap, stress=stress, figures=figures(), settings=strategy.settings,
             spec={"claim": claim, "signals": backtest["signals"], "development": backtest}, days=days_in(full), of_days=days_of(ctx.market),

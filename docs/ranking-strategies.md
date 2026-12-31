@@ -380,8 +380,8 @@ developer sees how strong its work looks while it can still make use of it (`eng
   `chance_above_zero` in the list, and `expected_from_here` in the record of one strategy.
 
 **It is the figure of the list**, by the same formula and settings. A backtest has no evaluation, so it makes the runs that the evaluation will make
-(`engine/gates/part_of_stress.py`): the dearer costs and the fills one bar late. The nearby settings are run by the backtest in any case. That is two runs more for most
-strategies, and no trial. `moves_it_most` works the figure out again without each thing that holds it back: the run that is weaker than the strategy as built,
+(`engine/gates/part_of_stress.py`): the dearer costs and the fills one bar late. The nearby settings are run by the backtest in any case, and only one that ended at the limit of
+orders, which the evaluation does not hold it to, is run again. That is two runs more for most strategies, and no trial. `moves_it_most` works the figure out again without each thing that holds it back: the run that is weaker than the strategy as built,
 the tries, and that it could not be measured on all years of the session.
 
 **Where it differs from the owner's figure:**

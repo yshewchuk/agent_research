@@ -40,7 +40,8 @@ def _headline(report):
     return {k: report[k] for k in METRICS if k in report}
 
 
-def _budget(market, p, windows, grid, points):
+def _budget(market, p, windows, grid, points) -> int:
+    """How many more full runs fit in the limit beside the backtest's own simulations, which are refused where they do not fit."""
     bars = p.schedule.resolve(market, p.start)
     # Full, three stresses, each neighbour, disjoint tests, and the longest
     # expanding training prefix per grid point.
@@ -60,6 +61,7 @@ def _budget(market, p, windows, grid, points):
         raise Rejected("simulation_limit", f"this backtest budgets {total} scheduled decisions across all "
                        f"simulations, above the limit of {MAX_DECISIONS}. With this schedule, {advice}. "
                        + alternative)
+    return (MAX_DECISIONS - total) // len(bars)
 
 
 def _workload(market, run):
@@ -182,7 +184,7 @@ def backtest(ctx, code: str, p: Prepared, grid, apart=None, shift: bool = False)
                        f"Walk-forward needs more than {train} sessions for training and a test.")
     windows = session_windows(m, p.start, train, test, gap)
     points = _distinct_points(p.declared, grid)
-    _budget(m, p, windows, grid, points)
+    room = _budget(m, p, windows, grid, points)
     parallel = ctx.runner.config.parallel
     make_source, declared = _factory(ctx, code, inputs, p.signals, p.funds)
     timing = execution(ctx, p.schedule)
@@ -278,6 +280,6 @@ def backtest(ctx, code: str, p: Prepared, grid, apart=None, shift: bool = False)
             return strategy.judge.figures(claims.compare(full, dev.mix, dev.block, judged), full, dev.mix, inputs, dev.block)
 
         with Pool(inputs, make_source, parallel, apart) as pool:
-            result[FROM_HERE] = from_here(ctx, strategy, full, figures, result, near.rows, points, pool.submit)
+            result[FROM_HERE] = from_here(ctx, strategy, full, figures, result, near.rows, points, pool.submit, room)
         record["from_here_seconds"] = round(time.perf_counter() - clock, 3)
     return Reply(result=result, trials=points, record=record)

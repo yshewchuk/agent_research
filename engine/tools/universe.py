@@ -14,6 +14,7 @@ from ..sandbox import study
 from ..sandbox.market import FIELD_NOTES, FIELDS
 from ..sources import engine_web
 from ..staticcheck import ALLOWED_IMPORTS
+from . import how_strong
 from .common import MAX_CODE_BYTES, MAX_FREE_FORM, Inputs, Reply
 from .library import study_section, ta_section
 from .records import signal_rule
@@ -494,5 +495,7 @@ def _intraday_developer(ctx, bars, data):
                         "walk_forward": "Expanding training includes the gap in its length but excludes it from "
                                         "fitting. Each test starts from cash. Returns are measured in sessions."}
     view["limits"].update(max_decisions_per_backtest=MAX_DECISIONS, parallel_simulations=ctx.runner.config.parallel,
-                          decision_count="Full run, training per grid point, tests, neighbours and three stresses")
+                          decision_count="Full run, training per grid point, tests, neighbours and three stresses"
+                                         + (f", then the runs behind {how_strong.FROM_HERE} if they still fit"
+                                            if ctx.settings.get(how_strong.STRENGTH) else ""))
     return view

@@ -64,12 +64,12 @@ def test_a_finder_is_told_the_same_all_session_long(made):
     assert kept["run"] == record["id"] and kept["features"] == record["features"]
     seen = agent_stub.observed(stub)[-1]
     assert not re.search(r'drawn|agents\.yaml|finder_features|"features"', json.dumps([seen["argv"], seen["system_prompt"], replies]))
-    # the next session counts them, once, as they are near-copies of each other
+    # the next session is told the same, though there are two signals more: they wait until their ten is full
     set_config(inst, "agents", finder_features=None)
     set_config(inst, "research", held_up_shown=True)
     later = start_run(inst, open_storage(inst), "finder", "curated")
     end_run(inst, later["id"])
-    assert sum(b["signals"] for b in later["held_up"]["forward_return"]) == 81
+    assert later["held_up"] == record["held_up"] and len(ledger.signals()) == 102
 
 
 def test_a_backtest_shows_the_figure_that_the_owner_gets(made):

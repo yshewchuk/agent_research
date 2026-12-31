@@ -4,11 +4,13 @@ and the nearby settings, by the gate's own replays (core.py). The owner's rankin
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 
 from engine.sim.accounting import Inputs, Simulation
 from engine.stops import NotFinished, Stopped
-from .core import Subject, Timing, _neighbours, _Run, apart
+from .core import NOT_ALLOWED, Subject, Timing, _neighbours, _Run, apart
+
+ORDER_LIMIT = "max_orders_per_week"      # ends a backtest's run of a nearby setting, and no replay of the gate
 
 
 def strategy_of(run: Simulation, block: int, *, claim: str, declared: Mapping, settings: Mapping, starting_cash: float, benchmark_fund: str,
@@ -28,23 +30,44 @@ def measured_nearby(strategy: _Run, run: Simulation, inputs: Inputs) -> dict:
         return {}
 
 
+def known_nearby(rows: Sequence[Mapping]) -> dict[tuple, dict]:
+    """{(parameter, value): its row in the gate} of the nearby settings that the backtest has run, from the rows of `nearby_parameters`.
+    One that broke a rule breaks it in the gate too, but for the limit of orders, which only a backtest holds it to: that one is left out."""
+    out = {}
+    for row in rows:
+        if "measured" in row:
+            out[row["parameter"], row["value"]] = {"permitted": True, **row["measured"]}
+        elif (breach := row.get("breach")) and breach["rule"] != ORDER_LIMIT:
+            out[row["parameter"], row["value"]] = {"permitted": breach["rule"] not in NOT_ALLOWED, "breach": dict(breach)}
+    return out
+
+
+def replays(strategy: _Run, nearby: Mapping[tuple, dict]) -> list[tuple]:
+    """What has to be run for `part_of_stress`, each the length of the strategy's own run: the dearer costs, one late fill, and the
+    settings that the gate tries and that `nearby` does not hold."""
+    st = strategy.settings["stress"]
+    late = st["fill_delay_bars"]
+    near = _neighbours(strategy.subject.declared, st["nearby_steps"])
+    return [("costs", st["cost_pass_multiple"]), ("late", late[0] if strategy.intraday else late),
+            *(("nearby", (name, value)) for name, value, _ in near if (name, value) not in nearby)]
+
+
 def part_of_stress(strategy: _Run, submit: Callable, nearby: Mapping[tuple, dict]) -> dict:
     """The stress gate's three checks in its own shape, without their verdicts. `submit`: a Pool's (engine/sim/walkforward.py).
-    `nearby`: {(parameter, value): figures} of the settings that the backtest has run (`measured_nearby`); any other that the
-    gate tries is run here. Raises NotFinished when the machine stops a replay."""
-    st = strategy.settings["stress"]
-    dear, late = st["cost_pass_multiple"], st["fill_delay_bars"]
-    near = [(name, value) for name, value, _ in _neighbours(strategy.subject.declared, st["nearby_steps"])]
-    plan = [("costs", dear), ("late", late[0] if strategy.intraday else late), *(("nearby", item) for item in near if item not in nearby)]
-    found = {}
+    `nearby`: from `known_nearby`. Raises NotFinished when the machine stops a replay."""
+    found, plan = {}, replays(strategy, nearby)
     for item, future in [(item, submit(apart, strategy, item)) for item in plan]:
         found[item] = future.result()[0]
         if isinstance(found[item], Stopped):
             raise NotFinished(found[item].why)
     (_, costs), (_, delayed) = found[plan[0]], found[plan[1]]
-    # (reading, figures, permitted) of a nearby setting: one that breaks an account rule is no neighbour
-    rows = [{"parameter": item[0], "value": item[1], "permitted": found["nearby", item][2], **found["nearby", item][1]} if item not in nearby
-            else {"parameter": item[0], "value": item[1], "permitted": True, **nearby[item]} for item in near]
-    checks = {"costs": {"runs": [{"multiple": dear, **costs}]}, "late_fills": {"delays": [delayed]} if strategy.intraday else delayed,
+    rows = []
+    for name, value, _ in _neighbours(strategy.subject.declared, strategy.settings["stress"]["nearby_steps"]):
+        known = nearby.get((name, value))
+        if known is None:
+            _, numbers, permitted = found["nearby", (name, value)]
+            known = {"permitted": permitted, **numbers}
+        rows.append({"parameter": name, "value": value, **known})
+    checks = {"costs": {"runs": [{"multiple": plan[0][1], **costs}]}, "late_fills": {"delays": [delayed]} if strategy.intraday else delayed,
               "nearby_parameters": {"neighbours": rows}}
     return {"name": "stress", "checks": [{"name": name, "numbers": numbers} for name, numbers in checks.items()]}

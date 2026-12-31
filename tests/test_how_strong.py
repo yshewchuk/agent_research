@@ -13,12 +13,13 @@ from engine import tools
 from engine.agents.toolserver import tool_definitions
 from engine.config import Instance
 from engine.gates import FALLING, LOWER_RISK, RETURN, STEADY, cut_inputs, development_edge, evaluate, resolve_settings
-from engine.gates.part_of_stress import measured_nearby, part_of_stress, strategy_of
+from engine.gates.part_of_stress import known_nearby, measured_nearby, part_of_stress, replays, strategy_of
 from engine.instance import TEMPLATES, init_instance
 from engine.intraday_market import Fund, make_market, write_market
 from engine.ledger import Ledger
 from engine.outcomes import GROUP_KIND, OUTCOME_KINDS
 from engine.ranking import for_developers, for_finders
+from engine.ranking.listing import with_strengths
 from engine.ranking.model import ACTIVITY
 from engine.ranking.strategies import expect, strategy_list
 from engine.ranking.strategy_evidence import BUILT, DEAR, LATE, NEAR, development_side, read
@@ -65,7 +66,7 @@ def test_the_tools_are_described_with_it_only_where_it_is_on():
 
 
 def test_the_words_give_no_verdict_and_say_nothing_of_how_a_session_was_set_up():
-    said = [how_strong.IN_A_BACKTEST, how_strong.ON_RECORD, how_strong.BESIDE_A_TEST, how_strong.TOO_FEW, how_strong.NO_FIGURE, *how_strong.UNIT.values()]
+    said = [how_strong.IN_A_BACKTEST, how_strong.ON_RECORD, how_strong.BESIDE_A_TEST, how_strong.TOO_FEW, how_strong.NO_FIGURE, how_strong.NO_ROOM, *how_strong.UNIT.values()]
     for text in said:
         assert not re.search(r"\b(drawn|draw|share of (the )?sessions|benchmark|scored?|score|rank(ed|ing)?|owner|final test|paper|stop|give up|weak|bad|poor|fail(ed)?)\b", text), text
     assert "Trust only the order" in how_strong.IN_A_BACKTEST and "trust only the order" in how_strong.ON_RECORD and "stay curious" in how_strong.IN_A_BACKTEST
@@ -76,12 +77,30 @@ def test_the_words_give_no_verdict_and_say_nothing_of_how_a_session_was_set_up()
 
 # ---------- developers: the same runs as the evaluation's ----------
 
+class Paced:
+    """Decides once in five days, or every day and then holds a little less every other time."""
+
+    def __init__(self, plain, restless):
+        self.plain, self.restless = plain, restless
+
+    def decide(self, bar, holdings):
+        if not self.restless and bar % 5:
+            return None
+        self.plain.last = None                                   # so that it says each time what it wants
+        wanted = self.plain.decide(bar, holdings)
+        return wanted if wanted is None or not self.restless or bar % 2 else {fund: 0.9 * weight for fund, weight in wanted.items()}
+
+
 @pytest.mark.parametrize("claim, kind", [(RETURN, "leans"), (LOWER_RISK, "leans"), (STEADY, "leans"), (FALLING, "shelter")])
 def test_a_backtest_reads_what_the_evaluation_will_read(claim, kind):
     subject, inputs, cap = simulated(kind, 2, claim=claim)
     plain = subject.make_source
-    # one nearby setting breaks a rule, so the backtest has no figures of it
-    subject = dataclasses.replace(subject, make_source=lambda params, market: plain({"size": params["size"] * (9 if params["size"] > 1.15 else 1)}, market))
+
+    def make_source(params, market):
+        """One nearby setting holds more than the account, and one trades every day, which only a backtest forbids."""
+        return Paced(plain({"size": params["size"] * (9 if params["size"] > 1.15 else 1)}, market), restless=params["size"] < 0.85)
+
+    subject = dataclasses.replace(subject, make_source=make_source)
     given = {**FUNDS, "stress": {"missed_order_seeds": 1, "resampling_samples": 100}, "evidence": {"samples": 100}}
     dev, settings, account = cut_inputs(inputs, cap), resolve_settings(given), {"starting_cash": 100_000, "benchmark_fund": "STOCKS"}
     done = evaluate(subject, dev, release_holdout=None, settings=given, holdout_bars=252, constraints={"max_orders_per_week": 20}, **account)
@@ -93,21 +112,23 @@ def test_a_backtest_reads_what_the_evaluation_will_read(claim, kind):
     run = simulate(dev, make(subject.declared), starting_cash=100_000, start=done.measured_from)
     block = development_edge(run, dev, starting_cash=100_000, settings=settings).block
     strategy = strategy_of(run, block, claim=claim, declared=subject.declared, settings=settings, **account)
-    near = nearby_parameters(dev, make, subject.declared, starting_cash=100_000, max_orders_per_week=20, start=run.start, parallel=2,
+    near = nearby_parameters(dev, make, subject.declared, starting_cash=100_000, max_orders_per_week=4, start=run.start, parallel=2,
                              measure=partial(measured_nearby, strategy))
-    have = {(r["parameter"], r["value"]): r["measured"] for r in near.rows if "measured" in r}
-    assert set(have) == {("size", 0.8), ("size", 0.9), ("size", 1.1)}
+    assert {r["value"]: r.get("breach", {}).get("rule") for r in near.rows} == {0.8: "max_orders_per_week", 0.9: None, 1.1: None, 1.2: "no_margin"}
+    have = known_nearby(near.rows)
+    assert {value: row["permitted"] for (_, value), row in have.items()} == {0.9: True, 1.1: True, 1.2: False}
     asked = []
     with Pool(dev, make, 2) as pool:
         stress = part_of_stress(strategy, lambda task, *args: asked.append(args[-1]) or pool.submit(task, *args), have)
-    assert asked == [("costs", 2), ("late", 1), ("nearby", ("size", 1.2))]
+    # the one that the backtest did not run to its end is run, and nothing twice
+    assert asked == [("costs", 2), ("late", 1), ("nearby", ("size", 0.8))] == replays(strategy, have)
     gate = next(g for g in record["report"]["gates"] if g["name"] == "stress")
     theirs, ours = ({c["name"]: c["numbers"] for c in g["checks"]} for g in (gate, stress))
     assert ours["costs"]["runs"] == [row for row in theirs["costs"]["runs"] if row["multiple"] == 2] and ours["late_fills"] == theirs["late_fills"]
     kept = {(r["parameter"], r["value"]): r for r in theirs["nearby_parameters"]["neighbours"]}
     assert [r["permitted"] for r in ours["nearby_parameters"]["neighbours"]].count(False) == 1
     for row in ours["nearby_parameters"]["neighbours"]:
-        assert row.items() <= kept.pop((row["parameter"], row["value"])).items() or not row["permitted"]
+        assert row.items() <= kept.pop((row["parameter"], row["value"])).items()
     assert not kept
     side = development_side(record)
     mine = {**side, "gates": {"audit": {"numbers": {"bars": len(run.equity)}}, "stress": stress}}
@@ -365,9 +386,9 @@ def test_the_counts_are_by_kind_and_strength_in_bands_that_do_not_overlap(own):
     returns = [(2.5, 0.5)] * 20 + [(3.5, 2.0)] * 12 + [(3.5, 0.3)] * 50 + [(4.5, -2.0)] * 25 + [(6.5, 3.0)] * 10
     found = counted(own, [*cards_of("forward_return", returns), *cards_of("forward_volume", [(3.5, 2.0)] * 29, 500),
                           *cards_of("forward_volatility", [(1.0, 2.0)] * 31, 600)])
-    # 20 signals below 3 are too few by themselves, and so are the 10 above 5
-    assert found == {"forward_return": [{"from": 0, "below": 4, "signals": 82, "held_up": 12}, {"from": 4, "below": None, "signals": 35, "held_up": 10}],
-                     "forward_volatility": [{"from": 0, "below": None, "signals": 31, "held_up": 31}]}
+    # the last 2 of the 62 and 5 of the 25 wait for their ten. 20 signals below 3 are too few by themselves, and so are those above 4 without the 10 above 6
+    assert found == {"forward_return": [{"from": 0, "below": 4, "signals": 80, "held_up": 12}, {"from": 4, "below": None, "signals": 30, "held_up": 10}],
+                     "forward_volatility": [{"from": 0, "below": None, "signals": 30, "held_up": 30}]}
     assert for_finders.line(found, "forward_volume", 3.5) is None and for_finders.line(found, "forward_group_return", 3.5) is None
 
 
@@ -376,20 +397,59 @@ def test_no_band_is_small_and_every_strength_lies_in_one(seed):
     rng = np.random.default_rng(seed)
     found = [(float(t), bool(h)) for t, h in zip(abs(rng.normal(3, 1.5, rng.integers(0, 260))), rng.random(260) < 0.2)]
     bands = for_finders._bands(found)
-    assert bool(bands) == (len(found) >= for_finders.LEAST) and sum(b["signals"] for b in bands) == (len(found) if bands else 0)
-    assert all(b["signals"] >= for_finders.LEAST for b in bands) and sum(b["held_up"] for b in bands) == (sum(h for _, h in found) if bands else 0)
+    cells = [[h for t, h in found if low <= t < high] for low, high in zip((0, *for_finders.EDGES), (*for_finders.EDGES, 99))]
+    counted = [h for cell in cells for h in cell[:len(cell) - len(cell) % 10]]
+    assert bool(bands) == (len(counted) >= for_finders.LEAST) and sum(b["signals"] for b in bands) == (len(counted) if bands else 0)
+    assert all(b["signals"] >= for_finders.LEAST and b["signals"] % 10 == 0 for b in bands) and sum(b["held_up"] for b in bands) == (sum(counted) if bands else 0)
     if bands:
         assert bands[0]["from"] == 0 and bands[-1]["below"] is None and all(a["below"] == b["from"] for a, b in zip(bands, bands[1:]))
 
 
+@pytest.mark.parametrize("seed", range(5))
+def test_two_sessions_are_told_the_same_or_numbers_that_differ_by_whole_tens(own, seed):
+    """Signals come in one after another, near-copies of earlier ones among them. Whatever the newest one did, a table never moves by it
+    alone, and where it moves, it is by ten signals or more."""
+    rng = np.random.default_rng(seed)
+    cards, moves = cards_of("forward_return", [(float(t), float(l)) for t, l in zip(rng.uniform(2, 5, 90), rng.normal(1.2, 1.2, 90))]), 0
+    copies = {i for i in range(20, 90) if rng.random() < 0.3}
+    for i in copies:
+        cards[i]["duplicate_of"] = cards[int(rng.integers(0, i))]["signal_id"]
+    tables = []
+    for n in range(20, 91):
+        with pytest.MonkeyPatch.context() as patched:
+            patched.setattr(Ledger, "signals", lambda self: cards[:n])
+            tables.append((n - 1, for_finders.table(own, "curated", str(SEEN)).get("forward_return", [])))
+    for (_, before), (newest, after) in zip(tables, tables[1:]):
+        more = sum(b["signals"] for b in after) - sum(b["signals"] for b in before)
+        assert after == before if newest in copies else more % 10 == 0 and (after == before) == (more == 0)
+        moves += after != before
+    assert 1 <= moves <= 6
+
+
+def test_what_the_newest_signal_did_is_not_told():
+    """41 signals of which 7 held up: with one more the share would step from 15% to 20% if it held up, and stay if not."""
+    earlier = [(3.5, i < 7) for i in range(41)]
+    tables = [for_finders._bands(found) for found in (earlier, [*earlier, (3.5, True)], [*earlier, (3.5, False)])]
+    assert tables[0] == tables[1] == tables[2] == [{"from": 0, "below": None, "signals": 40, "held_up": 7}]
+
+
+def test_near_copies_are_those_that_the_cards_name(own):
+    """As in the figures at registration. Two that share all their luck without being named so count as two, which the docs say."""
+    cards = cards_of("forward_return", [(3.5, 2.0)] * 40)
+    for i in (5, 17, 30):
+        cards[i]["duplicate_of"] = cards[i - 1]["signal_id"]
+    entries, _ = with_strengths(cards, for_developers.believed(own)[1])
+    assert len(entries) == 37 and counted(own, cards)["forward_return"][0]["signals"] == 30
+
+
 def test_near_copies_count_once_and_a_signal_without_a_result_not_at_all(own):
     rows = cards_of("forward_return", [(3.5, 2.0)] * 30)
-    copies = cards_of("forward_return", [(3.6, 2.2)] * 5, 100, duplicate_of="sig-0001")
-    unknown = cards_of("forward_return", [(3.5, None)] * 9, 200)
-    later = cards_of("forward_return", [(3.5, 2.0)] * 9, 300)
+    copies = cards_of("forward_return", [(3.6, 2.2)] * 25, 101, duplicate_of="sig-0001")
+    unknown = cards_of("forward_return", [(3.5, None)] * 19, 200)
+    later = cards_of("forward_return", [(3.5, 2.0)] * 19, 300)
     for c in later:
         c["unseen"]["last_day"] = str(HOLDOUT)                   # after the last day of a developer of today
-    elsewhere = [{**c, "store": "intraday"} for c in cards_of("forward_return", [(3.5, 2.0)] * 9, 400)]
+    elsewhere = [{**c, "store": "intraday"} for c in cards_of("forward_return", [(3.5, 2.0)] * 19, 400)]
     assert counted(own, [*rows, *copies, *unknown, *later, *elsewhere])["forward_return"][0]["signals"] == 30
 
 
@@ -404,18 +464,18 @@ def test_five_minute_signals_count_by_themselves_and_only_as_measured_in_their_o
     write(own, [*rows, *later, *cards_of("forward_return", [(3.5, 0.2)] * 40, 200)])
     record = start_run(own, open_storage(own), "finder", "intraday")
     end_run(own, record["id"])
-    assert record["held_up"] == {"forward_return": [{"from": 0, "below": None, "signals": 31, "held_up": 31}]}
+    assert record["held_up"] == {"forward_return": [{"from": 0, "below": None, "signals": 30, "held_up": 30}]}
 
 
-@pytest.mark.parametrize("held, said", [(0, "about 5% or fewer"), (1, "about 5% or fewer"), (12, "about 15%"), (13, "about 15%"), (42, "about 50%"),
-                                        (83, "about 95% or more"), (84, "about 95% or more")])
+@pytest.mark.parametrize("held, said", [(0, "about 5% or fewer"), (1, "about 5% or fewer"), (12, "about 15%"), (13, "about 15%"), (41, "about 50%"),
+                                        (79, "about 95% or more"), (80, "about 95% or more")])
 def test_the_line_is_rounded_and_never_tells_none_from_a_few(held, said):
-    bands = {"forward_return": [{"from": 0, "below": 3, "signals": 31, "held_up": 31}, {"from": 3, "below": 4, "signals": 84, "held_up": held},
+    bands = {"forward_return": [{"from": 0, "below": 3, "signals": 30, "held_up": 30}, {"from": 3, "below": 4, "signals": 80, "held_up": held},
                                 {"from": 4, "below": None, "signals": 30, "held_up": 0}]}
     assert line(bands, 3.4) == {"t": 3.4, "held_up": f"Of about 80 earlier signals on the return of one fund with a t from 3 to 4 here, {said} held up later."}
     assert line(bands, -2.0)["held_up"].startswith("Of about 30 earlier signals on the return of one fund with a t below 3 here,")
     assert line(bands, 9.0)["held_up"].startswith("Of about 30 earlier signals on the return of one fund with a t of 4 or more here,")
-    assert line({"forward_return": [{"from": 0, "below": None, "signals": 45, "held_up": 9}]}, 9.0)["held_up"] == (
+    assert line({"forward_return": [{"from": 0, "below": None, "signals": 40, "held_up": 8}]}, 9.0)["held_up"] == (
         "Of about 40 earlier signals on the return of one fund, about 20% held up later.")
     assert line({"forward_volume": bands["forward_return"]}, 3.4) == {
         "t": 3.4, "held_up": "Too few earlier signals on the return of one fund are known to say how many held up."}
