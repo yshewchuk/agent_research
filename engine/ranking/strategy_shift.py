@@ -74,4 +74,5 @@ def report(r: Mapping) -> Iterator[str]:
     yield (f"  It had {r['average_invested']:.0%} of the account invested and gave {r['orders_a_year']:.0f} orders a year, the moved versions "
            f"{r['moved_average_invested']:.0%} and {r['moved_orders_a_year']:.0f}.")
     yield ("  What the moved versions earn comes from how the rule holds and from prices it reads itself; what is above that, from when its signals "
-           "speak. This does not prove the edge: signals and rule were chosen on these same years, and a lucky fit beats its moved versions too.")
+           "speak. This does not prove the edge: signals and rule were chosen on these same years, and a lucky fit beats its moved versions too. "
+           "On made-up markets four in five strategies on lucky signals reached a strength of 2.")

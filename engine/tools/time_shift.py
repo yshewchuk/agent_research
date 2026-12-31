@@ -54,7 +54,8 @@ NOTE = ("Does the money come from when the signals speak? The strategy was run a
         "from measured_from on, each against its own fixed mix. strength = (own - moved_mean) / moved_spread, on the scale "
         "of a t-statistic. A moved_mean near own means that the money comes from how the rule holds, or from prices it reads "
         "itself, and not from what the signals knew. A high strength does not prove the edge: the signals and the rule were chosen on "
-        "these same years, and a lucky fit beats its moved versions too. It adds no trial: nothing is chosen among the moves.")
+        "these same years, and a lucky fit beats its moved versions too: on made-up markets four in five strategies on lucky signals "
+        "reached 2. It adds no trial: nothing is chosen among the moves.")
 # the option of run_research_backtest, offered only where `backtest_time_shift` is on
 OFFERED = ("\n\n`time_shift`: true asks whether the money comes from when the signals speak. The strategy is run 41 more times with its "
            "declared values, 40 of them with all its signals' values 20 days to a quarter of the years late, and the reply's `time_shift` "

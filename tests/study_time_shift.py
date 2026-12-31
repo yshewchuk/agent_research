@@ -53,6 +53,9 @@ Second, whatever the first says:
 by gates 1 to 5: the simulated developers of tests/study_rank_strategies.py on its markets, for the claim `return`. What came later is
 measured there, luck included, so ranges are wide. It is read by the same rule, with the ranking's figure and its t without the shift, and no kind
 is told apart. It can contradict the first part, and is too small to confirm it.
+
+ADDED AFTER THE FIRST READING, and so no part of the plan: `looked_at_later`, which `read` prints last under its own heading. The kinds turned
+out to differ much in t, so `real` and `pattern` are compared again at the same t; and which way the shift points inside each kind once t is known.
 """
 from __future__ import annotations
 
@@ -329,6 +332,33 @@ def read(out: Path) -> Iterator[str]:
         a, b, c = (np.array([r[k] for r in whole]) for k in ("shift", "shift_every_move", "shift_other_seed"))
         yield (f"40 moves on {len(whole)} strategies: off from every move by {(a - b).std():.2f} (typical size), lean {np.mean(a - b):+.2f}, rank correlation "
                f"{spearman(a, b):.3f}; from another 40 by {(a - c).std():.2f}")
+    yield from looked_at_later(by)
+
+
+def looked_at_later(by: dict[str, list[dict]]) -> Iterator[str]:
+    yield "NOT IN THE PLAN, looked at after the first reading:"
+    yield "  How often `real` has the higher shift, among pairs whose t differ by less than 0.1 (0.5 is a coin toss):"
+    rng = np.random.default_rng(2)
+    for other in KINDS[1:]:
+        (t, shift), (t_other, shift_other) = (np.array([[r["t"] for r in rows], [r["shift"] for r in rows]]) for rows in (by["real"], by[other]))
+        near_t, higher = np.abs(t[:, None] - t_other) < 0.1, shift[:, None] > shift_other
+        drawn = []
+        for _ in range(500):
+            i, j = (rng.integers(n, size=n) for n in near_t.shape)
+            drawn.append(higher[np.ix_(i, j)][near_t[np.ix_(i, j)]].mean())
+        yield (f"    than {other:15s} {higher[near_t].mean():.2f} ({np.quantile(drawn, 0.05):.2f} to {np.quantile(drawn, 0.95):.2f}), {near_t.sum()} pairs of "
+               f"{near_t.any(axis=1).sum()} and {near_t.any(axis=0).sum()} strategies")
+    yield "  Strategies with a strength of 2 or more: " + ", ".join(f"{k} {np.mean([r['shift'] >= 2 for r in rows]):.0%}" for k, rows in by.items())
+    yield "  Rank correlation of the shift with the truth inside a kind, what goes with t taken out of both:"
+    for kind, rows in by.items():
+        places = np.column_stack([_even(np.array([r[k] for r in rows], dtype=float)) for k in ("shift", "true", "t")])
+
+        def left(x) -> float:
+            a, b, c = np.corrcoef(x, rowvar=False)[[0, 0, 1], [1, 2, 2]]
+            return (a - b * c) / math.sqrt((1 - b * b) * (1 - c * c))
+
+        drawn = [left(places[rng.integers(len(places), size=len(places))]) for _ in range(DRAWS)]
+        yield f"    {kind:15s} {left(places):+.3f} ({np.quantile(drawn, 0.05):+.3f} to {np.quantile(drawn, 0.95):+.3f})"
 
 
 # ---------- on the real simulator ----------

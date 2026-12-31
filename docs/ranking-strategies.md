@@ -179,6 +179,80 @@ For the other jobs nothing can be said yet. 30 more markets gave 12 lower-risk s
 on, and neither list put them in the order of how much calmer: -0.52 (-0.94 to 0.37) now, -0.49 (-0.87 to 0.46) before. The difference is
 -0.03 (-0.25 to -0.01), on too few markets to go by. Steady growth and falling markets were not measured.
 
+## The time shift
+
+    research strategies shift --strategy ID
+
+Does a strategy's money come from when its signals speak, or only from how it holds? The strategy is run again and again on the same market, with
+the same code, settings and costs, and all its signals' values together some days late (`engine/tools/time_shift.py`). They keep their pace and
+their relation to each other. Only their tie to what happened next is gone.
+
+    strength = (own result - mean of the moved versions) / their standard deviation
+
+It is for the owner and decides nothing: **neither this list nor a gate reads it**. Each result is a line in `time_shifts/` of the ledger, which no tool for
+agents reads. It runs on a copy of the data that ends at the strategy's own cap, so nothing of a final test or of paper is in it. A developer
+can ask a backtest for the same where `backtest_time_shift` is on ([the simulator](simulator.md#the-time-shift)).
+
+**How to read it.** Look at two things. The *strength* says how surely the signals' timing adds something. The *mean of the moved versions* beside the
+own result says how much of the money is left without it. A rule with nine tenths of its money on prices can still show a strength of 2 from
+the tenth that its signal steers.
+
+| Claim | The result that is compared | A high strength says |
+|---|---|---|
+| `return` | the yearly return beyond the version's own fixed mix | the signals' timing earned something |
+| `lower_risk` | by how much its falling days are smaller than its own fixed mix's; the yearly return beyond the mix stands beside it | the signals knew when to step aside, and not only how much to hold on average |
+
+`steady_growth` and `falling_markets` are refused: they rest on a few long stretches and declines, too few to compare moved versions by. So are
+five-minute strategies, whose signals would have to move by whole sessions, and strategies with fewer than 756 measured days or without a signal.
+
+**Nothing later gets in.** The [shuffle of a single signal](ranking.md) moves values round, so its first days get values from much later. A
+rule that acts on such a value would trade on prices still to come: an average over a year holds the days after the one it is used on. Here a value
+is only ever used *later* than it was known. The first quarter of the measured days has no value for the most delayed version, so it is left out for
+all versions, the strategy's own among them. A test does both on prices without any pattern, with signals of a year's memory and longer: moved
+round they earn by looking ahead, moved late they earn nothing.
+
+**The moves.** 40, one drawn from each of 40 equal stretches between 20 days (or the longest horizon of its signals) and a quarter of the days, always the
+same ones. On 480 made-up strategies the strength from 40 was off by 0.19 from the strength of every move there is, and by 0.27 from another 40. That is
+small beside the luck of the years themselves, which is about 1, as for any t. It takes one simulation a move and one for the strategy's own. In
+the sandbox on 2,500 days one took about 2.3 seconds on a busy machine, with a small strategy: about 30 seconds for all 41 with three side by side, as long as the rest of
+that backtest, and a minute and a half one after another.
+
+**What it cannot see.** Signals and rules were chosen on these same years, and a lucky fit beats its own moved versions too. What the code takes from prices, the
+calendar or other series by itself does not move.
+
+### Does it add to this list?
+
+No, by the measure fixed before the first run. `tests/study_time_shift.py` holds the plan. 2,400 made-up strategies with known truth, 600 of each kind: with a *real* signal; with a
+*lucky* one; and two whose signal says nothing to the rule and whose money comes from a pattern in prices, which is *there* or was *luck*. The order against the
+truth, from the best mix of all that this list counts (its figure, the development edge and its t, the tries, the signals' strength), without and with the shift.
+Rank correlations, 90% ranges in brackets:
+
+| Strategies | Without | With | Difference | |
+|---|---|---|---|---|
+| real and lucky | 0.373 | 0.374 | +0.000 (-0.008 to +0.009) | adds nothing measurable |
+| all four kinds | 0.445 | 0.447 | +0.002 (-0.002 to +0.006) | adds nothing measurable |
+| real, lucky and *there* | 0.376 | 0.384 | +0.008 (-0.001 to +0.016) | adds nothing measurable |
+| real, lucky and *luck* | 0.543 | 0.541 | -0.002 (-0.003 to -0.001) | a hair worse |
+
+- **It does not tell real from lucky.** The average strength is 2.9 for real signals and 2.7 for lucky ones, and 85% and 79% of them reach 2. So a strength of 2 is
+  no sign that an edge is real. A real one has the higher strength in 55% of pairs (52% to 58%). The t does better, with 62%.
+- **It does tell where the money comes from.** The moved versions of a rule that goes by its signal keep nothing of its result, those of a rule that goes by prices three quarters of
+  it, and their strengths are 2.8 and 0.9 on average. But that is no verdict: among these rules half of those *there* were worth something.
+- **14 comparisons were made**, with those inside each kind and with the mean of the moved versions as one more figure. Ten added nothing measurable, two too little to be of use. Two, inside the
+  kinds that live by prices, added something: +0.035 (+0.020 to +0.051) for *there* and +0.017 (+0.000 to +0.033) for *luck*. There a **higher** strength goes with a **worse** truth, the
+  opposite of the real ones. The list does not know a strategy's kind, and over all kinds nothing of it is left. So the strength must not move a place in it by itself.
+- **It is not a second finding beside what is counted.** Over all kinds it goes with the development t by a rank correlation of 0.72, inside the kinds that go by their signal by 0.58. With the
+  shuffle of the signal by itself it goes by 0.21 where the rule follows its signal (0.28 for real ones, 0.10 for lucky ones) and by about nothing over all kinds. Both reward the same luck of the same
+  years, so the two are never to be added up.
+
+**On the real simulator** there are too few cases to say. 112 `return` strategies of simulated developers on 43 markets, judged by 5,000 later days, luck
+included: 0.711 without the shift and 0.731 with it, +0.020 (-0.027 to +0.076). The list's own figure alone had 0.742. The shift went with the t by 0.85. This
+does not confirm the first part and does not contradict it. What the strength of a `lower_risk` strategy adds was not tested at all.
+
+*Looked at after the first reading, and so no part of the plan:* the price rules of this study have a much lower t (1.8) than the others (3.1), so the t told them apart as well as the shift did. Among
+pairs with the same t the shift is higher for the real one in 80% (76% to 84%) and 77% (74% to 81%) of cases, and against a lucky one in 48% (45% to 51%). That is what it
+is good for: a question about *how* a strategy earns, which the t cannot answer. Once the t is known, a higher strength goes with no better truth inside any kind.
+
 ## The settings
 
 They are under `strategy_ranking` in `config/data.yaml`. The defaults come from made-up records (`tests/study_rank_strategies.py defaults`), in
