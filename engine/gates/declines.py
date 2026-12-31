@@ -69,10 +69,14 @@ def declines_from(market: np.ndarray, start: int, min_fall: float, rise_to_end: 
     return np.where(out > 0, out - before[:, None], 0).astype(np.int16)
 
 
+def _growth(returns) -> np.ndarray:
+    return np.log1p(np.maximum(returns, -0.999))
+
+
 def measure(strategy, mix, cash, declines, block: int) -> dict[str, np.ndarray]:
     """Every figure for each row of paired daily returns. Gains are log growth above cash, edges log growth
     above the fixed mix, over the days of the declines unless named otherwise."""
-    s, b, c = (np.log1p(np.maximum(x, -0.999)) for x in (strategy, mix, cash))
+    s, b, c = map(_growth, (strategy, mix, cash))
     gain, edge, inside = s - c, s - b, declines > 0
     rows, most = len(declines), int(declines.max(initial=0))
     each = np.bincount((np.arange(rows)[:, None] * (most + 1) + declines).ravel(), gain.ravel(),
@@ -125,6 +129,14 @@ class Declines:
         values["declines"] = int(values["declines"]) if found else 0
         return {k: v if math.isfinite(v) else None for k, v in values.items()} | {
             "returns": len(self.strategy), "block_bars": self.block}
+
+    def each(self) -> list[tuple[int, int, float, float, float]]:
+        """For each decline its first and last day, the benchmark fund's fall, and the account's log growth above cash and
+        beyond the mix. The last two add up to `above_cash` and `beyond_mix`."""
+        own, mix, cash = map(_growth, (self.strategy, self.mix, self.cash))
+        found = (np.flatnonzero(self.days == number) for number in range(1, int(self.days.max(initial=0)) + 1))
+        return [(int(d[0]), int(d[-1]), float(np.prod(1 + self.market[d]) - 1), float((own - cash)[d].sum()),
+                 float((own - mix)[d].sum())) for d in found]
 
     def _least(self, holdout: bool) -> int:
         return self.settings["falling_markets"]["min_declines_in_test" if holdout else "min_declines"]

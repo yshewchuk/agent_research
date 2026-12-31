@@ -71,6 +71,7 @@ from ..tools.redaction import Scrubber
 from ..tools.review import CATEGORIES
 from ..tools.signals import MAX_CORRECTION, MAX_CORRECTIONS, MAX_SOURCE_LENGTH, MAX_SOURCES
 from ..tools.strategies import MAX_IDEA_LENGTH, MAX_IDEAS, MAX_TRIES
+from ..tools.what_it_did import SETTING as DETAILS
 from . import ROLE_TOOLS, SERVER_NAME, AgentError, strength_texts
 from .settings import Budget, load_budget
 
@@ -723,6 +724,14 @@ _SCHEDULE = ("Send strategy code with literal PARAMS, SIGNALS and DECISIONS, opt
              "Only confirmed signals on this track may be read. Measurement starts at the first bar by which "
              "each signal or stand-in has had a value and each fund you may hold has had a price.")
 
+# added to the two tools' descriptions in a run whose settings have `backtest_details` (engine/tools/what_it_did.py)
+_DETAILS = {
+    "check_constraints": " For a permitted strategy `did` counts its orders and the decisions that gave a fund a weight, and "
+                         "warns when it does nothing.",
+    "run_research_backtest": " `what_it_did` says what the full-period run really did: for each fund its orders, how long and "
+                             "how much of it was held, its costs and its part of the edge, and one plain line when something "
+                             "looks like a fault of execution.",
+}
 # what search_ledger offers a developer beyond the list, on either track
 _TRIED = (" Send `versions_of` with a signal's id for the versions of a strategy that were backtested with it, in any session: the "
           "funds held, the parameters with the values tried, the other signals read, the development figures and whether it was "
@@ -797,6 +806,7 @@ def _by_strength(schema, least: float):
 
 def tool_definitions(role: str, store: str | None = None, record: dict | None = None) -> list[types.Tool]:
     definitions, rule = [], (record or {}).get("signal_rule") if role == "developer" else None
+    settings = ((record or {}).get("measured_with") or {}).get("settings") or {}
     for name in tools_for(role, record):
         if name in _SOME_RUNS_ONLY:
             description, schema = _SOME_RUNS_ONLY[name]
@@ -828,6 +838,8 @@ def tool_definitions(role: str, store: str | None = None, record: dict | None = 
                 schema["properties"]["confirmation"] = {"type": "string", "enum": [CONFIRMED, UNCONFIRMED]}
             if rule:
                 schema["properties"]["order"] = {"type": "string", "enum": ["strength"]}
+        if role == "developer" and name in _DETAILS and settings.get(DETAILS):
+            description += _DETAILS[name]
         if store == TRACK and role == "finder":
             description = INTRADAY_DESCRIPTIONS.get(name, description)
             if name == "test_signal":

@@ -412,6 +412,34 @@ that ran, which can flatter the sweep: the rows of the settings together are lab
 note says it. If the figures cannot be worked out, `sweep_simulations` still counts the runs that were made. A submitted strategy's
 card, which other agents read, does not show the sweep. Five-minute backtests do not have it.
 
+### What it did
+
+With `backtest_details: true` in `config/research.yaml` (off when the line is absent; a run keeps what it started with) the
+reply has `what_it_did` (`engine/tools/what_it_did.py`), after the full-period statistics, on daily and five-minute bars. It
+is read from the full-period simulation and the outlook's mix, so it runs nothing and counts no trial.
+
+- **One row for each fund ever held**, by its average weight: orders, share of days held, average weight while held, the number of
+  holding spells and the quarter points of their lengths in bars, the first and last day held, costs, and `yearly_edge`, its part of
+  the yearly result beyond the mix. At most six rows; of more funds, the last row sums up the rest.
+- A fund's part is what it added to the account each day (change in value, dividends and split fractions, what was paid or received
+  for its shares, costs included) over the account of the day before, less the same for the mix (`engine/sim/parts.py`). With
+  `edge_from_cash_interest`, what idle cash earned beyond the mix's, the parts add up to `annual_edge` in the outlook. On
+  five-minute bars the mix has no account, so its return is taken apart step by step. When the outlook is unavailable the parts are null.
+- **Overall**: the first position and how many bars after `measured_from` it came, the longest stretch wholly in cash, the share of
+  days by the number of funds held at once, the most orders in five days, and orders missed by reason (`cash`: a buy cut to the cash
+  there was). On five-minute bars a day is a session, which counts by the most held at any time in it, and
+  `sessions_held_overnight` counts the closes with holdings.
+- `declines`, for the claim `falling_markets`: a row for each decline, with the benchmark fund's fall and the log growth above cash and
+  beyond the mix. They add up to the outlook's `above_cash` and `beyond_mix`.
+- `looks_like_a_fault` is there only when something does: no fund ever held, a first position more than about half a year
+  (126 days) after the start, a fund bought that long ago and never sold, or a last order followed by a pause longer than that and than any
+  before it. It is a hint and decides nothing.
+
+`check_constraints` then has `did` for a permitted strategy: the orders filled, the first fill, the decisions made and how many
+gave a fund a weight above 0, with a `warning` when no order was filled.
+
+Both are in the trial's record too. `search_ledger` leaves `what_it_did` out of a strategy's card, as it does the outlook.
+
 ### The outlook
 
 The backtest's reply ends with `outlook` (`engine/tools/outlook.py`): how the evaluator will
