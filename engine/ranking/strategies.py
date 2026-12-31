@@ -7,7 +7,7 @@ and why the years of a final test stay unread, docs/ranking-strategies.md the ex
 from __future__ import annotations
 
 import math
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, fields
 
 from ..config import ConfigError, Instance
@@ -18,7 +18,7 @@ from ..ledger import Ledger
 from ..paper import Account, accounts
 from ..similar import HOLDING_OVERLAP, _groups, _replay
 from .kept_runs import holdings_and_worst_day
-from .listing import _line, ranking
+from .listing import _line, strengths_alone
 from .model import RETURN as RETURNS
 from .model import family
 from .strategy_evidence import (DEAR, LATE, NEAR, RISK_APART, Strategy, add_paper, add_test, as_one, development_findings,
@@ -183,9 +183,8 @@ def figures_count(trust: tuple[float, float, float, float] | None) -> bool:
 def support(inst: Instance, store: str, cards_only: bool, parallel: int, new_days: bool, cap) -> dict[str, tuple[str, str, float]]:
     """{signal id: (its first near-copy's number, "return" or "risk", expected strength in t a year)}, from the signals that
     were measured on no later day than `cap`: a later one was measured on the sealed years of a strategy with that cap."""
-    found = ranking(inst, store, cards_only, parallel, new_days, through=cap)
     return {card["signal_id"]: (e.signal_id, "return" if family(e.pair.kind) == RETURNS else "risk", e.strength.expected)
-            for e in found.entries for card in e.cards}
+            for e in strengths_alone(inst, store, cards_only, parallel, new_days, through=cap) for card in e.cards}
 
 
 def add_support(s: Strategy, signals: Mapping[str, tuple[str, str, float]]) -> None:
@@ -195,8 +194,10 @@ def add_support(s: Strategy, signals: Mapping[str, tuple[str, str, float]]) -> N
     s.strength = {name: together(strength for _, kind, strength in mine if kind == name) for name in s.sides}
 
 
-def strategy_list(inst: Instance, store: str = "curated", cards_only: bool = False, parallel: int = 1) -> Listing:
-    """cards_only: run nothing. Near-copies and worst days are then not known, and the signals are ranked by their cards."""
+def strategy_list(inst: Instance, store: str = "curated", cards_only: bool = False, parallel: int = 1,
+                  only: Collection[str] | None = None) -> Listing:
+    """cards_only: run nothing. Near-copies and worst days are then not known, and the signals are ranked by their cards.
+    only: read these strategies and no others. With cards_only no figure of a strategy rests on another strategy."""
     settings, ledger = settings_of(inst), Ledger(inst.ledger_dir)
     evaluations: dict[str, dict] = {}
     for e in ledger.evaluations():
@@ -204,7 +205,7 @@ def strategy_list(inst: Instance, store: str = "curated", cards_only: bool = Fal
             evaluations[e.get("strategy_id")] = e
     found, unranked, faults, waiting = {}, {}, 0, 0
     for spec in ledger.strategies():
-        if spec.get("store") != store:
+        if spec.get("store") != store or (only is not None and spec["strategy_id"] not in only):
             continue
         sid, evaluation = spec["strategy_id"], evaluations.get(spec["strategy_id"])
         if not evaluation or evaluation.get("checksum") != spec["checksum"]:
@@ -238,7 +239,7 @@ def strategy_list(inst: Instance, store: str = "curated", cards_only: bool = Fal
         if sid in runs:
             s.day = runs[sid][1]
     paper_out = {}
-    for account in (a for some in accounts(ledger) for a in some):
+    for account in (a for some in accounts(ledger, only) for a in some):
         sid = account.spec["strategy_id"] if isinstance(account, Account) else account.strategy_id
         if sid not in found:
             continue

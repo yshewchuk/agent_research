@@ -27,6 +27,9 @@ record of what was tried has a history that cannot be quietly rewritten.
                                    no agent tool reads it (engine/paper.py)
     new_days/<number>.jsonl        registered signals measured on days after them, one line per signal,
                                    for the owner only: no agent tool reads it (engine/ranking/new_days.py)
+    strengths/log.jsonl            what each signal and strategy was expected to be worth when it was new, one
+                                   line each, append-only; for the owner only: no agent tool returns the lines or
+                                   says that there are any (engine/registered.py)
     index.jsonl                    generated: one line per signal, then one per strategy
 
 Counting trials: a successful `test_signal` call counts 1 plus one per free-form value, and
@@ -797,6 +800,23 @@ class Ledger:
         with self._reading():
             return [json.loads(line) for f in sorted((self.path / "new_days").glob("*.jsonl"), key=lambda f: int(f.stem))
                     for line in f.read_text().splitlines()]
+
+    def add_strengths(self, rows: list[dict]) -> list[dict]:
+        """Add what these signals and strategies are expected to be worth now. A line is never changed."""
+        with self._writing(f"strength: {', '.join(row['id'] for row in rows)}"[:200]):
+            rows = [dict(row, written=now_utc()) for row in rows]
+            lines = "".join(json.dumps(row, sort_keys=True, allow_nan=False) + "\n" for row in rows)      # fails here, before anything is written
+            base = self.path / "strengths"
+            base.mkdir(exist_ok=True)
+            with open(base / "log.jsonl", "a") as fh:
+                fh.write(lines)
+        return rows
+
+    def strengths(self) -> list[dict]:
+        """Every line `add_strengths` kept, the oldest first."""
+        with self._reading():
+            log = self.path / "strengths" / "log.jsonl"
+            return [json.loads(line) for line in log.read_text().splitlines()] if log.is_file() else []
 
     def nothing_found(self) -> list[dict]:
         with self._reading():

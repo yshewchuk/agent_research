@@ -1,6 +1,6 @@
 # Copies of the ledger
 
-The ledger holds every signal, strategy, evaluation and paper account, and it lies on one disk. So `research daily` ends with a copy of it in the instance's storage, beside the data. You can make one at any time.
+The ledger holds every signal, strategy, evaluation and paper account, and it lies on one disk. So `research daily` makes a copy of it in the instance's storage, beside the data. You can make one at any time.
 
 ```sh
 uv run research ledger-copies make                    # copy now, then tidy older copies

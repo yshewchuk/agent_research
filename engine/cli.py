@@ -46,6 +46,7 @@ from .repocheck import RepoCheckError, check_repo, install_hook
 from .runner import RunnerError, runner_for
 from .runner_setup import DEFAULT_DIR, DEFAULT_PYTHON, DEFAULT_USER, SetupError, setup_runner
 from .runnercheck import check_runner, format_report
+from .registered import add_parsers as add_registered_parsers
 from .runs import ROLES, RunError, end_run, list_runs, start_run
 from .series import SeriesError, catalogue as series_catalogue, series_settings
 from .sessions import EXCHANGE_TZ
@@ -415,6 +416,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_agent_parsers(sub, _add_instance)      # tool-server, agent run, agent score, agent trial
     add_paper_parsers(sub, _add_instance)      # paper update, paper show
     add_copies_parsers(sub, _add_instance)     # ledger-copies make, list, unpack
+    add_registered_parsers(sub, _add_instance)     # score-registered
     return ap
 
 

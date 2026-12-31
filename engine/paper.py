@@ -31,7 +31,7 @@ import json
 import math
 import os
 import secrets
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
 from itertools import zip_longest
@@ -745,12 +745,14 @@ def _forward_accounts(ledger: Ledger, sid: str) -> list[Account | Outcome]:
     return accounts
 
 
-def accounts(ledger: Ledger) -> tuple[list[Account | Outcome], list[Account | Outcome]]:
-    """Independent approved and forward accounts, or a problem confined to the affected strategy."""
+def accounts(ledger: Ledger, only: Collection[str] | None = None) -> tuple[list[Account | Outcome], list[Account | Outcome]]:
+    """Independent approved and forward accounts, or a problem confined to the affected strategy. only: of these strategies."""
     approved, forward = [], []
     last_followed = {}
     for folder in sorted((ledger.path / FOLDER / FORWARD).glob("*")):
         sid = folder.name
+        if only is not None and sid not in only:
+            continue
         last_followed[sid] = date.min
         try:
             history = _forward_accounts(ledger, sid)
@@ -762,6 +764,8 @@ def accounts(ledger: Ledger) -> tuple[list[Account | Outcome], list[Account | Ou
             forward.append(Outcome(sid, why, True, True))
     for spec, evaluation in passed(ledger):
         sid = spec["strategy_id"]
+        if only is not None and sid not in only:
+            continue
         if spec.get("store") == TRACK:
             approved.append(Outcome(sid, FOLLOWED_ONLY))
             continue
