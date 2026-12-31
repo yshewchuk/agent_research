@@ -78,7 +78,7 @@ def test_the_record_keeps_the_choices_behind_a_drawn_text_and_how_the_session_en
     with open(inst.path / "assignments" / "finders_daily_5.csv", newline="") as f:
         listed = list(csv.DictReader(f))[1]
     assert record["round"] == {"set": "finders_daily", "list": "finders_daily_5.csv", "seed": 5,
-                               "factors": {name: listed[name] or None for name in ("predict", "data", "how_far")}}
+                               "factors": {name: listed[name] or None for name in ("predict", "data", "how_far", "begin")}}
     assert record["assignment"]["text"].strip() == (inst.path / "assignments" / listed["file"]).read_text().strip()
     kept = record["session"]
     assert kept == {**{key: drawn.get(key) for key in ("ended", "detail", "lost_to_provider", "provider", "cost_usd", "credits", "turns", "role_file")},

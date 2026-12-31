@@ -30,8 +30,8 @@ assignments for finders come with the engine, `finder_published_ideas.md` for `c
 uv run research agent run --role finder --store curated --assignment finder_published_ideas.md
 ```
 
-For developers one block of the drawn rounds has the mark, `published` of the factor `begin` ([assignments.md](assignments.md)): about one session in ten
-on daily bars and one in eight on five-minute bars. So a round can bring sessions with web access while both shares are 0. Take the block out of
+In all four sets of the drawn rounds one block has the mark, `published` of the factor `begin` ([assignments.md](assignments.md)): for developers about one
+session in ten on daily bars and one in eight on five-minute bars, for finders about one in seven on either. So a round can bring sessions with web access while both shares are 0. Take the block out of
 `config/assignment_sets.yaml` if you want none. A round for a made-up market never has it.
 
 - **Only on the instance's own store**: `curated` or `intraday` of a `research` instance. A benchmark, a control, a disguised or
