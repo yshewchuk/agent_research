@@ -79,7 +79,7 @@ OFFERED = ("\n\n`time_shift`: true measures how much of the edge is left when al
 # the same two on five-minute bars, where a delay is so many whole sessions
 SESSIONS_NOTE = ("The declared values were run again {count} times for each row with the signals named in `late` {low} to {high} sessions late, each value from "
                  "the same time of day, and nothing else changed. All rows and `own` are measured on the same sessions, each version against its own mix by "
-                 "time of day. `left` is `result` as a share of `own`; `range_90` holds 90% of the versions. It adds no trial: nothing is chosen among them.")
+                 "time of day. Late versions still pay their costs, so `left`, `result` as a share of `own`, can be well below zero; `range_90` holds 90% of the versions. It adds no trial: nothing is chosen among them.")
 SESSIONS_OFFERED = ("\n\n`time_shift`: true measures how much of the edge is left when all signals are read late, by 20 sessions to a quarter of the years, always at "
                     f"the same time of day, and, with 2 to {MAX_ALONE} signals, when each one alone is. It takes {MOVES} simulations for each of these views, about 2 "
                     "minutes with one signal and 9 with four, and adds no trial. " + CAVEATS)
