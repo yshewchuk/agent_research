@@ -117,6 +117,9 @@ DEFAULT_SETTINGS = {
 SIGNAL_RULES = (confirmation.CONFIRMED, confirmation.STRENGTH)
 LEAST_STRENGTH = 0.25
 SIGNAL_RULE_SETTINGS = ("strategy_signals", "least_strength")
+# off unless the line says true, and only then among a run's settings, so that nothing changes without the line
+# backtest_details: a developer's backtest also says what the strategy did (engine/tools/what_it_did.py)
+OFF_UNLESS_SET = ("backtest_details",)
 # the settings that are whole numbers, with the range each may take (None: no upper end)
 WHOLE_NUMBER_SETTINGS = {
     "max_horizon": (1, None),
@@ -147,7 +150,7 @@ def check_settings(given, where: str) -> dict:
     if not isinstance(given, dict):
         raise ConfigError(f"{where} must hold settings as `name: value` lines")
     problems = []
-    known = (*DEFAULT_SETTINGS, *SIGNAL_RULE_SETTINGS)
+    known = (*DEFAULT_SETTINGS, *SIGNAL_RULE_SETTINGS, *OFF_UNLESS_SET)
     unknown = sorted(str(k) for k in given if k not in known)
     if unknown:
         problems.append(f"unknown setting{'s' if len(unknown) > 1 else ''} {', '.join(unknown)} "
@@ -167,10 +170,11 @@ def check_settings(given, where: str) -> dict:
             problems.append(f"{key} must be {allowed}, not {value}")
         else:
             out[key] = value
-    for key in BOOLEAN_SETTINGS:
+    for key in (*BOOLEAN_SETTINGS, *OFF_UNLESS_SET):
         if key in given:
             if isinstance(given[key], bool):
-                out[key] = given[key]
+                if given[key] or key in BOOLEAN_SETTINGS:
+                    out[key] = given[key]
             else:
                 problems.append(f"{key} must be true or false, not {given[key]!r}")
     if "duplicate_threshold" in given:

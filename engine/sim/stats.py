@@ -20,8 +20,7 @@ def _bar_session_positions(run: Simulation) -> np.ndarray:
     """Map each bar of a five-minute simulation to its 0-based position in `run.session_equity`."""
     sessions = run.session_equity.index
     bar_dates = (run.equity.index - pd.Timedelta(minutes=5)).normalize()
-    pos = np.searchsorted(sessions.asi8, bar_dates.asi8)
-    return pos
+    return sessions.searchsorted(bar_dates)
 
 
 def performance_frame(run: Simulation) -> pd.DataFrame:
@@ -50,7 +49,7 @@ def performance_frame(run: Simulation) -> pd.DataFrame:
         bar_count = np.bincount(bar_pos, minlength=n_sessions).astype(int)
         invested_sum = np.bincount(bar_pos, weights=bar_invested, minlength=n_sessions)
         invested = np.divide(invested_sum, bar_count, out=np.zeros(n_sessions), where=bar_count > 0)
-        held = np.isin(sessions.asi8, run.sessions_with_holdings.asi8).astype(int)
+        held = sessions.isin(run.sessions_with_holdings).astype(int)
         frame = pd.DataFrame({
             "equity": run.session_equity,
             "cash": run.session_cash,

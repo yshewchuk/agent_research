@@ -296,7 +296,9 @@ def call(session, name, **args):
 @pytest.mark.heavy
 def test_scripted_developer_submits_and_traces(developer, capsys):
     inst = developer
+    set_config(inst, "research", backtest_details=True)
     record = start_run(inst, open_storage(inst), "developer", "intraday")
+    set_config(inst, "research", backtest_details=False)              # the run keeps what it started with
     rid = record["id"]
     session = ToolSession(inst, rid)
     saved = inst.data_settings["intraday"]
@@ -320,6 +322,7 @@ def test_scripted_developer_submits_and_traces(developer, capsys):
         assert refused["status"] == "rejected" and refused["trials"] == 0 and "claim" in json.dumps(refused)
     checked = call(session, "check_constraints", code=CODE)
     assert checked["permitted"] and checked["measured_from"]["bar"] == 70
+    assert checked["did"]["orders"] >= checked["did"]["decisions_with_a_target"] > 0 and "warning" not in checked["did"]
     grid = {"size": [.5, 1, 1]}
     unused = call(session, "search_ledger", not_used_in="backtests")["counts"]["signals"]
     result = call(session, "run_research_backtest", code=CODE, grid=grid, tries="Hold while the pulse is on")
@@ -341,6 +344,12 @@ def test_scripted_developer_submits_and_traces(developer, capsys):
     assert [r["annual_edge"] for r in rows[:-1]] == [round(b["edge"]["annual_edge"], 4) for b in result["walk_forward"]["blocks"]]
     assert rows[-1]["first_day"] == "chained" and rows[-1]["sharpe"] == round(result["walk_forward"]["chained"]["sharpe"], 2)
     assert beside["claim_figures"]["t"] > 2 and len(beside["by_year"]["rows"]) == len(result["full_period"]["by_year"])
+    found = result["what_it_did"]
+    (own,) = [dict(zip(found["columns"], line)) for line in found["rows"]]
+    assert own["orders"] == result["full_period"]["orders"] == checked["did"]["orders"]
+    assert own["yearly_edge"] + found["edge_from_cash_interest"] == pytest.approx(result["outlook"]["edge"]["annual_edge"], abs=1.1e-4)
+    assert found["sessions_held_overnight"] == result["full_period"]["sessions_with_holdings"] == 0          # it ends each day flat
+    assert own["spell_bars"] == [5, 5, 5] and found["first_position"]["day"][:10] == own["first_day"]
     submitted = call(session, "submit_strategy", code=CODE, title="Pulse", description="Test", rationale="Test")
     sid = submitted["strategy_id"]
     tried = call(session, "search_ledger", versions_of="sig-0001")["tried"]
