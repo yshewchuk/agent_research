@@ -83,7 +83,8 @@ from engine.ranking.strategy_check import signal_strengths
 from engine.ranking.strategy_evidence import development_findings, development_side
 from engine.ranking.strategy_evidence import read as read_strategy
 from engine.ranking.strategy_model import Settings, expected
-from engine.tools.time_shift import LEAST_MOVE, SEED, Late, NotMeasured, moves, strength, time_shift
+from engine.tools import time_shift as measure
+from engine.tools.time_shift import LEAST_MOVE, SEED, Late, NotMeasured, beside, time_shift
 from tests import study_rank_strategies as developers
 from tests.study_developer_bench import build_env
 
@@ -95,6 +96,18 @@ EFFECT_LOOK = 5                                  # and those that a market's own
 A_PART = 10                                      # strategies of each kind in one file
 EVERY_MOVE = 2                                   # of them, how many are also run with every move there is
 FOLDS, DRAWS = 10, 2000
+MOVES = 40                                       # as the measure had when this was run; it has fewer in each of its views now
+
+
+def moves(measured: int, seed: int = SEED) -> tuple[int, list[int]]:
+    return measure.moves(measured, 0, MOVES, seed)
+
+
+def strength(own: float, moved: np.ndarray) -> tuple[float, float, float, float]:
+    found = beside(own, None, moved)
+    if found["strength"] is None:
+        raise NotMeasured("the moved versions all came out the same")
+    return found["strength"], found["result"], found["spread"], found["share_better"]
 
 
 # ---------- made-up strategies ----------
@@ -381,7 +394,10 @@ def _engine_market(job: tuple[Path, str, str, int, int]) -> str:
         try:
             shift = time_shift(env.dev_inputs, lambda p, change, make=make: make((p["a"], p["b"]), change)(), dict(zip("ab", found["p"])), claim=RETURN, start=0,
                                horizon=max(env.signal_map[k].horizon for k in found["signals"]), settings=env.settings,
-                               options={"starting_cash": developers.STARTING_CASH, "max_orders_per_week": developers.MAX_ORDERS_PER_WEEK})
+                               options={"starting_cash": developers.STARTING_CASH, "max_orders_per_week": developers.MAX_ORDERS_PER_WEEK},
+                               signals=found["signals"][:1], count=MOVES)["views"][0]       # all of them together
+            if shift.get("strength") is None:
+                shift = {"not_measured": shift.get("unavailable", "its signals do not change what it earns")}
         except NotMeasured as e:
             shift = {"not_measured": str(e)}
         rows.append({**found, "strengths": strengths, "shift": shift, "seconds": time.monotonic() - clock})
