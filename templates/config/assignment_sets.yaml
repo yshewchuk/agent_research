@@ -216,8 +216,95 @@ sets:
           days: 1 to 3 trading days
           one_two_weeks: 5 to 10 trading days
           three_four_weeks: 15 to 20 trading days
+      begin:
+        line: "- **Where to begin:** {begin}"
+        blocks:
+          published:
+            needs: real_market
+            words: "{needs_web}with what other people have published: videos, articles, papers. Rebuild a rule exactly as its source states it and compare your figures with the source's before you change anything."
+          survey: "with a broad survey of how the funds relate to one another, then test what stands out."
+          pictures: "with pictures: chart funds and the ratios between them, look for behaviour that repeats, then turn it into a formula."
+          adds: "{needs_record}with an outcome that already has signals. Find something that predicts it and that they do not already say."
     leave_out:
       # these fit the template's funds: a ranking needs five, and there is one fund for each sector or industry and one
       # for government bonds
       - {predict: ranking, funds: [us, intl, sector, government, corporate]}
       - {predict: relative, funds: [sector, government]}
+      # the survey is about the other funds, and pictures of the funds show no option prices, no rates and no groups of stocks
+      - {begin: survey, data: [own_price, own_volume_shape, calendar, option_prices, rates, events, stock_groups]}
+      - {begin: pictures, data: [option_prices, rates, stock_groups]}
+
+  # Signals on five-minute bars. The menu of that track ranks no group of funds, and its sessions are not offered groups of stocks.
+  finders_five_minute:
+    role: finder
+    store: intraday
+    frame: |
+      Find something that can be computed at the end of a five-minute bar from the data your tools offer and that predicts a later outcome from the menu.
+
+      This is the ground to search:
+
+      {points}
+
+      No candidate is given, and everything else is yours to choose. Search this ground with curiosity and patience. Most ideas will fail. That is expected, and each failure tells you where to look next. If the evidence leads you past one of these points, follow it and say why. The ledger shows which questions have been asked, not that the subject is used up.
+
+      Inverse funds, where the store has them, move opposite to another fund and are there for trading; do not use one as a fund whose outcome is predicted.
+
+      Register each distinct signal that holds up, with its reason. If nothing holds up, report that: it is a useful result too.
+    others: 3
+    factors:
+      predict:
+        line: "- **What to predict:** {predict}."
+        blocks:
+          return: the return of one fund
+          relative: the return of one fund relative to another
+          falls: how far a fund will swing downwards, with its rises left out
+      funds:
+        needs: real_market
+        line: "- **Funds:** {funds}."
+        blocks:
+          us: US shares as a whole
+          intl: international shares
+          sector: a single sector or industry
+          government: government bonds
+          corporate: corporate bonds
+          together: shares and bonds together
+      data:
+        line: "- **Kind of data:** {data}."
+        blocks:
+          own_price: the past prices of the fund or funds whose outcome is predicted, in this session and in those before it (returns over various windows, trends, reversals, distance from highs and lows, volatility)
+          own_volume_shape: the past volume and the shape of the past bars of the fund or funds whose outcome is predicted (unusual volume, a bar's range, where its close sits in the range, gaps from one bar to the next)
+          other_funds: the other funds in the store (leads and lags, divergences, relative moves, conditions in other asset classes)
+          calendar:
+            needs: real_market
+            words: the calendar (day of the week, turn of the month, quarter ends, days around holidays, option expiry weeks)
+          option_prices:
+            needs: orats
+            words: option prices (the daily implied volatility of some of the funds, and what goes with it)
+          rates:
+            needs: treasury
+            words: interest rates (daily Treasury rates for many maturities, nominal and real)
+          events:
+            needs: events
+            words: known event dates (the trading days to and since dates that are known well in advance)
+      how_far:
+        line: "- **How far ahead:** {how_far}."
+        blocks:
+          within_hour: up to an hour (12 five-minute bars)
+          hours: more than an hour, up to the length of a full session (78 five-minute bars), running on into the next session where the window reaches it
+          to_close: the rest of the session, to its close
+          overnight: the night, from the end of one session to the open of the next
+      begin:
+        line: "- **Where to begin:** {begin}"
+        blocks:
+          published:
+            needs: real_market
+            words: "{needs_web}with what other people have published about moves within the trading day or over the night: videos, articles, papers. Rebuild a rule exactly as its source states it and compare your figures with the source's before you change anything."
+          survey: "with a broad survey of how the funds relate to one another, then test what stands out."
+          pictures: "with pictures: chart funds and the ratios between them, look for behaviour that repeats, then turn it into a formula."
+          adds: "{needs_record}with an outcome that already has signals. Find something that predicts it and that they do not already say."
+    leave_out:
+      # this fits the template's funds: there is one for each sector or industry and one for government bonds
+      - {predict: relative, funds: [sector, government]}
+      # the survey is about the other funds, and pictures of the funds show no option prices and no rates
+      - {begin: survey, data: [own_price, own_volume_shape, calendar, option_prices, rates, events]}
+      - {begin: pictures, data: [option_prices, rates]}

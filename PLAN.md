@@ -423,6 +423,13 @@ The bench gets markets for these questions once its hard suite is merged and bef
   reports, and should never pass on one of those three names from there, since only the runner itself can stop a job. The file is part of the
   sandbox's identity, so every instance prepares its sandbox again after the change. Make it together with the next one that does so anyway.
 
+### Notes from use (31 December 2026)
+
+- **The time shift does not rank luck.** It was tried as a measure of which signals and strategies are real, and it is of no use for that. It stays what it is for developers: a look at whether a signal earns its place in the strategy.
+- **Two evaluations at once.** A strategy's strength line can take the figures of the new evaluation and still name the id of the old one.
+- **Paper accounts.** An evaluator session ends a paper account that the automatic step after registration started.
+- **Closely related strategies (on hold, the owner's word).** A final test could count in part for strategies closely related to the one tested.
+
 ### Longer term
 
 - A status ladder for signals: observed, validated, adds information beyond existing predictors, usable in a trade, profitable after costs, improves the portfolio. Research that has not yet found a use is then kept and labelled.
