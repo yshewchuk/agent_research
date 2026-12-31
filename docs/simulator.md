@@ -414,12 +414,17 @@ card, which other agents read, does not show the sweep. Five-minute backtests do
 
 ### The time shift
 
-With `backtest_time_shift: true` in config/research.yaml the backtest takes one more input, `time_shift`. Set to true, the reply says whether
-the money comes from when the strategy's signals speak ([the time shift](ranking-strategies.md#the-time-shift)): the declared values are run 41
-more times, 40 of them with all signals some days late. It is on daily bars only, for the claims `return` and `lower_risk`. The runs go through the pool of the
-nearby values and count no trial, since nothing is chosen among them; the trial log records `time_shift_seconds`. A part that cannot be
-worked out is `{"unavailable": reason}` and never fails the backtest. `search_ledger` leaves it out of a strategy's card. Without the setting
-neither the tool's description nor its inputs name it, and sending it is refused as any unknown input is.
+With `backtest_time_shift: true` in `config/research.yaml` (off when the line is absent; a run keeps what it started with) the backtest takes one more
+input, `time_shift`. Set to true, the reply says which of the strategy's signals earns its place ([the time shift](ranking-strategies.md#the-time-shift)): how much of
+the edge is left without the timing of all its signals, and, with two to four of them, without that of each one.
+
+- `answer` comes first, a sentence for each. `what_it_does_not_say` follows. `delayed` then has a row for each view: the share left and its
+  90% range, the result behind it, how much was invested and the orders a year.
+- It takes 20 simulations for each view and one for the strategy's own result: 21 with one signal, 61 with two, 101 with four. They go through the pool of the nearby
+  values and count no trial, since nothing is chosen among them. The trial log records `time_shift_seconds`.
+- It is on daily bars only, for the claims `return` and `lower_risk`. A part that cannot be worked out is `{"unavailable": reason}` and never fails the
+  backtest. `search_ledger` leaves it out of a strategy's card.
+- Without the setting neither the tool's description nor its inputs name it, and sending it is refused as any unknown input is.
 
 ### What it did
 

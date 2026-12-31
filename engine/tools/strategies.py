@@ -491,8 +491,8 @@ def run_research_backtest(ctx: RunContext, args: dict) -> Reply:
     how the evaluator will measure the full-period run at its screen and evidence check, and the
     family's tests left (engine/tools/outlook.py), which runs no code and counts no trial; and, on daily bars,
     `overlap`: how closely its daily results follow those of the recorded strategies (engine/tools/overlap.py); and
-    where it was asked for, `time_shift`: the declared setting run again with its signals moved in time
-    (engine/tools/time_shift.py), which counts no trial, since nothing is chosen among the moves.
+    where it was asked for, `time_shift`: which signal earns its place, from the declared setting run again with its signals late
+    (engine/tools/time_shift.py), which counts no trial, since nothing is chosen among those runs.
     """
     offers_shift = ctx.interval != "5m" and ctx.settings.get(SHIFT, False)
     inp = Inputs(args, "code", "grid", "claim", "max_risk", "tries", *(("time_shift",) if offers_shift else ()))
@@ -649,7 +649,7 @@ def _time_shift(ctx: RunContext, p: Prepared, inputs: SimInputs, make_source, cl
     if measures is None:
         return {"unavailable": "it is measured as the outlook is, and the outlook is unavailable"}
     try:
-        return section(time_shift(inputs, make_source, p.declared, claim=claim, start=p.start, horizon=longest_horizon(map(ctx.ledger.read_signal, p.ids)),
+        return section(time_shift(inputs, make_source, p.declared, signals=p.ids, claim=claim, start=p.start, horizon=longest_horizon(map(ctx.ledger.read_signal, p.ids)),
                                   settings=measures.settings, options=options, parallel=parallel, apart=apart))
     except NotMeasured as exc:
         return {"unavailable": str(exc)}

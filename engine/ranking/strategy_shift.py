@@ -1,9 +1,9 @@
-"""`research strategies shift --strategy ID`: does the strategy's money come from when its signals speak?
+"""`research strategies shift --strategy ID`: which of the strategy's signals earns its place?
 
-Owner only. The strategy is run again on a new copy of its own session's data, which ends at its cap, with its signals moved
-in time (engine/tools/time_shift.py). So nothing of a final test or of paper is read, and nothing of an evaluation. The result is a line in
-`time_shifts/` of the ledger, with every moved version. No tool reads it, and neither the ranking nor a gate does: what
-the strength is worth beside what they count already is in docs/ranking-strategies.md, "The time shift".
+Owner only. The strategy is run again on a new copy of its own session's data, which ends at its cap, with its signals late,
+all together and one by one (engine/tools/time_shift.py). So nothing of a final test or of paper is read, and nothing of an evaluation. The result is a line in
+`time_shifts/` of the ledger, with every delayed version of every view. No tool reads it, and neither the ranking nor a gate does: it says
+nothing that they do not count already (docs/ranking-strategies.md, "The time shift").
 """
 from __future__ import annotations
 
@@ -19,12 +19,12 @@ from ..ledger import Ledger
 from ..similar import _replay
 from ..tools.signals import values_of
 from ..tools.strategies import _apart, _factory, account, fund_record, measured_bar
-from ..tools.time_shift import SAYS, longest_horizon, time_shift
+from ..tools.time_shift import CAVEATS, SAYS, answers, longest_horizon, time_shift
 from ..tools.universe import store_names
 
 
 class Refused(Exception):
-    """Why there is no strength for this strategy."""
+    """Why there is no answer for this strategy."""
 
 
 def _measured(ctx, sid: str) -> dict:
@@ -39,8 +39,8 @@ def _measured(ctx, sid: str) -> dict:
     settings = in_store(evaluation_config(ctx.inst, ctx.store)[0], store_names(ctx))
     clock = time.monotonic()
     with _apart(ctx, code, inputs, signals, funds) as apart:
-        found = time_shift(inputs, make_source, spec["params"], claim=claim_of(spec), start=start, horizon=horizon, settings=settings,
-                           options={k: local[k] for k in ("starting_cash", "max_orders_per_week")}, parallel=ctx.runner.config.parallel, apart=apart)
+        found = time_shift(inputs, make_source, spec["params"], signals=spec["signals"], claim=claim_of(spec), start=start, horizon=horizon,
+                           settings=settings, options={k: local[k] for k in ("starting_cash", "max_orders_per_week")}, parallel=ctx.runner.config.parallel, apart=apart)
     return {"strategy_id": sid, "checksum": spec["checksum"], "seen_through": spec["seen_through"], **found, "seconds": round(time.monotonic() - clock, 1)}
 
 
@@ -62,17 +62,18 @@ def report(r: Mapping) -> Iterator[str]:
         return f"{100 * x:+.1f}"
 
     unit = "points a year" if r["measure"] == "annual_edge" else "percent"
-    yield f"{r['strategy_id']}: strength of its signals' timing {r['strength']:+.1f}. For you only, and it decides nothing."
+    yield f"{r['strategy_id']}: which of its signals earns its place? For you only, and it decides nothing."
+    for line in answers(r):
+        yield f"  {line}"
+    yield f"  {CAVEATS}"
     yield (f"  Measured: {SAYS[r['claim']]}, in {unit}, from {r['measured_from']} to {r['measured_to']}, the last three quarters of its "
-           "development days.")
-    yield f"  Its own result there: {percent(r['own'])}."
-    yield (f"  With all its signals {r['shortest_move']} to {r['longest_move']} days late, the rest unchanged: {percent(r['moved_mean'])} on average, "
-           f"usually within {100 * r['moved_spread']:.1f} of that, over {r['moved']} versions" + (f" ({r['failed']} more broke a rule or failed)" if r["failed"] else "")
-           + f". {r['share_better']:.0%} of them did better than its own.")
-    if "annual_edge" in r:
-        yield f"  Yearly return beyond the fixed mix: {percent(r['annual_edge'])}, moved {percent(r['moved_annual_edge'])} on average."
-    yield (f"  It had {r['average_invested']:.0%} of the account invested and gave {r['orders_a_year']:.0f} orders a year, the moved versions "
-           f"{r['moved_average_invested']:.0%} and {r['moved_orders_a_year']:.0f}.")
-    yield ("  What the moved versions earn comes from how the rule holds and from prices it reads itself; what is above that, from when its signals "
-           "speak. This does not prove the edge: signals and rule were chosen on these same years, and a lucky fit beats its moved versions too. "
-           "On made-up markets four in five strategies on lucky signals reached a strength of 2.")
+           f"development days. Its own result there: {percent(r['own'])}, {r['orders_a_year']:.0f} orders a year, {r['average_invested']:.0%} invested.")
+    yield f"  The same {len(r['delays'])} delays of {min(r['delays'])} to {max(r['delays'])} days in each row:"
+    for v in r["views"]:
+        if "unavailable" in v:
+            continue
+        low, high = v["range_90"]
+        behind = "the same result every time" if v["strength"] is None else f"its own lies {v['strength']:+.1f} of their standard deviations above the average"
+        yield (f"    {v['late']} late: {percent(v['result'])} on average ({percent(low)} to {percent(high)}), {v['orders_a_year']:.0f} orders a year, "
+               f"{v['average_invested']:.0%} invested; {behind}" + (f"; {v['failed']} more broke a rule or failed" if v["failed"] else "")
+               + ("" if r["measure"] == "annual_edge" else f"; yearly return beyond the mix {percent(v['annual_edge'])}, its own {percent(r['annual_edge'])}") + ".")

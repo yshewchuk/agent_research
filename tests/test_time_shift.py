@@ -1,5 +1,5 @@
-"""A strategy run again with its signals moved in time (engine/tools/time_shift.py): nothing later gets in, a rule that lives by its
-signals is told from one that lives by prices, and only the owner and a developer who may ask see it."""
+"""A strategy run again with its signals late, together and one by one (engine/tools/time_shift.py): nothing later gets in, a signal that
+the strategy rests on is told from one that it can do without, and only the owner and a developer who may ask see it."""
 import json
 import math
 import re
@@ -48,11 +48,17 @@ def test_a_value_is_only_used_later_than_it_was_known():
         np.testing.assert_array_equal(out["b"], -out["a"])                       # all of them by the same number of days
         ranked = Late(75, days)({"g": {"AAA": values, "BBB": -values}})["g"]     # and one that ranks a group, fund by fund
         np.testing.assert_array_equal(ranked["BBB"], out["b"])
+        alone = Late(75, days, "b")({"a": values, "b": -values, "g": {"AAA": values}})      # one by itself: the others on time, from the same day on
+        np.testing.assert_array_equal(alone["b"], out["b"])
+        for column in (alone["a"], alone["g"]["AAA"]):
+            assert np.isnan(column[:75]).all() and np.array_equal(column[75:], values[75:])
         later = Late(75, days)({"a": np.where(np.arange(300) < 200, values, 99.0)})["a"]
         np.testing.assert_array_equal(later[:200], out["a"][:200])
     for days in (-1, 76):
         with pytest.raises(ValueError, match="only speak later"):
             Late(75, days)({"a": values})
+    with pytest.raises(ValueError, match="no signal c"):
+        Late(75, 20, "c")({"a": values})
 
 
 def test_a_signal_with_a_long_memory_earns_nothing_by_being_moved():
@@ -125,51 +131,109 @@ def test_the_moves_are_spread_out_and_always_the_same():
     left_out, days = moves(2400)
     assert module.LEAST_MOVE == shuffle.LEAST_MOVE == 20
     assert left_out == 600 and len(days) == MOVES == len(set(days)) and days == sorted(days) == moves(2400)[1]
-    assert 20 <= days[0] and days[-1] <= 600 and max(np.diff(days)) <= 2 * 15 and days != moves(2400, seed=1)[1]
+    assert 20 <= days[0] and days[-1] <= 600 and max(np.diff(days)) <= 2 * 29 and days != moves(2400, seed=1)[1]
     assert min(moves(2400, horizon=60)[1]) >= 60
     assert len(set(moves(LEAST_DAYS)[1])) == MOVES
-    for few in ((LEAST_DAYS - 1, 0), (LEAST_DAYS, 170)):
+    for few in ((LEAST_DAYS - 1, 0), (LEAST_DAYS, 171)):
         with pytest.raises(NotMeasured, match="too few to move its signals"):
             moves(*few)
 
 
 # ---------- what it tells apart ----------
 
-def measured(make, inputs, claim="return", count=12, **more):
-    return time_shift(inputs, make, {}, claim=claim, start=0, horizon=1, settings=SETTINGS, options=OPTIONS, count=count, **more)
+def measured(make, inputs, claim="return", count=20, signals=("x",), **more):
+    return time_shift(inputs, make, {}, signals=signals, claim=claim, start=0, horizon=1, settings=SETTINGS, options=OPTIONS, count=count, **more)
+
+
+def by(found) -> dict:
+    return {v["late"]: v for v in found["views"]}
 
 
 @pytest.fixture(scope="module")
 def pattern():
-    """A signal that knows a part of the next day, on a fund that also rises after each fall."""
+    """Signals that know a part of the next day, on a fund that also rises after each fall: `x` and `y` each know something of their
+    own, `copy` says nearly what x says, and `idle` nothing."""
     rng = np.random.default_rng(11)
-    values, returns = rng.normal(size=DAYS), rng.normal(0, 0.01, DAYS)
+    x, y, idle, returns = rng.normal(size=DAYS), rng.normal(size=DAYS), rng.normal(size=DAYS), rng.normal(0, 0.01, DAYS)
     for day in range(1, DAYS):
-        returns[day] += 0.003 * np.sign(values[day - 1]) - 0.004 * np.sign(returns[day - 1])
-    return market(returns), values
+        returns[day] += 0.003 * np.sign(x[day - 1]) + 0.003 * np.sign(y[day - 1]) - 0.004 * np.sign(returns[day - 1])
+    return market(returns), {"x": x, "y": y, "idle": idle, "copy": x + 0.1 * rng.normal(size=DAYS)}
+
+
+class ByVotes:
+    """Holds AAA in equal parts for each of its signals that is above 0."""
+
+    def __init__(self, signals):
+        self.signals = list(signals.values())
+
+    def decide(self, bar, holdings):
+        weight = 0.9 * float(np.mean([s[bar] > 0 for s in self.signals]))
+        return {"AAA": weight, "BBB": 0.9 - weight}
+
+
+def votes(signals, *names):
+    own = {name: signals[name] for name in names}
+    return lambda params, change=None: ByVotes(change(own) if change else own)
 
 
 def test_a_rule_that_lives_by_its_signal_and_one_that_lives_by_prices(pattern):
-    inputs, values = pattern
-    by_signal, by_price = measured(rule(values, inputs), inputs), measured(rule(values, inputs, prices=0.9), inputs)
-    assert by_signal["strength"] > 4 and by_signal["share_better"] == 0 and abs(by_signal["moved_mean"]) < 0.3 * by_signal["own"]
-    # nearly all of its money stays when the signal is moved. What little the signal adds is still found, for the strength says how surely and not how much
-    assert by_price["own"] > 0.2 and by_price["moved_mean"] > 0.8 * by_price["own"] and by_price["strength"] > 2
-    assert (by_signal["moved"], by_signal["failed"], len(by_signal["versions"])) == (12, 0, 12)
+    inputs, signals = pattern
+    by_signal, by_price = (measured(rule(signals["x"], inputs, prices=p), inputs) for p in (0.0, 0.9))
+    (one,), (other,) = by_signal["views"], by_price["views"]
+    assert abs(one["left"]) < 0.3 and one["left_range_90"][1] < 0.6 and one["strength"] > 3 and one["share_better"] == 0
+    assert by_price["own"] > 0.2 and other["left"] > 0.8
+    assert (one["late"], one["versions"], one["failed"], len(one["each"])) == ("all signals", 20, 0, 20)          # with one signal there is one view
     assert by_signal["bars"] == 750 and by_signal["measured_from"] == inputs.market.label(250) and by_signal["measure"] == "annual_edge"
     # the rest stays as it was
-    assert by_signal["moved_average_invested"] == pytest.approx(by_signal["average_invested"], abs=0.02)
-    assert by_signal["moved_orders_a_year"] == pytest.approx(by_signal["orders_a_year"], rel=0.1)
-    found = [v["result"] for v in by_signal["versions"]]
-    assert by_signal["strength"] == pytest.approx((by_signal["own"] - np.mean(found)) / np.std(found, ddof=1))
+    assert one["average_invested"] == pytest.approx(by_signal["average_invested"], abs=0.02)
+    assert one["orders_a_year"] == pytest.approx(by_signal["orders_a_year"], rel=0.1)
+    results = [v["result"] for v in one["each"]]
+    assert one["left"] == pytest.approx(np.mean(results) / by_signal["own"]) and one["range_90"] == pytest.approx(list(np.quantile(results, (0.05, 0.95))))
+
+
+def test_it_points_at_the_signal_that_does_nothing(pattern):
+    inputs, signals = pattern
+    found = measured(votes(signals, "x", "idle"), inputs, signals=("x", "idle"))
+    views = by(found)
+    assert list(views) == ["all signals", "x", "idle"] and views["idle"]["left"] > 0.85 and views["x"]["left"] < 0.4 and views["all signals"]["left"] < 0.4
+    assert [[v["days"] for v in view["each"]] for view in found["views"]] == [found["delays"]] * 3              # the same delays, so that they compare
+    all_late, x, idle = module.answers(found)
+    low, high = views["idle"]["left_range_90"]
+    assert idle == (f"Without the timing of idle, the edge is no smaller: {views['idle']['left']:.0%} of it is left "
+                    f"(90% of the delayed versions lie between {low:.0%} and {high:.0%}).")
+    assert module.answers(measured(rule(signals["x"], inputs, prices=0.9), inputs))[0].startswith("Without the timing of all signals, 9")      # and in the usual words
+    assert all_late.startswith("Without the timing of all signals, ") and x.startswith("Without the timing of x, ")
+
+
+def test_two_that_differ_both_look_needed_and_where_either_is_enough_the_other_steps_in(pattern):
+    inputs, signals = pattern
+    differ = by(measured(votes(signals, "x", "y"), inputs, signals=("x", "y")))
+    assert all(0.2 < differ[name]["left"] < 0.8 and differ[name]["left_range_90"][1] < 1 for name in "xy")
+
+    class Either(ByVotes):
+        def decide(self, bar, holdings):                                         # in while either says so: with a copy late, the first is still there
+            weight = 0.9 * float(any(s[bar] > 0 for s in self.signals))
+            return {"AAA": weight, "BBB": 0.9 - weight}
+
+    own = {"x": signals["x"], "copy": signals["copy"]}
+    alike = by(measured(lambda params, change=None: Either(change(own) if change else own), inputs, signals=("x", "copy")))
+    assert min(alike["x"]["left"], alike["copy"]["left"]) > alike["all signals"]["left"] + 0.2
+
+
+def test_more_signals_than_the_limit_are_only_late_together(pattern):
+    inputs, signals = pattern
+    names = [f"s{k}" for k in range(module.MAX_ALONE + 1)]
+    many = {name: signals["x"] for name in names}
+    found = measured(votes(many, *names), inputs, signals=names, count=4)
+    assert list(by(found)) == ["all signals"] and module.answers(found)[-1] == "It reads 5 signals; each one by itself is only looked at up to 4."
 
 
 def test_the_own_result_is_the_strategy_from_the_later_day_on(pattern):
     from engine.gates.outlook import development_edge
-    inputs, values = pattern
-    run = simulate(inputs, ByValue(values), start=250, **OPTIONS)
-    found = measured(rule(values, inputs), inputs)
-    assert found["own"] == development_edge(run, inputs, starting_cash=50_000, settings=SETTINGS).edge.annual_mean
+    inputs, signals = pattern
+    run = simulate(inputs, ByValue(signals["x"]), start=250, **OPTIONS)
+    found, edge = measured(rule(signals["x"], inputs), inputs, count=2), development_edge(run, inputs, starting_cash=50_000, settings=SETTINGS).edge
+    assert (found["own"], found["own_t"]) == (edge.annual_mean, edge.t)
 
 
 def test_lower_risk_is_read_by_its_smaller_falling_days():
@@ -178,40 +242,72 @@ def test_lower_risk_is_read_by_its_smaller_falling_days():
     values = np.where(np.roll(wild, -1), -1.0, 1.0)                              # known at the close before
     inputs = market(np.where(wild, 0.03, 0.006) * rng.normal(size=DAYS))
     found = measured(rule(values, inputs), inputs, "lower_risk")
-    assert found["measure"] == "downside_reduction" and found["own"] > 0.2 and found["moved_mean"] < 0.05 and found["strength"] > 3
-    assert {"annual_edge", "moved_annual_edge"} <= set(found)
-    assert "falling days are than its own fixed mix's" in "\n".join(strategy_shift.report({"strategy_id": "str-0001", **found}))
+    (view,) = found["views"]
+    assert found["measure"] == "downside_reduction" and found["own"] > 0.2 and found["own_t"] > 1 and view["left"] < 0.3 and view["strength"] > 3
+    lines = "\n".join(strategy_shift.report({"strategy_id": "str-0001", **found}))
+    assert "falling days are than its own fixed mix's" in lines and "of what it takes off the falling days is left" in lines and "yearly return beyond the mix" in lines
 
 
-def test_there_is_no_strength_where_it_would_mean_nothing(pattern):
-    inputs, values = pattern
-    with pytest.raises(NotMeasured, match="its signals do not change what it earns"):
-        measured(rule(np.ones(DAYS), inputs), inputs)
+def test_a_share_of_nothing_is_not_given(pattern):
+    inputs, signals = pattern
+    for values in (signals["idle"], -signals["x"]):                              # an edge near zero, and one below it
+        found = measured(rule(values, inputs), inputs, count=4)
+        assert not module.above_zero(found["own"], found["own_t"]) and found["views"][0]["left"] is found["views"][0]["left_range_90"] is None
+        (line,) = module.answers(found)
+        assert "too near zero or below it, so how much of it is left without a signal's timing means nothing" in line and f"{100 * found['own']:+.1f} points a year" in line
+        assert found["views"][0]["range_90"][0] <= found["views"][0]["result"]   # the results themselves are still there
+    assert [module.above_zero(*x) for x in ((0.01, 1.0), (0.01, 0.99), (-0.01, 2.0), (0.01, None))] == [True, False, False, False]
+
+
+def test_a_signal_that_the_rule_does_not_use_changes_nothing(pattern):
+    inputs, signals = pattern
+
+    def make(params, change=None):
+        return ByValue((change(signals) if change else signals)["x"], inputs.market)
+
+    found = measured(make, inputs, signals=("x", "idle"), count=4)
+    assert by(found)["idle"]["strength"] is None and by(found)["idle"]["left"] == 1
+    assert module.answers(found)[2] == "Without the timing of idle nothing changes: all of the edge is left in every delayed version."
+
+
+def test_there_is_no_answer_where_it_would_mean_nothing(pattern):
+    inputs, signals = pattern
     with pytest.raises(NotMeasured, match="a few long stretches"):
-        measured(rule(values, inputs), inputs, "falling_markets")
+        measured(rule(signals["x"], inputs), inputs, "falling_markets")
     with pytest.raises(NotMeasured, match="reads no signal"):
         module.longest_horizon([])
     assert module.longest_horizon([{"outcome": {"horizon": 5}}, {"outcome": {"horizon": 20}}, {}]) == 20
 
 
-def test_a_moved_version_that_breaks_a_rule_is_counted_and_many_of_them_leave_no_strength(pattern):
-    inputs, values = pattern
+def test_a_delayed_version_that_breaks_a_rule_is_counted_and_many_of_them_leave_no_answer(pattern):
+    inputs, signals = pattern
+    own = {"x": signals["x"], "y": signals["y"]}
 
-    def breaking(from_day):
+    def breaking(from_day, only):
         def make(params, change=None):
-            if change is not None and change.days >= from_day:
+            if change.days >= from_day and change.only in only:
                 raise RuleBreach(5, "orders", "made up")
-            return rule(values, inputs)(params, change)
+            return ByVotes(change(own))
         return make
 
-    last = moves(DAYS, count=40)[1][-1]
-    found = measured(breaking(last), inputs, count=40)
-    assert (found["moved"], found["failed"]) == (39, 1) and "(1 more broke a rule or failed)" in "\n".join(
+    days = moves(DAYS)[1]
+    found = by(measured(breaking(days[-1], ("x",)), inputs, signals=("x", "y")))
+    assert (found["x"]["versions"], found["x"]["failed"], found["y"]["failed"]) == (19, 1, 0)
+    found = measured(breaking(days[1], ("x",)), inputs, signals=("x", "y"))
+    assert "19 of the 20 delayed versions broke a rule" in by(found)["x"]["unavailable"] and "left" in by(found)["y"]
+    assert module.answers(found)[1].startswith("Without the timing of x: not measured, 19 of the 20") and "x late:" not in "\n".join(
         strategy_shift.report({"strategy_id": "str-0001", **found}))
     with pytest.raises(NotMeasured, match="the strategy itself breaks a rule of the account: orders"):
-        measured(breaking(0), inputs, count=40)
-    with pytest.raises(NotMeasured, match="39 of the 40 moved versions broke a rule"):
-        measured(breaking(moves(DAYS, count=40)[1][1]), inputs, count=40)
+        measured(breaking(0, (None,)), inputs, signals=("x", "y"))
+
+
+def test_the_reply_leads_with_the_answer_and_never_speaks_of_strength(pattern):
+    inputs, signals = pattern
+    given = module.section(measured(votes(signals, "x", "idle"), inputs, signals=("x", "idle")))
+    assert list(given)[:2] == ["answer", "what_it_does_not_say"] and len(given["answer"]) == 3
+    assert "says nothing about whether the edge will last" in module.CAVEATS and "never drop both on this evidence" in module.CAVEATS and module.CAVEATS.count(". ") == 1
+    assert not re.search("strength|standard dev|t-stat|threshold", json.dumps(given) + module.OFFERED + json.dumps(module.FIELD)) and module.CAVEATS in module.OFFERED
+    assert [row["late"] for row in given["delayed"]] == ["all signals", "x", "idle"] and "each" not in given["delayed"][0] and len(json.dumps(given)) < 3_000
 
 
 # ---------- the developer's option ----------
@@ -259,11 +355,10 @@ def test_a_backtest_gives_it_when_asked_and_counts_one_trial(inst, monkeypatch):
         signals = strategies.values_of(ctx, ids)
         make, declared = changeable(lambda signals: trusted_factory(inputs.market, STRATEGY, signals), signals)
 
-        again = time_shift(inputs, make, declared, claim="return", start=doc["result"]["measured_from"]["bar"], count=6,
+        again = time_shift(inputs, make, declared, claim="return", start=doc["result"]["measured_from"]["bar"], count=6, signals=ids,
                            horizon=module.longest_horizon(map(ctx.ledger.read_signal, ids)), options={k: local[k] for k in OPTIONS},
                            settings=strategies_settings(ctx))
-        assert module.section(again) == found and found["moved"] == 6 and "versions" not in found
-        assert len(json.dumps(found)) < 2_000
+        assert module.section(again) == found and [row["versions"] for row in found["delayed"]] == [6]
         spec = {"strategy_id": "str-0001", "store": ctx.store, "seen_through": ctx.cap, "development": {"time_shift": found, "full_period": {}}}
         assert _full(ctx, "strategy", "str-0001", spec)["development"] == {"full_period": {}}            # kept for the owner
         end_run(inst, rid)
@@ -311,9 +406,9 @@ def test_the_owner_gets_a_report_and_the_ledger_a_line(owner, capsys):
         assert len(owner.ledger.time_shifts(sid)) == n
     one, two = owner.ledger.time_shifts(sid)
     assert {k: v for k, v in one.items() if k not in ("seconds", "written")} == {k: v for k, v in two.items() if k not in ("seconds", "written")}
-    assert len(one["versions"]) == 8 and one["measured_to"] == SEEN.isoformat() and one["checksum"] == owner.ledger.read_strategy(sid)["checksum"]
+    assert [len(v["each"]) for v in one["views"]] == [8] and one["measured_to"] == SEEN.isoformat() and one["checksum"] == owner.ledger.read_strategy(sid)["checksum"]
     out = capsys.readouterr().out
-    assert f"{sid}: strength of its signals' timing {one['strength']:+.1f}" in out and "a lucky fit beats its moved versions too" in out
+    assert f"{sid}: which of its signals earns its place?" in out and module.CAVEATS in out and "all signals late: " in out
     assert not list(owner.inst.cache_dir.glob("workingcopy-*")) and owner.ledger.time_shifts("str-0099") == []
 
 

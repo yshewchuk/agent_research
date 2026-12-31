@@ -27,7 +27,7 @@ record of what was tried has a history that cannot be quietly rewritten.
                                    no agent tool reads it (engine/paper.py)
     new_days/<number>.jsonl        registered signals measured on days after them, one line per signal,
                                    for the owner only: no agent tool reads it (engine/ranking/new_days.py)
-    time_shifts/<strategy id>.jsonl  a strategy run again with its signals moved in time, one line each time,
+    time_shifts/<strategy id>.jsonl  a strategy run again with its signals late, together and one by one, a line each time,
                                    for the owner only: no agent tool reads it (engine/ranking/strategy_shift.py)
     index.jsonl                    generated: one line per signal, then one per strategy
 

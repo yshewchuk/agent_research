@@ -9,7 +9,7 @@ late ones to what happened next is broken. The answer is how much of the edge is
 All views use the same delays, so they can be compared. What is left with all signals late comes from the way the rule holds: from the
 prices that it reads itself, for the most part.
 
-NOTHING LATER GETS IN. The shuffle of a single signal (docs/ranking.md) moves values round, so the first days get values of much later
+NOTHING LATER GETS IN. The shuffle of a single signal moves values round, so the first days get values of much later
 ones. A rule that acts on such a value would trade on prices that were still to come: an average over a year holds the days after the one
 it is used on. Here a value is only ever used later than it was known, never earlier (`Late`). The first days then have none, so
 all versions, the strategy's own among them, are measured from the same later day: a quarter of the measured days on. The
@@ -17,8 +17,9 @@ delays reach over that quarter. From there each version finds its signals as the
 day, with no earlier value to look back on.
 
 WHAT IT DOES NOT SAY. It holds for the years tested. The signals and the rule were chosen on these same years, and a lucky signal earned
-its place in them as a real one did: docs/ranking-strategies.md, "The time shift", has the figures. Of two signals that say much the same
-each can look dispensable, because the other steps in. What the code takes from prices, from the calendar or from other series by itself
+its place in them as a real one did: docs/ranking-strategies.md, "The time shift", has the figures. A late signal still steers its part of
+the rule, only badly: it is not the strategy built without that signal. So of two that say much the same each can look needed although one would do;
+or, where either is enough for the rule, each can look dispensable, because the other steps in. What the code takes from prices, from the calendar or from other series by itself
 does not move.
 
 Daily bars, and the claims `return` and `lower_risk`. The figure is the one each is judged by (engine/gates): the yearly
@@ -55,8 +56,9 @@ ALL = "all signals"
 MEASURED = {RETURN: "annual_edge", LOWER_RISK: "downside_reduction"}
 SAYS = {RETURN: "yearly return beyond its own fixed mix", LOWER_RISK: "how much smaller its falling days are than its own fixed mix's"}
 WHAT = {RETURN: "the edge", LOWER_RISK: "what it takes off the falling days"}
-CAVEATS = ("This holds for the years tested and says nothing about whether the edge will last. Two signals that say much the same can each "
-           "look dispensable, because the other steps in, so never drop both on this evidence.")
+CAVEATS = ("This holds for the years tested and says nothing about whether the edge will last: a signal that was lucky in them looks as needed as a "
+           "real one. Two signals that say much the same can each look dispensable, because the other steps in, or each look needed although one would "
+           "do, so never drop both on this evidence.")
 NOTE = ("The declared values were run again {count} times for each row with the signals named in `late` {low} to {high} days late and nothing else changed. "
         "All rows and `own` are measured on the same days, each version against its own fixed mix. `left` is `result` as a share of `own`; "
         "`range_90` holds 90% of the versions. It adds no trial: nothing is chosen among them.")
@@ -208,8 +210,10 @@ def answers(found: Mapping) -> list[str]:
             out.append(f"Without {whose} nothing changes: all of {what} is left in every delayed version.")
         else:
             low, high = (f"{x:.0%}" for x in v["left_range_90"])
-            left = f"{v['left']:.0%}" if v["left"] >= 0.005 else "nothing"
-            out.append(f"Without {whose}, {left} of {what} is left (90% of the delayed versions lie between {low} and {high}).")
+            left = f"{v['left']:.0%} of {what} is left" if v["left"] >= 0.005 else f"nothing of {what} is left"
+            if v["left"] >= 1:
+                left = f"{what} is no smaller: {v['left']:.0%} of it is left"
+            out.append(f"Without {whose}, {left} (90% of the delayed versions lie between {low} and {high}).")
     if len(found["signals"]) > MAX_ALONE:
         out.append(f"It reads {len(found['signals'])} signals; each one by itself is only looked at up to {MAX_ALONE}.")
     return out
