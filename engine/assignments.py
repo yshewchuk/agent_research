@@ -39,6 +39,7 @@ REAL_MARKET = "real_market"                          # kinds of funds, and dates
 NEEDS = ("cboe", "events", "orats", "treasury", STOCK_GROUPS, REAL_MARKET)       # what a block may need: a source of series, or these
 COLUMNS = ("order", "file", "role", "store", "set", "seed", "sha256")     # of the list of a round; its factors come after them
 POINTS = "points"                                    # the place in the frame for the lines of the fixed factors
+MARKS = {NEEDS_RECORD[1:-1], NEEDS_WEB[1:-1]}        # for `research agent run`, which takes them out before the agent reads the text
 NAME = re.compile(r"[A-Za-z0-9_-]+")
 PLACE = re.compile(r"\{([A-Za-z0-9_-]+)\}")
 
@@ -146,7 +147,7 @@ def _set(name, about, f: Path) -> AssignmentSet:
                 need(kind in NEEDS, f"{what} needs {kind!r}; it must be one of {', '.join(NEEDS)}")
                 needs[factor, block] = kind
             need(isinstance(words, str) and words.strip(), f"{what} must have words")
-            need(not PLACE.search(words), f"{what} has a place to fill in, which only the frame and the lines may have")
+            need(MARKS.issuperset(PLACE.findall(words)), f"{what} has a place to fill in, which only the frame and the lines may have")
             blocks[factor][block] = words
 
     always = about.get("always") or []
@@ -168,8 +169,7 @@ def _set(name, about, f: Path) -> AssignmentSet:
     if lines:
         need(POINTS in places, f"the frame has no place {{{POINTS}}} for the lines of {', '.join(lines)}")
         need(others[0] or not lines.keys().isdisjoint(always), f"others may not be 0 here: {{{POINTS}}} could stay empty")
-    # the two marks are for `research agent run`, which takes them out before the agent reads the text
-    unknown = sorted(places - set(factors) - ({POINTS} if lines else set()) - {NEEDS_RECORD[1:-1], NEEDS_WEB[1:-1]})
+    unknown = sorted(places - set(factors) - ({POINTS} if lines else set()) - MARKS)
     need(not unknown, f"the frame has the place {', '.join('{' + x + '}' for x in unknown)}, and no factor of that name")
 
     leave_out = []

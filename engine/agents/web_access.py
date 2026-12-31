@@ -1,11 +1,11 @@
 """Sessions that can search and read the web: which ones, how Claude Code is started for them, and what they are told.
 
 Off by default. `web_access_share` in config/agents.yaml is the share of finder sessions that can, drawn as each one
-starts and apart from the draw of fresh_eyes.py; `web_access_developers` lets every developer session. Only a session on
-the owner's own store can (engine/sources.py): on a benchmark the web would give the market away. An assignment with the
-mark {needs_web} always has it. `web_tools` says whose tools do the work: Claude Code's own two, or the engine's
-(tools/web.py), which any provider can use. What a session found there, and what that takes off a result, is in
-engine/sources.py. `report` sets the two sides beside each other.
+starts and apart from the draw of fresh_eyes.py; `web_access_developers` is the same for developers, or true for every one
+of their sessions. Only a session on the owner's own store can (engine/sources.py): on a benchmark the web would give the
+market away. An assignment with the mark {needs_web} always has it. `web_tools` says whose tools do the work: Claude
+Code's own two, or the engine's (tools/web.py), which any provider can use. What a session found there, and what that
+takes off a result, is in engine/sources.py. `report` sets the two sides beside each other.
 """
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ from ..config import Instance
 from ..sources import ENGINE, WEB_TOOLS, engine_web, has_web, read_web, real_store, web_credits
 from ..web_services import KEYS, TAVILY
 from . import AgentError, closed_sites
-from .drawn import DRAWN, SET, Sides, compared, drawn_sessions
+from .drawn import DEVELOPER_ROWS, DRAWN, SET, Sides, compared, drawn_sessions
 from .settings import load_agents_config
 
 SETTINGS = "web_access_developers"
@@ -67,7 +67,7 @@ def choose(inst: Instance, role: str, store: str, wanted: bool | None = None, pr
         raise AgentError("this assignment needs web access ({needs_web}): leave out --no-web-access, or give another assignment")
     if refused and (wanted or needed):
         raise AgentError(("this assignment needs web access ({needs_web}): " if needed else "") + refused[1])
-    share = config.web_access_share if role == "finder" else float(config.web_access_developers)
+    share = config.web_access_share if role == "finder" else config.web_access_developers       # True: all of them
     if wanted is False:
         return {"access": False, "chosen": SET}
     if not (wanted or needed or share):
@@ -76,7 +76,7 @@ def choose(inst: Instance, role: str, store: str, wanted: bool | None = None, pr
         return {"access": False, "chosen": refused[0]}
     if own and not inst.env.get(KEYS[TAVILY]):
         raise AgentError(f"web_tools is engine in config/agents.yaml, but {KEYS[TAVILY]} is not set in {inst.path / '.env'} (docs/web-access.md)")
-    if needed or wanted or role == "developer":
+    if needed or wanted or share is True:
         web = {"access": True, "chosen": ASSIGNMENT if needed else SET if wanted else SETTINGS}
     else:
         web = {"access": random.SystemRandom().random() < share, "chosen": DRAWN, "share": share}
@@ -110,7 +110,13 @@ def log(transcript: Path, closed: Iterable[str]) -> dict:
 
 
 def report(inst: Instance, early: bool = False) -> Iterator[str]:
-    """The command's output, line by line: group figures only."""
+    """The command's output, line by line: group figures only, finders and developers apart."""
+    named = Sides("without web access", "with it")
     yield "Finder sessions drawn at random to work with or without web access"
-    yield from compared(drawn_sessions(inst, "web", has_web), Sides("without web access", "with it"), early,
+    yield from compared(drawn_sessions(inst, "web", has_web), named, early,
                         "None yet. Set web_access_share in config/agents.yaml to draw them (docs/web-access.md).")
+    yield ""
+    yield "Developer sessions drawn at random to work with or without web access"
+    yield from compared(drawn_sessions(inst, "web", has_web, "developer"), named, early,
+                        "None yet. Set web_access_developers in config/agents.yaml to a share, such as 0.5, to draw them "
+                        "(docs/web-access.md).", DEVELOPER_ROWS)

@@ -51,9 +51,9 @@ def add_parsers(sub, add_instance) -> None:
     f.add_argument("--early", action="store_true", help="show the result before there are enough sessions on each side")
     f.set_defaults(func=cmd_agent_fresh_eyes)
 
-    w = asub.add_parser("web-access", help="set the finder sessions drawn to work with web access beside those without it",
-                        description="Compares what finder sessions registered that were drawn at random to work with or without "
-                                    "web access, by model. See docs/web-access.md.")
+    w = asub.add_parser("web-access", help="set the sessions drawn to work with web access beside those without it",
+                        description="Compares what finder sessions registered, and what developer sessions handed in, that were drawn at "
+                                    "random to work with or without web access, by model. See docs/web-access.md.")
     add_instance(w)
     w.add_argument("--early", action="store_true", help="show the result before there are enough sessions on each side")
     w.set_defaults(func=cmd_agent_web_access)
