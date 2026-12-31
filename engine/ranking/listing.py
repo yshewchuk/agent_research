@@ -7,7 +7,7 @@ backtests and strategy verdicts are not read.
 from __future__ import annotations
 
 import math
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 
 from ..config import ConfigError, Instance
@@ -54,6 +54,13 @@ class Ranking:
 def ranking(inst: Instance, store: str, cards_only: bool = False, parallel: int = 1, new_days: bool = True, through=None) -> Ranking:
     """new_days: count what `research signals new-days` has kept of them as well. through: leave out signals that were
     measured on a later day than this one."""
+    cards, values, failed, new = _read(inst, store, cards_only, parallel, new_days, through)
+    belief, settings = believed(inst)
+    return ranked(store, cards, values, failed, belief=belief, settings=settings, new=new)
+
+
+def _read(inst: Instance, store: str, cards_only: bool, parallel: int, new_days: bool, through) -> tuple[list[dict], dict, dict, dict]:
+    """(the store's cards, their values, why some could not be recomputed, what new days have shown of them)."""
     ledger = Ledger(inst.ledger_dir)
     cards = [c for c in ledger.signals() if c.get("store") == store and (through is None or _day(_last_day(c)) <= _day(through))]
     values, failed = {}, {}
@@ -61,9 +68,25 @@ def ranking(inst: Instance, store: str, cards_only: bool = False, parallel: int 
         cap, _ = store_cap(inst, open_storage(inst), store)
         values, filled, failed = development_values(inst, ledger, cards, cap, parallel)
         cards = [filled.get(c["signal_id"], c) for c in cards]
-    new = new_results(ledger.new_days()) if new_days else {}
-    belief, settings = believed(inst)
-    return ranked(store, cards, values, failed, belief=belief, settings=settings, new=new)
+    return cards, values, failed, new_results(ledger.new_days()) if new_days else {}
+
+
+def with_strengths(cards: Sequence[dict], settings: Settings, values: Mapping[str, Values] | None = None,
+                   new: Mapping[str, Result] | None = None) -> tuple[list[Entry], Forecast]:
+    """The signals that have a result with a range, near-copies as one, each with its expected strength."""
+    have = [c for c in cards if not not_beyond(c) and results(c) is not None]
+    entries = [entry(group, values, new) for group in near_copies(have, values or {})]
+    forecast = Forecast([e.pair for e in entries], settings)
+    for i, e in enumerate(entries):
+        e.strength = forecast.strength(i)
+    return entries, forecast
+
+
+def strengths_alone(inst: Instance, store: str, cards_only: bool = False, parallel: int = 1, new_days: bool = True, through=None) -> list[Entry]:
+    """The entries of `ranking` with the same strengths, in no order. The chances and the check of the figures are not worked
+    out: that takes most of a minute and changes no strength."""
+    cards, values, _, new = _read(inst, store, cards_only, parallel, new_days, through)
+    return with_strengths(cards, believed(inst)[1], values, new)[0]
 
 
 @dataclass(frozen=True)
@@ -130,12 +153,10 @@ def ranked(store: str, cards: Sequence[dict], values: dict[str, Values], failed:
            belief: Belief = Belief(), settings: Settings = Settings(), new: dict[str, Result] | None = None) -> Ranking:
     apart = [c for c in cards if not_beyond(c)]
     rest = [c for c in cards if not not_beyond(c)]
-    have = [c for c in rest if results(c) is not None]
-    entries = [entry(group, values, new) for group in near_copies(have, values)]
+    entries, forecast = with_strengths(rest, settings, values, new)
     fit = Fit([e.pair for e in entries], belief)
-    forecast = Forecast([e.pair for e in entries], settings)
     for i, e in enumerate(entries):
-        e.chance, e.strength = fit.chance(i), forecast.strength(i)
+        e.chance = fit.chance(i)
     own = on_the_store(fit)
     made = on_made_up(fit.pairs, seed, belief=belief, settings=settings) if entries else {
         "bands": [], "records": 0, "corners": [], "strengths": [], "strength_corners": [], "by_kind": {}, "apart": []}

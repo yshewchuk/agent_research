@@ -6,7 +6,7 @@ from __future__ import annotations
 from datetime import date, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from . import cli, ledger_copies, paper, paper_page, series
+from . import cli, ledger_copies, paper, paper_page, registered, series
 from .cache import Cache
 from .config import ConfigError, Instance, resolve_instance
 from .curated import load_index
@@ -20,6 +20,9 @@ from .runs import _trading_days, matches_calendar
 from .sessions import EXCHANGE_TZ, last_completed, opens, schedule, sessions_between
 from .storage import open_storage
 from .util import parse_date
+
+
+SCORES = "Strength at registration"
 
 
 def _count(number: int, noun: str) -> str:
@@ -243,6 +246,19 @@ class Daily:
         self.page.field("Last good ledger copy", f"{good[-1].when}, {len(good)} kept {ledger_copies.place(storage)}"
                         if good else "none")
 
+    def score_registered(self, clock):
+        """Check and score what sessions registered and the step after them has left, if the instance asks for it. A process of
+        its own does it, so that this report is written whatever becomes of it."""
+        settings = registered.settings_of(self.inst)
+        if settings is None:
+            return
+        if registered.start(self.inst).wait() not in (0, 1):
+            self.attention.append(f"{SCORES} broke off (see reports/{registered.FOLDER}/log.txt)")
+        counts, given_up = registered.standing(self.inst, settings, clock())
+        self.page.field(SCORES, counts)
+        if given_up:
+            self.attention.append(f"{', '.join(given_up)} not finished after {settings.tries} tries (research score-registered --again)")
+
     def finish(self):
         if self.attention:
             self.page.field("Needs attention", ", ".join(self.attention))
@@ -270,7 +286,8 @@ def run(inst: Instance, *, dry_run=False, clock=paper.now) -> int:
         sources = [f"funds ({cli.funds_source(inst)})", "market days"]
         sources.extend(name for name, _ in update.optional_sources())
         print(f"Dry run through {end}. Would update {', '.join(sources)}, build curated data, "
-              "check data, update paper accounts, write the paper page and copy the ledger. Freshness unchecked.")
+              "check data, update paper accounts, write the paper page and copy the ledger"
+              f"{', then check the new strategies that wait' if update.step(SCORES, lambda: registered.settings_of(inst)) else ''}. Freshness unchecked.")
         if update.attention:
             print(", ".join(update.attention))
         return 1
@@ -280,7 +297,9 @@ def run(inst: Instance, *, dry_run=False, clock=paper.now) -> int:
             update.step("Daily update", lambda: update.run(clock))
             update.step("Ledger copy", lambda: update.copy_ledger(clock))
             update.step("Listing of ledger copies", update.last_copy)
-            return update.finish()
+        # it can take long and has a lock of its own, so the next update or copy need not wait for it
+        update.step(SCORES, lambda: update.score_registered(clock))
+        return update.finish()
     except BlockingIOError:
         print("A daily update or a ledger copy is already running for this instance. Nothing changed.")
         return 1

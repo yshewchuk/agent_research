@@ -279,6 +279,50 @@ does not confirm the first part and does not contradict it. What the strength of
 pairs with the same t the shift is higher for the real one in 80% (76% to 84%) and 77% (74% to 81%) of cases, and against a lucky one in 48% (45% to 51%). That is what it
 is good for: a question about *how* a strategy earns, which the t cannot answer. Once the t is known, a higher strength goes with no better truth inside any kind.
 
+## Strength at registration
+
+With `strength_at_registration` in `config/data.yaml`, the engine keeps what each new signal and strategy is expected to be worth when it is
+new. Without those lines nothing below happens. A trial, a benchmark and a made-up market never do it.
+
+    research score-registered            # now, for all that still waits
+    research score-registered --again    # also those whose check broke off as often as it is tried
+
+`research agent run` starts that command as a process of its own once its session has closed and has registered something. The session's
+result and exit code do not depend on it. `research daily` runs it at its end for what is left, after the copy of the ledger, so a day's last
+lines are in the next copy. One line of the daily report says how many were done in the last 24 hours and how many wait.
+
+What waits is every signal and strategy of the real store registered since the day in the setting, without a line of its own yet:
+
+- **A strategy** first goes through gates 1 to 5, as with `research evaluate --no-holdout`. The final test is never opened from here, whatever
+  the gates find. One that was evaluated before is not evaluated again, since that would end its paper account. Where no fault was found, a
+  [paper account](paper-trading.md#following-a-strategy-without-approving-it) starts, unless there was one before. Then its figure is worked out by the list above, as with
+  `--cards-only`: near-copies among the strategies are not looked for.
+- **A signal** was measured on its unseen years when it was registered. Its [expected strength](ranking.md) is worked out from the cards alone.
+
+Each gets one line in `strengths/log.jsonl` in the ledger, which is never changed:
+
+| | |
+|---|---|
+| `strength`, `range_90` | the figure and its range: a yearly return for a strategy (0.01 is one point), t a year for a signal |
+| `chance_above_zero` | the chance that goes with that range, if the settings are right. It is not the chance that a signal is real |
+| `parts` | what the figure is made of: for a strategy the parts of the formula, for a signal its searched and unseen years |
+| `why_none` | why there is no figure: a fault, or a result that cannot be read |
+| `registered`, `written` | when it was registered, and when the figure was worked out |
+| `engine_commit`, `engine_modified`, `settings` | the engine and the settings of the ranking it was made with |
+| `evaluation_id`, `weaknesses`, `paper` | for a strategy: the evaluation behind the figure, what it found, and what became of the paper account |
+
+The lines are for the owner only. No agent tool returns them or says that there are any. Developers do see the verdict and the weaknesses of an
+evaluated strategy, as they always have, and now they see them sooner.
+
+**One at a time.** An instance has one such step at work, and a session that closes meanwhile leaves its strategies to it. Before each check
+there must be `least_free_gb` of free memory and at most `most_load` for each processor. After `wait_minutes` without that, the rest is left to
+the next step. A check that breaks off leaves no evaluation and is tried again by the next step. After `tries` of them the daily report names
+the strategy. What the step said is in `reports/strength_at_registration/log.txt`.
+
+**Time.** A daily strategy on a made-up market of 13 years and four funds took two minutes, at low priority on 12 processors with a load of 14,
+nearly all of it for the gates. A five-minute strategy takes [five to seven](evaluation.md#five-minute-strategies). The figures themselves took
+less than a second beside 300 signals.
+
 ## The settings
 
 They are under `strategy_ranking` in `config/data.yaml`. The defaults come from made-up records (`tests/study_rank_strategies.py defaults`), in

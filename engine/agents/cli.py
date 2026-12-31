@@ -272,6 +272,8 @@ def cmd_agent_run(args) -> int:
     except KeyboardInterrupt:
         print("interrupted: the agent was stopped, its run ended and its folders removed", file=sys.stderr)
         return 130
+    from ..registered import hand_over
+    hand_over(inst, summary)                 # the session has closed; nothing of this reaches it
     head = (f"Run {summary['run']} {summary['ended']}: {summary.get('turns')} turns, "
             f"{(summary.get('tool_calls') or {}).get('total', 0)} tool calls, {summary.get('trials', 0)} trials, ")
     if args.role == "evaluator":

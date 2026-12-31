@@ -315,7 +315,7 @@ def test_the_signals_new_days_count_only_where_no_final_test_can_reach_them(worl
     world.ledger.write_signal({k: v for k, v in card(1).items() if k != "signal_id"}, "def signal(data): return 1")
     add(world, signals=["sig-0001"])
     asked = []
-    monkeypatch.setattr(listing, "ranking", lambda inst, store, cards_only, parallel, new_days, through, real=listing.ranking: (
+    monkeypatch.setattr(listing, "strengths_alone", lambda inst, store, cards_only, parallel, new_days, through, real=listing.strengths_alone: (
         asked.append(new_days), real(inst, store, cards_only, parallel, new_days, through))[1])
     first = next_session(HOLDOUT + timedelta(days=10))
     world.ledger.add_new_days([{"signal_id": "sig-0001", "first_day": str(first), "average_day": 0.9, "range_90": [0.8, 1.0], "days": 250}])
@@ -354,7 +354,7 @@ def test_a_signal_measured_after_the_cap_says_nothing_of_a_strategy(world):
     signal(2, duplicate_of="sig-0001", unseen=later)
     signal(3, symbol="BBB", unseen=later)
     assert text(world, cards_only=True) == before
-    assert listing.ranking(world.inst, "curated", True).entries[0].strength.expected > 1          # and they would have changed it
+    assert max(e.strength.expected for e in listing.strengths_alone(world.inst, "curated", True)) > 1          # and they would have changed it
 
 
 # ---------- the expected result ----------
