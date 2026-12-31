@@ -176,6 +176,19 @@ def _backtest(env, make, claim: str, shows: bool = False) -> dict | None:
         "figures": figures, "evidence": {"share": share}}}}
 
 
+def rule_of(env, claim: str, used: list[str]):
+    """maker(setting, change): the rule that reads these signals, with its values changed where asked (engine/tools/time_shift.py)."""
+    z = sum(np.copysign(1.0, env.signal_map[k].early_corr) * _norm_dev(env.sig_arrays[k]) for k in used)
+
+    def maker(p, change=None):
+        read = change({"z": z})["z"] if change else z
+        if claim == LOWER_RISK:
+            return lambda: _SmoothRiskSource(read, env.target, 1.0, base=p[1], scale=p[0], band=0.18)
+        return lambda: _BandSource(read, env.target, 1.0, enter=p[0], exit_=-p[0], weight=p[1])
+
+    return maker
+
+
 def _developer(env, rng, claim: str | None = None, gates: bool = False) -> dict | None:
     """One session: versions of a strategy with settings drawn at random, the one with the best t handed in for its job.
     `claim`: the job, drawn at random by default. `gates`: with an evaluation of gates 1 to 5 that varies its settings."""
@@ -184,13 +197,7 @@ def _developer(env, rng, claim: str | None = None, gates: bool = False) -> dict 
     drawn = str(rng.choice([RETURN, LOWER_RISK, STEADY, FALLING], p=[0.45, 0.25, 0.2, 0.1]))
     claim = claim or drawn
     used = swings[:1] if claim == LOWER_RISK else [str(k) for k in rng.permutation(returns)[:rng.integers(1, len(returns) + 1)]]
-    z = sum(np.copysign(1.0, env.signal_map[k].early_corr) * _norm_dev(env.sig_arrays[k]) for k in used)
-
-    def maker(p):
-        if claim == LOWER_RISK:
-            return lambda: _SmoothRiskSource(z, env.target, 1.0, base=p[1], scale=p[0], band=0.18)
-        return lambda: _BandSource(z, env.target, 1.0, enter=p[0], exit_=-p[0], weight=p[1])
-
+    maker = rule_of(env, claim, used)
     best, tries = None, int(rng.integers(2, 9))
     for _ in range(tries):
         p = (rng.uniform(0.3, 0.7), rng.uniform(0.5, 0.75)) if claim == LOWER_RISK else (rng.uniform(0.05, 0.8), rng.uniform(0.5, 0.95))
@@ -200,7 +207,7 @@ def _developer(env, rng, claim: str | None = None, gates: bool = False) -> dict 
     if best is None:
         return None
     if gates:
-        return {"claim": claim, "signals": sorted(used), "tries": tries, "development": best["development"], "evaluation": _evaluation(
+        return {"claim": claim, "signals": sorted(used), "p": best["p"], "tries": tries, "development": best["development"], "evaluation": _evaluation(
             env, claim, maker, best["p"], tries), "later": float(_eval_source_unseen(env, maker(best["p"]), claim)["measure"])}
     best.update(_backtest(env, maker(best["p"]), claim, shows=True))
     best["development"]["nearby_parameters"] = [

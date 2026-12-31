@@ -70,7 +70,7 @@ class Work:
         if self.allowed is None:
             return make, None
         funds = FundRecord(self.allowed)
-        return (lambda params: funds.guard(make(params))), funds
+        return (lambda *given: funds.guard(make(*given))), funds
 
 
 class Processes:

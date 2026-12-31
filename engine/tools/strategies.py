@@ -325,7 +325,7 @@ def _factory(ctx: RunContext, code: str, inputs: SimInputs, signals: dict, funds
     make, declared = sandbox_factory(ctx.runner, code, inputs.market, signals, tag=ctx.run_id, on_start=_started(ctx))
     if funds is None:
         return make, declared
-    return (lambda params: funds.guard(make(params))), declared
+    return (lambda *given: funds.guard(make(*given))), declared
 
 
 def _apart(ctx: RunContext, code: str, inputs: SimInputs, signals: dict, funds: FundRecord | None):
