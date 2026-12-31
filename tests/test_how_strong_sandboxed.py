@@ -6,6 +6,7 @@ import json
 import re
 
 import pytest
+import yaml
 
 from engine import registered, tools
 from engine.agents import launcher
@@ -102,8 +103,26 @@ def test_a_backtest_shows_the_figure_that_the_owner_gets(made):
     assert [found["expected_from_here"]["expected"], *found["expected_from_here"]["range_90"]] == pytest.approx([row["strength"], *row["range_90"]], abs=2e-3)
 
 
+def test_an_opened_final_test_changes_nothing_in_a_backtest_of_the_same_strategy(made):
+    inst, ledger, _ = made
+    code, (spec,) = GOOD.replace("sig-0001", "sig-0321"), ledger.strategies()
+
+    def shown() -> str:
+        run = start_run(inst, open_storage(inst), "developer", "curated")["id"]
+        found = tools.run_research_backtest(inst, run, {"code": code})["result"]
+        end_run(inst, run)
+        return json.dumps(found["expected_from_here"])
+
+    before = shown()
+    ledger.record_holdout_release({"checksum": spec["checksum"], "strategy_id": spec["strategy_id"], "signals": spec["signals"]})
+    assert '"expected"' in before and shown() == before
+
+
 def test_every_claim_has_its_figure(made):
     inst, *_ = made
+    # this store has no such funds as the template's plain mix, without which steady growth has no measure
+    settings = yaml.safe_load((inst.config_dir / "evaluation.yaml").read_text())
+    set_config(inst, "evaluation", steady_growth={**settings["steady_growth"], "plain_mix": {"EQ": 0.6, "BD": 0.4}})
     run = start_run(inst, open_storage(inst), "developer", "curated")["id"]
     for claim in (LOWER_RISK, STEADY, FALLING):
         shown = tools.run_research_backtest(inst, run, {"code": GOOD.replace("sig-0001", "sig-0321"), "claim": claim})["result"]["expected_from_here"]
