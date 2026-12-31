@@ -9,9 +9,12 @@ handed in, under `features`. It is for the owner: no tool shows it, and the sess
 """
 from __future__ import annotations
 
+import contextlib
 from collections import Counter
 
-from ..config import Instance
+import yaml
+
+from ..config import ConfigError, Instance
 from ..intraday import TRACK
 from ..ledger import Ledger
 from ..sources import real_store
@@ -22,9 +25,17 @@ DAILY_ONLY = ("backtest_time_shift",)          # not offered on five-minute bars
 
 
 def _shares(inst: Instance, role: str, store: str) -> dict[str, float]:
-    if role != "developer" or not real_store(inst, store):
+    shares = load_agents_config(inst).developer_features if role == "developer" else {}
+    if not shares or not real_store(inst, store):
         return {}
-    return {name: share for name, share in load_agents_config(inst).developer_features.items() if store != TRACK or name not in DAILY_ONLY}
+    return {name: share for name, share in shares.items() if store != TRACK or name not in DAILY_ONLY}
+
+
+def _on_a_page(inst: Instance, store: str) -> dict[str, float]:
+    """`_shares` for an owner's page. A mistake in agents.yaml is left for the start of a session to report."""
+    with contextlib.suppress(ConfigError, yaml.YAMLError):
+        return _shares(inst, "developer", store)
+    return {}
 
 
 def choose(inst: Instance, role: str, store: str) -> dict | None:
@@ -35,12 +46,12 @@ def choose(inst: Instance, role: str, store: str) -> dict | None:
 
 def for_every_session(inst: Instance, store: str) -> dict:
     """The features as each developer session on the store has them at the least, whatever it draws."""
-    return {name: {"setting": FEATURES[name][share < 1]} for name, share in _shares(inst, "developer", store).items()}
+    return {name: {"setting": FEATURES[name][share < 1]} for name, share in _on_a_page(inst, store).items()}
 
 
 def may_draw_strength(inst: Instance, store: str) -> bool:
     """Whether some developer sessions on the store choose signals by strength, and others do not."""
-    return 0 < _shares(inst, "developer", store).get("strategy_signals", 0) < 1
+    return 0 < _on_a_page(inst, store).get("strategy_signals", 0) < 1
 
 
 def had(features: dict) -> dict[str, bool]:

@@ -395,8 +395,8 @@ def test_the_evaluation_repeats_both_checks_with_their_own_failure_categories(in
     import engine.runs as runs
     reads, first = [], runs._research_file
 
-    def changing(inst):
-        settings, raw = first(inst)
+    def changing(inst, drawn=None):
+        settings, raw = first(inst, drawn)
         reads.append(1)
         return (settings if len(reads) == 1 else dict(settings, strategy_funds_from_signals=False)), raw
     monkeypatch.setattr(runs, "_research_file", changing)

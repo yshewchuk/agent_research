@@ -1,7 +1,6 @@
 """What one run produced and the current release setting for the next evaluator."""
 from __future__ import annotations
 
-import contextlib
 import json
 import shlex
 
@@ -632,10 +631,8 @@ def _next(page, inst, run, ids, held=None, rule=None):
     page.section("What comes next")
     refused = ", ".join(f"`{sid}` ({confirmation.status_text(found)}{f', {confirmation.strength_text(rule, sid)}' if rule else ''})"
                         for sid, found in (held or {}).items())
-    more = ""
-    with contextlib.suppress(ConfigError):
-        if features.may_draw_strength(inst, run["store"]):
-            more = " A session that draws `strategy_signals` may read others too, for their expected strength."
+    more = (" A session that draws `strategy_signals` may read others too, for their expected strength."
+            if features.may_draw_strength(inst, run["store"]) else "")
     if run["store"] == intraday.TRACK and run["role"] == "finder":
         if rule:
             page.line(f"With `developer_intraday_open.md` a developer may read {confirmation.may_read(rule)}."

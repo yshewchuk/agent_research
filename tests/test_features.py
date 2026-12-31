@@ -6,7 +6,7 @@ from datetime import date
 
 import pytest
 
-from engine import tools
+from engine import cli, runs, tools
 from engine.agents import AgentError, features, launcher, strength_texts, web_access
 from engine.agents.features import choose, counts, for_every_session, had
 from engine.agents.settings import FEATURES, load_agents_config
@@ -190,7 +190,7 @@ def test_a_five_minute_developer_is_told_of_work_on_a_signal_that_only_strength_
 
 # ---------- the owner's pages ----------
 
-def test_the_finders_page_offers_what_every_session_may_read(tmp_path):
+def test_the_finders_page_offers_what_every_session_may_read(tmp_path, monkeypatch):
     inst = instance(tmp_path / "inst", enabled=False, table=False)
     made = MadeUp(inst, "curated", early="2020-01-01", late="2020-06-01")
     finder = start_run(inst, open_storage(inst), "finder", "curated")["id"]
@@ -202,6 +202,8 @@ def test_the_finders_page_offers_what_every_session_may_read(tmp_path):
         assert main(["handoff", "--instance", str(inst.path), "--run", finder]) == 0
         return (inst.reports_dir / f"handoffs/{finder}.md").read_text().split("What comes next")[1]
 
+    for module in (cli, runs):                                   # with the shares set, the page still needs no data
+        monkeypatch.setattr(module, "open_storage", lambda *_: pytest.fail("the page reached the data"))
     before = page()
     assert f"--signal {held}" in before and f"--signal {weak}" not in before and more not in before
     for line in ("confirmed", "strength"):                       # a part of the sessions: only what the others may read as well
@@ -217,6 +219,11 @@ def test_the_finders_page_offers_what_every_session_may_read(tmp_path):
     shares(inst, strategy_signals=1)
     assert page() == by_file
     assert for_every_session(inst, "disguised") == {} and not features.may_draw_strength(inst, "disguised")
+    # a mistake in agents.yaml, which the start of a session reports, leaves the page as research.yaml has it
+    set_config(inst, "agents", work_dir="not/absolute")
+    assert page() == before
+    (inst.config_dir / "agents.yaml").write_text("developer_features: [")
+    assert page() == before
 
 
 def test_the_web_command_counts_the_sessions_of_each_draw(tmp_path, capsys):
