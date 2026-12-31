@@ -60,3 +60,7 @@ source_discount: 2
 #   backtest_details: 0.5
 #   backtest_time_shift: 0.5
 #   strategy_signals: 0.5          # the share that chooses signals by strength; least_strength stays in research.yaml
+#   strength_shown: 0.5
+# The same for finder sessions.
+# finder_features:
+#   held_up_shown: 0.5

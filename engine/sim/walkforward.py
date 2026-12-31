@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Mapping
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, replace
+from functools import partial
 from itertools import product
 from numbers import Integral
 
@@ -103,6 +104,11 @@ def _run(inputs: Inputs, make_source: SourceFactory, options: dict, params: Para
 def _stats(*task) -> dict:
     """Only the statistics are kept of a run, never all the bar matrices."""
     return stats(_run(*task))
+
+
+def _stats_and(measure: Callable, inputs: Inputs, make_source: SourceFactory, *task) -> tuple[dict, object]:
+    run = _run(inputs, make_source, *task)
+    return stats(run), measure(run, inputs)
 
 
 def _sharpe(*task) -> float | None:
@@ -256,18 +262,22 @@ def neighbours(declared: Params) -> list[dict]:
 
 def nearby_parameters(inputs: Inputs, make_source: SourceFactory, declared: Params, *, starting_cash: float,
                       max_orders_per_week: int | None = None, parallel: int = 1, start: int = 0,
-                      schedule=None, placement_bars=None, apart: Callable | None = None) -> Nearby:
+                      schedule=None, placement_bars=None, apart: Callable | None = None, measure: Callable | None = None) -> Nearby:
     """Full-period results from `start`, the strategy's first measured bar. Skip repeats and
     changes that round back to the declared value.
-    A value that breaks an account rule gets `breach` (bar, rule, detail) and no statistics."""
+    A value that breaks an account rule gets `breach` (bar, rule, detail) and no statistics.
+    `measure(run, inputs)`: what else is kept of each run that breaks none, as `measured`. It must not raise."""
     rows = neighbours(declared)
     options = dict(starting_cash=starting_cash, max_orders_per_week=max_orders_per_week, schedule=schedule,
                    placement_bars=placement_bars)
     with Pool(inputs, make_source, parallel, apart) as pool:
-        futures = [pool.submit(_stats, options, row["params"], start) for row in rows]
+        task = _stats if measure is None else partial(_stats_and, measure)
+        futures = [pool.submit(task, options, row["params"], start) for row in rows]
         for row, future in zip(rows, futures):
             try:
                 row["stats"] = future.result()
+                if measure is not None:
+                    row["stats"], row["measured"] = row["stats"]
             except RuleBreach as exc:
                 # a nearby value that breaks an account rule is a result about the neighbourhood
                 row["stats"] = None

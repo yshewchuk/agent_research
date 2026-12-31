@@ -463,23 +463,26 @@ Both are in the trial's record too. `search_ledger` leaves `what_it_did` out of 
 
 ### Features for a share of the sessions
 
-The lines `backtest_details`, `backtest_time_shift` and [`strategy_signals`](ranking.md#choosing-signals-by-strength) of `config/research.yaml` hold for every
-developer run or for none. `developer_features` in `config/agents.yaml` gives each to a share of the sessions instead, so that sessions with and
-without it can be compared later:
+The lines `backtest_details`, `backtest_time_shift`, [`strategy_signals`](ranking.md#choosing-signals-by-strength) and [`strength_shown`](ranking-strategies.md#the-figure-that-developers-see)
+of `config/research.yaml` hold for every developer run or for none, and [`held_up_shown`](ranking.md#what-finders-are-told-of-earlier-signals) for every finder run.
+`developer_features` and `finder_features` in `config/agents.yaml` give each to a share of the sessions instead, so that sessions with and without it can be compared later:
 
     developer_features:
       backtest_details: 0.5
       backtest_time_shift: 0.5
       strategy_signals: 0.5          # the share that chooses signals by strength
+      strength_shown: 0.5
+    finder_features:
+      held_up_shown: 0.5
 
-- `research agent run` draws for each developer session as it starts, each feature by itself, from 0 (none) to 1 (all). A feature that is named goes by its share,
+- `research agent run` draws for each such session as it starts, each feature by itself, from 0 (none) to 1 (all). A feature that is named goes by its share,
   whatever `research.yaml` says; one that is not named stays as that file says. `least_strength` always comes from there.
 - **On the instance's own store only** (`curated` or `intraday` of a `research` instance). Trials, benchmarks, made-up markets and `research run start` go by
   `research.yaml` alone.
 - What was drawn takes the place of the file's line in the settings that the run keeps. So texts, tools and replies are those of a run started with that line.
-- **The record.** The run record, the session's summary and the strategies it hands in have `features`: for each feature its `setting` (the line as it held
+- **The record.** The run record, the session's summary and the strategies or signals it hands in have `features`: for each feature its `setting` (the line as it held
   for the session), `chosen: drawn` and the `share`. No tool shows it, and the session is not told. The handoff page names it, and `research agent web-access` counts the
-  sessions on each side on its last line. Nothing compares their results yet.
+  sessions on each side on its last lines. Nothing compares their results yet.
 - **Afterwards.** A strategy is judged by what its own session was allowed, which stands in its `spec.json` ([ranking.md](ranking.md#choosing-signals-by-strength)):
   one on an unconfirmed signal is checked, ranked, followed on paper and compared like any other where `research.yaml` says `confirmed`. A later
   session goes by its own settings. One that reads confirmed signals only sees such a strategy on the record and cannot read its unconfirmed signal itself.
@@ -488,7 +491,8 @@ without it can be compared later:
 
 ### The outlook
 
-The backtest's reply ends with `outlook` (`engine/tools/outlook.py`): how the evaluator will
+The backtest's reply ends with `outlook` (`engine/tools/outlook.py`), and in some sessions with
+[what to expect of the strategy from here](ranking-strategies.md#the-figure-that-developers-see) after it: how the evaluator will
 measure the full-period run at the declared values at its screen and evidence check (gates 4
 and 5 in `docs/evaluation.md`), and whether the strategy's family has a test left (gate 6). It is worked out on the trusted side from the
 simulation the backtest already made, by the functions the gates themselves call

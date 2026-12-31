@@ -14,7 +14,9 @@ always sees the record, since there is nothing to leave out yet.
 `data.signal(...)` reads only those, and a signal is compared only with those in what `test_signal` and
 `register_signal` say. Another session's id is refused in the words used for an unknown one. Its prompt says so after
 the assignment, in two sentences: earlier sessions have worked on the store, and it does not see their work. One
-thing shows: signals are numbered through, so the id of its first signal tells roughly how many there are.
+thing shows: signals are numbered through, so the id of its first signal tells roughly how many there are. Where
+[`held_up_shown`](ranking.md#what-finders-are-told-of-earlier-signals) is on, such a session is also told how many earlier signals of
+a kind held up. That names no fund, theme or signal.
 
 **Assignments that need the record.** One that asks for signals to add to known ones holds the line `{needs_record}`.
 The line is taken out before the agent reads the text. With `--fresh-eyes` such an assignment is refused before anything
