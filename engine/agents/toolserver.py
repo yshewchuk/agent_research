@@ -62,7 +62,7 @@ from ..runner import MAX_CELLS, MAX_SERIES, MAX_TEXT
 from ..sandbox.study import MAX_PERIODS, MAX_TRIED, MAX_TRIED_INTRADAY
 from ..sources import ENGINE_WEB_TOOLS, MAX_QUOTE, MAX_TITLE, MAX_URL, ORIGINS, engine_web, has_web
 from ..sources import MAX_SOURCES as MAX_WEB_SOURCES
-from ..tools import MAX_FREE_FORM, call_tool, stock_groups, tools_for, web
+from ..tools import MAX_FREE_FORM, call_tool, stock_groups, time_shift, tools_for, web
 from ..tools.beyond import MAX_BEYOND
 from ..tools.common import MAX_CODE_BYTES, json_safe, submitted_code
 from ..tools.exploring import MAX_SIGNALS_READ
@@ -860,6 +860,10 @@ def tool_definitions(role: str, store: str | None = None, record: dict | None = 
             elif name == "register_signal":
                 schema = deepcopy(schema)
                 schema["properties"]["predicts"] = _text("What it predicts and over which window.", 500)
+        if name == "run_research_backtest" and store != TRACK and settings.get(time_shift.SETTING):
+            description += time_shift.OFFERED
+            schema = deepcopy(schema)
+            schema["properties"]["time_shift"] = time_shift.FIELD
         if rule:                                         # signals are chosen by strength in this run
             description = strength_texts.by_strength(description, rule["least_strength"])
             schema = _by_strength(schema, rule["least_strength"])

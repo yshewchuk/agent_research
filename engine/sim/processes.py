@@ -43,13 +43,20 @@ from typing import BinaryIO
 
 from engine.runner import REPO_ROOT, Runner, RunnerError
 from .accounting import Inputs
-from .decisions import SourceFactory
+from .decisions import Params, SourceFactory
 from .funds import FundRecord
 from .sandboxed import sandbox_factory
 
 COMMAND = (sys.executable, "-m", "engine.sim.processes")
 STOP_SECONDS = 10.0          # what a simulation that is told to stop gets to end its sandbox before it is killed
 ENDED = "an engine process that ran a simulation ended early, perhaps for lack of memory; it says nothing about the strategy"
+
+
+def changeable(factory: Callable[[Mapping], tuple[SourceFactory, Params]], signals: Mapping) -> tuple[Callable, Params]:
+    """What `factory(signals)` gives, (make_source, declared), where make_source(params, change) starts a source with the values
+    change(signals) under the same names. For runs that ask what the signals are worth (engine/tools/time_shift.py)."""
+    plain, declared = factory(signals)
+    return (lambda params, change=None: (plain if change is None else factory(change(signals))[0])(params)), declared
 
 
 @dataclass(frozen=True)
@@ -65,12 +72,12 @@ class Work:
     allowed: frozenset[str] | None = None
 
     def sources(self, on_start: Callable[[], None]) -> tuple[SourceFactory, FundRecord | None]:
-        make, _declared = sandbox_factory(self.runner, self.code, self.inputs.market, self.signals, tag=self.tag,
-                                          on_start=on_start)
+        make, _declared = changeable(lambda signals: sandbox_factory(self.runner, self.code, self.inputs.market, signals, tag=self.tag,
+                                                                     on_start=on_start), self.signals)
         if self.allowed is None:
             return make, None
         funds = FundRecord(self.allowed)
-        return (lambda params: funds.guard(make(params))), funds
+        return (lambda *given: funds.guard(make(*given))), funds
 
 
 class Processes:
