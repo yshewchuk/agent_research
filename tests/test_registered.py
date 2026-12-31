@@ -4,6 +4,7 @@ import dataclasses
 import json
 import re
 import sys
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -216,7 +217,8 @@ def test_it_waits_a_while_for_room(step, monkeypatch):
         slept.append(seconds)
         step.free = 9.0
 
-    monkeypatch.setattr(registered.time, "sleep", sleep)
+    # the step's own clock alone: subprocess waits for a slow git with time.sleep too
+    monkeypatch.setattr(registered, "time", SimpleNamespace(monotonic=time.monotonic, sleep=sleep))
     settings = dataclasses.replace(settings_of(step.inst), wait_minutes=5)
     assert registered.run(step.inst, settings, step.said.append) and slept == [registered.LOOK_AGAIN]
 
