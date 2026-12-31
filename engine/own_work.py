@@ -14,7 +14,7 @@ from .ledger import Ledger, LedgerError, _run_of_trial
 # what a finder's tools write, and code by its content hash. Anything else that is not below is refused, so that a
 # tool which comes to read more of the ledger fails here and does not show it
 PASSED_ON = ("append_trial", "write_run", "write_signal", "write_nothing_found", "write_tool_request", "read_code")
-OWNERS_ONLY = ("fresh_eyes", "told", "web")      # on a card, never in a reply
+OWNERS_ONLY = ("fresh_eyes", "told", "web", "features")      # on a card, never in a reply
 
 
 def sees_record(run: Mapping) -> bool:

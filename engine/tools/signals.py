@@ -48,6 +48,7 @@ from ..sim.funds import inverse_in_store
 from ..sizes import move_and_cost, without_costs
 from . import beyond
 from .common import MAX_FREE_FORM, Inputs, Rejected, Reply, json_safe, no_later, static_check
+from .how_strong import EARLIER, earlier
 from .kept_values import KeptValues
 from .stock_groups import definitions
 from .universe import store_names
@@ -483,6 +484,8 @@ def test_signal(ctx: RunContext, args: dict) -> Reply:
     result = {**({"measurements": in_short(told)} if short else
                  {"outcome": outcome, "baseline": baseline_name(spec), "bars": len(market), "measurements": displayed(told)}),
               "free_form": free_form, "trials_counted": counted}
+    if (sets := earlier(ctx, outcome, m)) is not None:
+        result[EARLIER] = record[EARLIER] = sets
     if read:
         result["series_read"] = read
     floor = ctx.settings["min_independent_windows"]
@@ -826,6 +829,8 @@ def register_signal(ctx: RunContext, args: dict) -> Reply:
     if drawn := [key for key in ("fresh_eyes", "web") if ctx.record.get(key)]:
         compared = _for_the_comparison(ctx, trial, values)
         fields.update({key: {**ctx.record[key], **compared} for key in drawn})
+    if drew := ctx.record.get("features"):       # for the owner as well
+        fields["features"] = drew
     if declared:
         fields["web"].update(declared)
     if idea:

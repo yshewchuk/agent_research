@@ -3,13 +3,16 @@ from __future__ import annotations
 
 import time
 from dataclasses import replace
+from functools import partial
 
 import numpy as np
 
 from ..config import ConfigError
 from ..gates import claims
+from ..gates.core import Timing
 from ..gates.edge import Edge
 from ..gates.outlook import DevelopmentEdge, development_edge
+from ..gates.part_of_stress import measured_nearby, strategy_of
 from ..gates.settings import default_settings, for_sessions
 from ..sim.accounting import RuleBreach, simulate
 from ..sim.decisions import close_source
@@ -19,6 +22,8 @@ from ..sim.time_of_day import buy_hold, session_returns
 from ..sim.walkforward import Pool, chain_frames, nearby_parameters, neighbours, session_windows, walk_forward_sessions
 from .beside_mix import CHAINED, by_year, one_block, or_unavailable, row, view
 from .common import Rejected, Reply
+from .how_strong import FROM_HERE, from_here
+from .how_strong import STRENGTH as STRENGTH_SHOWN
 from .strategies import (HEADLINE, MAX_GRID_POINTS, Prepared, _breach, _distinct_points, _factory, _funds_record,
                          _funds_refused, _time_shift, account, execution)
 from .time_shift import MOVES, alone
@@ -35,7 +40,8 @@ def _headline(report):
     return {k: report[k] for k in METRICS if k in report}
 
 
-def _budget(market, p, windows, grid, points):
+def _budget(market, p, windows, grid, points) -> int:
+    """How many more full runs fit in the limit beside the backtest's own simulations, which are refused where they do not fit."""
     bars = p.schedule.resolve(market, p.start)
     # Full, three stresses, each neighbour, disjoint tests, and the longest
     # expanding training prefix per grid point.
@@ -55,6 +61,7 @@ def _budget(market, p, windows, grid, points):
         raise Rejected("simulation_limit", f"this backtest budgets {total} scheduled decisions across all "
                        f"simulations, above the limit of {MAX_DECISIONS}. With this schedule, {advice}. "
                        + alternative)
+    return (MAX_DECISIONS - total) // len(bars)
 
 
 def _workload(market, run):
@@ -177,7 +184,7 @@ def backtest(ctx, code: str, p: Prepared, grid, apart=None, shift: bool = False)
                        f"Walk-forward needs more than {train} sessions for training and a test.")
     windows = session_windows(m, p.start, train, test, gap)
     points = _distinct_points(p.declared, grid)
-    _budget(m, p, windows, grid, points)
+    room = _budget(m, p, windows, grid, points)
     parallel = ctx.runner.config.parallel
     make_source, declared = _factory(ctx, code, inputs, p.signals, p.funds)
     timing = execution(ctx, p.schedule)
@@ -202,14 +209,18 @@ def backtest(ctx, code: str, p: Prepared, grid, apart=None, shift: bool = False)
         raise Rejected("constraints", f"rule broken {where} at {m.label(exc.bar)}: {exc.rule}: {exc.detail[:300]}",
                        record=dict(record, breach=_breach(m, exc))) from None
 
-    near = nearby_parameters(inputs, make_source, declared, parallel=parallel, start=p.start, apart=apart, **options)
-    _funds_refused(p.funds, record)
     judged = _settings(ctx)
 
     def measured(run) -> DevelopmentEdge:
         return development_edge(run, inputs, starting_cash=local["starting_cash"], settings=judged)
 
-    dev = measured(full)
+    dev, strategy = measured(full), None
+    if ctx.settings.get(STRENGTH_SHOWN):
+        strategy = strategy_of(full, dev.block, claim=claims.RETURN, declared=declared, settings=judged, starting_cash=local["starting_cash"],
+                               benchmark_fund=local["benchmark_fund"], timing=Timing(p.schedule, timing["placement_bars"]))
+    near = nearby_parameters(inputs, make_source, declared, parallel=parallel, start=p.start, apart=apart,
+                             measure=strategy and partial(measured_nearby, strategy), **options)
+    _funds_refused(p.funds, record)
     stress = _stress(inputs, make_source, declared, options, judged, parallel, full, dev, apart)
     _funds_refused(p.funds, record)
     try:
@@ -262,4 +273,13 @@ def backtest(ctx, code: str, p: Prepared, grid, apart=None, shift: bool = False)
         clock = time.perf_counter()
         result["time_shift"] = _late(ctx, p, inputs, make_source, judged, options, parallel, apart)
         record["time_shift_seconds"] = round(time.perf_counter() - clock, 3)
+    if strategy is not None:
+        clock = time.perf_counter()
+
+        def figures() -> dict:
+            return strategy.judge.figures(claims.compare(full, dev.mix, dev.block, judged), full, dev.mix, inputs, dev.block)
+
+        with Pool(inputs, make_source, parallel, apart) as pool:
+            result[FROM_HERE] = from_here(ctx, strategy, full, figures, result, near.rows, points, pool.submit, room)
+        record["from_here_seconds"] = round(time.perf_counter() - clock, 3)
     return Reply(result=result, trials=points, record=record)

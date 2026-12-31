@@ -1,13 +1,14 @@
 """`research strategies rank`: the owner's list of what each strategy is expected to earn from here, one for each job.
 
-Owner only and read-only: no agent tool shows it, no gate reads it and it decides nothing. It counts how much was tried
-against a strategy, which no agent is ever told. strategy_model.py has the formula, strategy_evidence.py what is read
-and why the years of a final test stay unread, docs/ranking-strategies.md the explanation for the owner.
+Owner only and read-only: no agent tool shows it, no gate reads it and it decides nothing. strategy_model.py has the
+formula, strategy_evidence.py what is read and why the years of a final test stay unread, docs/ranking-strategies.md the
+explanation for the owner. A developer session can be shown the figure of a strategy, without its place and without
+anything of the unseen years (for_developers.py).
 """
 from __future__ import annotations
 
 import math
-from collections.abc import Collection, Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, fields
 
 from ..config import ConfigError, Instance
@@ -17,6 +18,7 @@ from ..gates.whole_day import SPREADS
 from ..ledger import Ledger
 from ..paper import Account, accounts
 from ..similar import HOLDING_OVERLAP, _groups, _replay
+from .evidence import Entry
 from .kept_runs import holdings_and_worst_day
 from .listing import _line, strengths_alone
 from .model import RETURN as RETURNS
@@ -183,8 +185,12 @@ def figures_count(trust: tuple[float, float, float, float] | None) -> bool:
 def support(inst: Instance, store: str, cards_only: bool, parallel: int, new_days: bool, cap) -> dict[str, tuple[str, str, float]]:
     """{signal id: (its first near-copy's number, "return" or "risk", expected strength in t a year)}, from the signals that
     were measured on no later day than `cap`: a later one was measured on the sealed years of a strategy with that cap."""
+    return by_signal(strengths_alone(inst, store, cards_only, parallel, new_days, through=cap))
+
+
+def by_signal(entries: Iterable[Entry]) -> dict[str, tuple[str, str, float]]:
     return {card["signal_id"]: (e.signal_id, "return" if family(e.pair.kind) == RETURNS else "risk", e.strength.expected)
-            for e in strengths_alone(inst, store, cards_only, parallel, new_days, through=cap) for card in e.cards}
+            for e in entries for card in e.cards}
 
 
 def add_support(s: Strategy, signals: Mapping[str, tuple[str, str, float]]) -> None:

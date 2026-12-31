@@ -22,13 +22,13 @@ from tests.stores import set_config
 from tests.test_evaluation_wiring import FORM, GOOD, OUTCOME, SIGNAL
 from tests.test_registered_check import planted, pytestmark  # noqa: F401 - the marks: heavy, and only with a sandbox
 
-FEATURES = ("backtest_details", "backtest_time_shift", "strategy_signals")
+FEATURES = ("backtest_details", "backtest_time_shift", "strategy_signals", "strength_shown")
 SID, STRATEGY = "sig-0001", "str-0001"
 OTHER = SIGNAL.replace("rolling(250)", "rolling(200)")          # measured from earlier on: enough days for the time shift
 
 
 def lines(inst, on: bool) -> None:
-    set_config(inst, "research", backtest_details=on, backtest_time_shift=on, strategy_signals="strength" if on else "confirmed", least_strength=0.1)
+    set_config(inst, "research", backtest_details=on, backtest_time_shift=on, strength_shown=on, strategy_signals="strength" if on else "confirmed", least_strength=0.1)
 
 
 @pytest.fixture(scope="module")
@@ -95,6 +95,7 @@ def test_a_session_reads_the_same_by_the_draw_as_by_the_line_in_the_file(made):
     for by_draw, on in read:
         summary, seen, (view, listed, card, ordered, checked, plain, unconfirmed, late) = runs[by_draw, on]
         assert ("did" in checked["result"], "what_it_did" in plain["result"], "expected_strength" in card["result"]["item"]) == (on, on, on)
+        assert ("expected_from_here" in plain["result"], "expected" in listed["result"]["strategies"]["columns"]) == (on, on)
         assert (unconfirmed["status"], ordered["status"]) == (("ok",) * 2 if on else ("rejected",) * 2)
         assert "unavailable" not in late["result"]["time_shift"] and late["result"]["time_shift"]["delayed"] if on else late["rejection"]["message"].startswith("unknown input field(s): time_shift")
         assert ("at least 0.1 t a year" in seen["system_prompt"]) == on == ("at least 0.1 t a year" in json.dumps(view))
@@ -141,7 +142,7 @@ def test_its_strategy_is_judged_by_what_its_own_session_was_allowed(made, capsys
     assert "What allowed its signals" in page and f"`{SID}` when submitted: unconfirmed (range includes zero), expected strength" in page
     command("handoff", "--run", spec["run"])
     page = (inst.reports_dir / f"handoffs/{spec['run']}.md").read_text()
-    assert "backtest_details yes, backtest_time_shift yes, strategy_signals yes" in page and "Its session chose signals by strength" in page
+    assert "backtest_details yes, backtest_time_shift yes, strategy_signals yes, strength_shown yes" in page and "Its session chose signals by strength" in page
 
 
 def test_a_later_developer_sees_it_and_is_compared_with_it(made):

@@ -762,7 +762,8 @@ def test_the_command_writes_nothing(world, capsys):
 
 
 def test_nothing_an_agent_can_reach_names_the_list():
-    """No tool, role, assignment or session code knows of it, so no agent sees it or learns that tries count in it."""
+    """No tool, role, assignment or session code knows of it, so no agent sees it or a strategy's place in it. The figure alone may be shown,
+    through engine/ranking/for_developers.py, which leaves out whatever a session may not know (tests/test_how_strong.py)."""
     root = Path(listing.__file__).resolve().parents[2]
     words = re.compile(r"strategy_ranking|strategies rank|ranking\.strateg|strategy_(?:list|model|evidence|check)\b")
     seen = [f for folder in ("engine/tools", "engine/agents", "engine/sandbox", "templates") for f in (root / folder).rglob("*")

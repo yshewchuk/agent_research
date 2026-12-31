@@ -1,4 +1,4 @@
-"""Developer features drawn for a share of the sessions (engine/agents/features.py): the setting, the draw, what a run
+"""Features drawn for a share of the developer and finder sessions (engine/agents/features.py): the setting, the draw, what a run
 freezes of it, and the owner's pages. Nothing here needs a sandbox. Whole sessions, and what becomes of their strategies, are
 in tests/test_features_sandboxed.py."""
 import itertools
@@ -10,7 +10,7 @@ import yaml
 from engine import cli, runs, tools
 from engine.agents import AgentError, features, launcher, strength_texts, web_access
 from engine.agents.features import choose, counts, for_every_session, had
-from engine.agents.settings import FEATURES, load_agents_config
+from engine.agents.settings import FEATURES, FINDER_FEATURES, load_agents_config
 from engine.agents.toolserver import tool_definitions
 from engine.agents.trial import make_trial_instance
 from engine.cli import main
@@ -27,13 +27,20 @@ from tests.test_ledger_search import MadeUp, asking, ids
 from tests.test_stock_group_tool import instance
 from tests.test_strength_select import signal
 
-DETAILS, SHIFT, STRENGTH = FEATURES
-LINES = {DETAILS: True, SHIFT: True, STRENGTH: "strength"}               # in research.yaml
+DETAILS, SHIFT, STRENGTH, FIGURE = FEATURES
+(HELD_UP,) = FINDER_FEATURES
+LINES = {DETAILS: True, SHIFT: True, STRENGTH: "strength", FIGURE: True}               # in research.yaml
+BY_ROLE = {"developer": FEATURES, "finder": FINDER_FEATURES}
 FIVE = dict(discovery_start="2024-01-02", signal_test_start="2024-01-10", strategy_test_start="2024-01-19")
 
 
 def shares(inst, **share) -> None:
     set_config(inst, "agents", developer_features=share)
+
+
+def every(inst, share) -> None:
+    """All features of both roles."""
+    set_config(inst, "agents", **{f"{role}_features": dict.fromkeys(names, share) for role, names in BY_ROLE.items()})
 
 
 def own(tmp_path, kind="research"):
@@ -44,16 +51,18 @@ def own(tmp_path, kind="research"):
 
 def test_without_the_block_nothing_is_drawn_and_nothing_is_recorded(tmp_path):
     template = (TEMPLATES / "config/agents.yaml").read_text()
-    assert "# developer_features:" in template and all(f"#   {name}: 0.5" in template for name in FEATURES)
+    assert "# developer_features:" in template and "# finder_features:" in template
+    assert all(f"#   {name}: 0.5" in template for name in (*FEATURES, *FINDER_FEATURES))
     inst = instance(tmp_path / "inst", enabled=False, table=False)
     for block in ({}, None):
-        set_config(inst, "agents", developer_features=block)
-        assert load_agents_config(inst).developer_features == {} and choose(inst, "developer", "curated") is None
+        set_config(inst, "agents", developer_features=block, finder_features=block)
+        assert load_agents_config(inst).developer_features == load_agents_config(inst).finder_features == {}
+        assert choose(inst, "developer", "curated") is choose(inst, "finder", "curated") is None
     set_config(inst, "research", **LINES)
     record = start_run(inst, open_storage(inst), "developer", "curated", features=None)
     assert "features" not in record and record["measured_with"]["settings"] == research_settings(inst)
     assert record["measured_with"]["settings"].items() >= {**LINES, "least_strength": 0.25}.items()
-    assert counts(inst) is None and len(list(web_access.report(inst))) == 5           # as before there was such a line
+    assert not list(counts(inst)) and len(list(web_access.report(inst))) == 5           # as before there was such a line
 
 
 def test_each_feature_is_drawn_by_itself(tmp_path):
@@ -75,73 +84,75 @@ def test_each_feature_is_drawn_by_itself(tmp_path):
 
 def test_every_feature_is_drawn_on_five_minute_bars_too(tmp_path):
     inst = own(tmp_path)
-    shares(inst, **dict.fromkeys(FEATURES, 1))
-    assert choose(inst, "developer", "intraday") == choose(inst, "developer", "curated") and set(choose(inst, "developer", "intraday")) == set(FEATURES)
+    every(inst, 1)
+    for role, names in BY_ROLE.items():
+        assert choose(inst, role, "intraday") == choose(inst, role, "curated") and set(choose(inst, role, "intraday")) == set(names)
 
 
 @pytest.mark.parametrize("kind, role, store", [
-    ("research", "finder", "curated"), ("research", "evaluator", "curated"), ("research", "developer", "disguised"),
-    ("research", "developer", "noise"), ("calibration", "developer", "curated"), ("calibration", "developer", "intraday")])
-def test_only_developers_on_the_owners_own_store_are_drawn(tmp_path, kind, role, store):
+    ("research", "evaluator", "curated"), ("research", "developer", "disguised"), ("research", "finder", "disguised"),
+    ("research", "developer", "noise"), ("calibration", "developer", "curated"), ("calibration", "developer", "intraday"), ("calibration", "finder", "curated")])
+def test_only_finders_and_developers_on_the_owners_own_store_are_drawn(tmp_path, kind, role, store):
     inst = own(tmp_path, kind)
-    shares(inst, **dict.fromkeys(FEATURES, 1))
+    every(inst, 1)
     assert choose(inst, role, store) is None
     drawn = {DETAILS: {"setting": True, "chosen": "drawn", "share": 1.0}}
-    with pytest.raises(RunError, match="drawn for developers on the owner's own store"):
+    with pytest.raises(RunError, match="drawn for finders and developers on the owner's own store"):
         start_run(inst, open_storage(inst), role, store, features=drawn)
     assert not Ledger(inst.ledger_dir).runs()
 
 
-def test_a_trial_goes_by_the_files_alone(tmp_path, monkeypatch):
+@pytest.mark.parametrize("role", BY_ROLE)
+def test_a_trial_goes_by_the_files_alone(tmp_path, role):
     """`research agent trial` and the benchmarks start sessions with `run_agent`, which draws nothing."""
     inst = instance(tmp_path / "inst", enabled=False, table=False)
-    shares(inst, **dict.fromkeys(FEATURES, 1))
+    every(inst, 1)
     copy = make_trial_instance(inst, tmp_path / "copy")
     use_stub(copy, tmp_path / "stub", {"mode": "tools", "calls": []}, tmp_path / "work")
-    summary = launcher.run_agent(copy, "developer", "curated", "developer_open.md", model=MODEL)
+    summary = launcher.run_agent(copy, role, "curated", f"{role}_open.md", model=MODEL)
     (run,) = Ledger(copy.ledger_dir).runs()
     assert summary["ended"] == "finished" and "features" not in summary and "features" not in run
-    assert not {*FEATURES} & set(run["measured_with"]["settings"])
+    assert not {*FEATURES, *FINDER_FEATURES} & set(run["measured_with"]["settings"]) and "held_up" not in run
 
 
 @pytest.mark.parametrize("bad", [0.5, [DETAILS], {"fresh_eyes": 0.5}, *({DETAILS: v} for v in (True, 1.5, -0.1, "half", float("nan")))])
 def test_a_wrong_block_is_named(tmp_path, bad):
     inst = own(tmp_path)
-    set_config(inst, "agents", developer_features=bad)
-    with pytest.raises(ConfigError, match="developer_features"):
-        load_agents_config(inst)
+    for block in ("developer_features", "finder_features"):                # DETAILS is no feature of a finder either
+        set_config(inst, "agents", **{"developer_features": None, block: bad})
+        with pytest.raises(ConfigError, match=block):
+            load_agents_config(inst)
 
 
 # ---------- what a run freezes, and what follows from it ----------
 
 @pytest.mark.parametrize("on", [True, False])
-@pytest.mark.parametrize("name", FEATURES)
-def test_a_draw_makes_the_run_that_the_line_in_the_file_makes(tmp_path, name, on):
+@pytest.mark.parametrize("role, name", [(role, name) for role, names in BY_ROLE.items() for name in names])
+def test_a_draw_makes_the_run_that_the_line_in_the_file_makes(tmp_path, role, name, on):
     """Settings, texts, tools and schemas. The file says the other thing throughout."""
     inst = instance(tmp_path / "inst", enabled=False, table=False)
-    roles = {f: (TEMPLATES / f).read_text() for f in ("roles/developer.md", "assignments/developer_open.md")}
+    rules, task = ((TEMPLATES / f).read_text() for f in (f"roles/{role}.md", f"assignments/{role}_open.md"))
 
     def looks(record, drew=None) -> list:
-        role, assignment = strength_texts.filled(inst, "developer", *(roles[f] for f in list(roles)[:1]), "roles/developer.md",
-                                                 roles["assignments/developer_open.md"], drew)
+        texts = strength_texts.filled(inst, role, rules, f"roles/{role}.md", task, drew)
         view = tools.list_universe(inst, record["id"])["result"]
-        return [record["measured_with"]["settings"], record.get("signal_rule"), role, assignment,
-                [t.model_dump() for t in tool_definitions("developer", "curated", record)], view]
+        return [record["measured_with"]["settings"], record.get("signal_rule"), record.get("held_up"), *texts,
+                [t.model_dump() for t in tool_definitions(role, "curated", record)], view]
 
     def by_file(value) -> list:
         set_config(inst, "research", least_strength=0.4, **{name: value})
-        return looks(start_run(inst, open_storage(inst), "developer", "curated"))
+        return looks(start_run(inst, open_storage(inst), role, "curated"))
 
-    with_, without = (by_file(value) for value in FEATURES[name])
+    with_, without = (by_file(value) for value in BY_ROLE[role][name])
     assert with_ != without
-    set_config(inst, "research", **{name: FEATURES[name][on]})                     # the other
-    shares(inst, **{name: int(on)})
-    drew = choose(inst, "developer", "curated")
-    record = start_run(inst, open_storage(inst), "developer", "curated", features=drew)
+    set_config(inst, "research", **{name: BY_ROLE[role][name][on]})                     # the other
+    set_config(inst, "agents", **{f"{role}_features": {name: int(on)}})
+    drew = choose(inst, role, "curated")
+    record = start_run(inst, open_storage(inst), role, "curated", features=drew)
     assert looks(record, drew) == (with_ if on else without)
     assert record["features"] == Ledger(inst.ledger_dir).read_run(record["id"])["features"] == drew
     # an open run keeps it, whatever the files say by then
-    shares(inst)
+    set_config(inst, "agents", **{f"{role}_features": None})
     set_config(inst, "research", least_strength=0.1)
     assert open_run(inst, record["id"]).settings == record["measured_with"]["settings"]
 
@@ -240,12 +251,13 @@ def test_the_finders_page_offers_what_every_session_may_read(tmp_path, monkeypat
 def test_the_web_command_counts_the_sessions_of_each_draw(tmp_path, capsys):
     inst = own(tmp_path)
 
-    def run(i, **drew):
-        return {f"runs/run-{i:04d}.json": {"id": f"run-{i:04d}", "role": "developer", "store": "curated", "status": "closed", "features": {
-            name: {"setting": FEATURES[name][not has], "chosen": "drawn", "share": share} for name, (has, share) in drew.items()}}}
+    def run(i, role="developer", **drew):
+        return {f"runs/run-{i:04d}.json": {"id": f"run-{i:04d}", "role": role, "store": "curated", "status": "closed", "features": {
+            name: {"setting": BY_ROLE[role][name][not has], "chosen": "drawn", "share": share} for name, (has, share) in drew.items()}}}
 
     write(inst, run(1, backtest_details=(True, 0.5), strategy_signals=(False, 0.5)) | run(2, backtest_details=(True, 0.5))
-          | run(3, backtest_details=(False, 0.5), backtest_time_shift=(True, 1.0)))
+          | run(3, backtest_details=(False, 0.5), backtest_time_shift=(True, 1.0)) | run(4, "finder", held_up_shown=(True, 0.5)))
     assert main(["agent", "web-access", "--instance", str(inst.path)]) == 0
-    assert capsys.readouterr().out.splitlines()[-1] == (
-        "Developer sessions that drew other features (docs/simulator.md): backtest_details 2 with, 1 without; strategy_signals 0 with, 1 without")
+    assert capsys.readouterr().out.splitlines()[-2:] == [
+        "Developer sessions that drew other features (docs/simulator.md): backtest_details 2 with, 1 without; strategy_signals 0 with, 1 without",
+        "Finder sessions that drew other features (docs/simulator.md): held_up_shown 1 with, 0 without"]

@@ -66,6 +66,8 @@ from ..tools import MAX_FREE_FORM, call_tool, stock_groups, time_shift, tools_fo
 from ..tools.beyond import MAX_BEYOND
 from ..tools.common import MAX_CODE_BYTES, json_safe, submitted_code
 from ..tools.exploring import MAX_SIGNALS_READ
+from ..tools.how_strong import BESIDE_A_TEST, IN_A_BACKTEST, ON_RECORD
+from ..tools.how_strong import STRENGTH as STRENGTH_SHOWN
 from ..tools.records import GROUPS, MAX_REQUEST_LENGTH, MAX_REQUESTS, UNUSED
 from ..tools.redaction import Scrubber
 from ..tools.review import CATEGORIES
@@ -864,6 +866,10 @@ def tool_definitions(role: str, store: str | None = None, record: dict | None = 
             description += time_shift.OFFERED if store != TRACK else time_shift.SESSIONS_OFFERED
             schema = deepcopy(schema)
             schema["properties"]["time_shift"] = time_shift.FIELD
+        if role == "developer" and settings.get(STRENGTH_SHOWN):
+            description += {"run_research_backtest": IN_A_BACKTEST, "search_ledger": ON_RECORD}.get(name, "")
+        if role == "finder" and name == "test_signal" and "held_up" in (record or {}):
+            description += BESIDE_A_TEST
         if rule:                                         # signals are chosen by strength in this run
             description = strength_texts.by_strength(description, rule["least_strength"])
             schema = _by_strength(schema, rule["least_strength"])

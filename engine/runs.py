@@ -120,7 +120,9 @@ SIGNAL_RULE_SETTINGS = ("strategy_signals", "least_strength")
 # off unless the line says true, and only then among a run's settings, so that nothing changes without the line
 # backtest_details: a developer's backtest also says what the strategy did (engine/tools/what_it_did.py)
 # backtest_time_shift: a developer may ask a backtest how much of the edge is left with its signals late (engine/tools/time_shift.py)
-OFF_UNLESS_SET = ("backtest_details", "backtest_time_shift")
+# strength_shown: a developer is shown what to expect of a strategy from here on, in a backtest and on record (engine/tools/how_strong.py)
+# held_up_shown: a finder is shown beside a test how many earlier signals like it held up (the same)
+OFF_UNLESS_SET = ("backtest_details", "backtest_time_shift", "strength_shown", "held_up_shown")
 # the settings that are whole numbers, with the range each may take (None: no upper end)
 WHOLE_NUMBER_SETTINGS = {
     "max_horizon": (1, None),
@@ -219,7 +221,7 @@ def _research_file(inst: Instance, features: dict | None = None) -> tuple[dict, 
 
 def research_settings(inst: Instance, features: dict | None = None) -> dict:
     """config/research.yaml over the defaults, checked (the file is optional). An open run does
-    not use this: it uses the settings stored in its record when it started. `features`: what a developer session drew
+    not use this: it uses the settings stored in its record when it started. `features`: what a session drew
     (engine/agents/features.py), whose settings take the place of the file's lines."""
     return _research_file(inst, features)[0]
 
@@ -412,6 +414,15 @@ def _read_assignment(assignment_file) -> dict | None:
     return {"file": f.name, "sha256": hashlib.sha256(text.encode()).hexdigest(), "text": text}
 
 
+def _held_up(inst: Instance, store: str, through, settings: dict) -> dict:
+    """What a finder's record keeps of how earlier signals held up, counted once as it starts (engine/ranking/for_finders.py). `through`: the
+    last of the days held back from it. Nothing without the setting, or where the store holds nothing back."""
+    if not settings.get("held_up_shown") or through is None:
+        return {}
+    from .ranking.for_finders import table
+    return {"held_up": table(inst, store, through)}
+
+
 def _finder_settings(inst: Instance) -> dict:
     """What a finder's run freezes besides the research settings: the trading costs shown beside
     the size of a move (engine/sizes.py)."""
@@ -455,7 +466,7 @@ def _start_intraday(inst: Instance, storage: Storage, role: str, assignment_file
     """Physically cut both ends of the visible blocks before opening a run. An evaluator sees what a developer does."""
     b = intraday.blocks(inst)
     frozen = measured_with(inst, features)
-    cap, rule, judged = b["finder_cap"], {}, {}
+    cap, known, judged = b["finder_cap"], {}, {}
     if role in ("developer", "evaluator"):
         from .simconfig import simulator_settings
         frozen["simulator"] = simulator_settings(inst)
@@ -465,10 +476,11 @@ def _start_intraday(inst: Instance, storage: Storage, role: str, assignment_file
         judged = {"submissions": _submissions(Ledger(inst.ledger_dir), intraday.TRACK, cap.isoformat(), strategy_id),
                   "reviews": {}, "evaluations_started": []}
     elif role == "developer":
-        rule = _signal_rule(inst, intraday.TRACK, cap.isoformat(), frozen["settings"], signal_id)
+        known = _signal_rule(inst, intraday.TRACK, cap.isoformat(), frozen["settings"], signal_id)
     else:
         frozen.update(_finder_settings(inst), intraday={k: v for k, v in intraday.developer_settings(inst).items()
                                                         if k == "placement_bars"})
+        known = _held_up(inst, intraday.TRACK, b["signal_test_end"].isoformat(), frozen["settings"])
     assignment = _read_assignment(assignment_file)
     tickers = inst.all_tickers
     chosen = offered_series(inst, storage, "curated", cap.isoformat(),
@@ -489,7 +501,7 @@ def _start_intraday(inst: Instance, storage: Storage, role: str, assignment_file
             "blocks": intraday.blocks_text(b), "tickers": tickers, "day_range": None,
             "status": "open", "started": now_utc(),
             "ended": None, "assignment": assignment, "assignment_closed": None, "working_copy": wc.path.name,
-            "rows": wc.rows, "engine_version": __version__, "measured_with": frozen, "series": chosen, **rule, **judged,
+            "rows": wc.rows, "engine_version": __version__, "measured_with": frozen, "series": chosen, **known, **judged,
         }
         if max_turns:
             record["max_turns"] = max_turns
@@ -529,16 +541,16 @@ def start_run(inst: Instance, storage: Storage, role: str, store: str, assignmen
     `drawn`: the choices behind an assignment that comes from a drawn round, from a caller whose `assignment_file` is not
     the drawn text itself. Without it they are looked up beside the file (`drawn_from` in engine/assignments.py). For the
     owner, under `round` in the record: no tool shows it to an agent.
-    `features`: what a developer's session drew (engine/agents/features.py). Its settings are frozen in the place of the
-    lines of config/research.yaml, and the record says under `features` that they were drawn."""
+    `features`: what a finder's or a developer's session drew (engine/agents/features.py). Its settings are frozen in the
+    place of the lines of config/research.yaml, and the record says under `features` that they were drawn."""
     if role not in ROLES:
         raise RunError(f"role must be one of: {', '.join(ROLES)}")
     if fresh_eyes and role != "finder":
         raise RunError("only a finder may be started without earlier work")
     if has_web({"web": web}) and (role == "evaluator" or not real_store(inst, store)):
         raise RunError("web access is for finders and developers on the owner's own store")
-    if features and (role != "developer" or not real_store(inst, store)):
-        raise RunError("developer features are drawn for developers on the owner's own store")
+    if features and (role == "evaluator" or not real_store(inst, store)):
+        raise RunError("features are drawn for finders and developers on the owner's own store")
     if drawn is None and (assignment := _read_assignment(assignment_file)):
         from .assignments import drawn_from          # here, since that module reads this one's rules
         drawn = drawn_from(Path(assignment_file), assignment["text"])
@@ -569,7 +581,8 @@ def start_run(inst: Instance, storage: Storage, role: str, store: str, assignmen
     else:
         frozen.update(_finder_settings(inst))
     assignment = _read_assignment(assignment_file)
-    rule = _signal_rule(inst, store, _cap_text(cap), frozen["settings"], signal_id) if role == "developer" else {}
+    known = (_signal_rule(inst, store, _cap_text(cap), frozen["settings"], signal_id) if role == "developer" else
+             _held_up(inst, store, None if unseen_through is None else _cap_text(unseen_through), frozen["settings"]) if role == "finder" else {})
     ledger = Ledger(inst.ledger_dir)
     if strategy_id is not None and role != "evaluator":
         raise RunError("a strategy assignment is only for the evaluator")
@@ -599,7 +612,7 @@ def start_run(inst: Instance, storage: Storage, role: str, store: str, assignmen
             "cap": _cap_text(cap), "unseen_through": None if unseen_through is None else _cap_text(unseen_through),
             "day_range": day_range, "status": "open", "started": now_utc(), "ended": None,
             "assignment": assignment, "assignment_closed": None, "working_copy": wc.path.name,
-            "rows": wc.rows, "engine_version": __version__, "measured_with": frozen, "series": chosen, **rule,
+            "rows": wc.rows, "engine_version": __version__, "measured_with": frozen, "series": chosen, **known,
         }
         if max_turns:
             record["max_turns"] = max_turns

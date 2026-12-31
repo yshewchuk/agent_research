@@ -25,7 +25,9 @@ HOST = re.compile(r"[a-z0-9][a-z0-9.-]*(/[a-z0-9][a-z0-9._-]*)?")      # a provi
 AUTH_MODES = ("login", "api_key")
 WEB_TOOLS_FROM = ("claude", ENGINE)       # whose tools a session with web access gets
 # what `developer_features` can name: a line of config/research.yaml, as it reads for a session with it and for one without
-FEATURES = {"backtest_details": (True, False), "backtest_time_shift": (True, False), "strategy_signals": (STRENGTH, CONFIRMED)}
+FEATURES = {"backtest_details": (True, False), "backtest_time_shift": (True, False), "strategy_signals": (STRENGTH, CONFIRMED),
+            "strength_shown": (True, False)}
+FINDER_FEATURES = {"held_up_shown": (True, False)}           # and `finder_features`
 EFFORTS = ("low", "medium", "high", "xhigh", "max")     # what `claude --effort` takes
 DEFAULT_EFFORT = "medium"
 DEFAULT_WORK_DIR = "/var/tmp/agent-work"
@@ -148,6 +150,7 @@ class AgentsConfig:
     web_access_share: float = 0.0                # share of finder sessions that can read the web (web_access.py)
     web_access_developers: bool | float = False  # whether every developer session can, or the share that can, drawn alike
     developer_features: dict[str, float] = field(default_factory=dict)      # {one of FEATURES: the share of developer sessions with it} (features.py)
+    finder_features: dict[str, float] = field(default_factory=dict)         # the same for finder sessions, of FINDER_FEATURES
     web_tools: str = "claude"                    # claude: Claude Code's own two; engine: search_web and read_page (tools/web.py)
     web_searches: int = 20                       # how many searches a session has with the engine's own tools,
     web_pages: int = 30                          # and how many pages
@@ -237,9 +240,12 @@ def load_agents_config(inst: Instance) -> AgentsConfig:
         raise ConfigError(f"{where}: auth must be one of: {', '.join(AUTH_MODES)}")
     command = str(m.get("command") or d.command).strip()
     shares = _shares(m, ("fresh_eyes_share", "web_access_share"), where)
-    features = {} if m.get("developer_features") is None else m["developer_features"]
-    if not isinstance(features, dict) or set(features) - set(FEATURES):
-        raise ConfigError(f"{where}: developer_features must hold `name: share` lines with these names: {', '.join(FEATURES)}")
+    drawn = {}
+    for block, known in (("developer_features", FEATURES), ("finder_features", FINDER_FEATURES)):
+        given = {} if m.get(block) is None else m[block]
+        if not isinstance(given, dict) or set(given) - set(known):
+            raise ConfigError(f"{where}: {block} must hold `name: share` lines with these names: {', '.join(known)}")
+        drawn[block] = _shares(given, known, f"{where} {block}")
     developers = d.web_access_developers if m.get("web_access_developers") is None else m["web_access_developers"]
     if not isinstance(developers, (bool, int, float)) or not 0 <= developers <= 1:
         raise ConfigError(f"{where}: web_access_developers must be true, false or a number from 0 to 1")
@@ -254,10 +260,9 @@ def load_agents_config(inst: Instance) -> AgentsConfig:
                         startup_seconds=_number(m, "startup_seconds", d.startup_seconds, float, 1, where),
                         parallel=_number(m, "parallel", d.parallel, int, 1, where), web_tools=web_tools,
                         web_access_developers=developers if isinstance(developers, bool) else float(developers),
-                        developer_features=_shares(features, FEATURES, f"{where} developer_features"),
                         web_searches=_number(m, "web_searches", d.web_searches, int, 1, where),
                         web_pages=_number(m, "web_pages", d.web_pages, int, 1, where),
-                        blocked_domains=tuple(dict.fromkeys(blocked)), **shares)
+                        blocked_domains=tuple(dict.fromkeys(blocked)), **drawn, **shares)
 
 
 def inside(path: Path, parent: Path) -> bool:
