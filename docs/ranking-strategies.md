@@ -183,14 +183,15 @@ on, and neither list put them in the order of how much calmer: -0.52 (-0.94 to 0
 
     research strategies shift --strategy ID
 
-Which of a strategy's signals earns its place? The strategy is run again and again on the same market, with the same code, settings and costs, and its signals'
+How much of a strategy's edge is left without the timing of its signals? The strategy is run again and again on the same market, with the same code, settings and costs, and its signals'
 values some days late (`engine/tools/time_shift.py`): all of them together and, with two to four signals, each one by itself while the others stay on time. Only
-the tie of the late ones to what happened next is gone. The answer is how much of the edge is left without it:
+the tie of the late ones to what happened next is gone. The result is a plain figure for each view:
 
     Without the timing of sig-0001, 80% of the edge is left (90% of the delayed versions lie between 65% and 95%).
 
 Developers asked for this and rebuilt it by hand. They can ask a backtest for it where `backtest_time_shift` is on ([the simulator](simulator.md#the-time-shift)). The
-command gives the owner the same views. **It is not for judging whether an edge is real**, and neither this list nor a gate reads it (below). Each result of the command is a
+command gives the owner the same views. **It cannot tell luck from a real edge** ([the figures](#what-it-can-and-cannot-tell)), and neither this list nor a gate reads it. It gives statistics
+and no verdict on a signal: what they mean for a strategy is for its reader to work out. Each result of the command is a
 line in `time_shifts/` of the ledger, with every delayed version, which no tool for agents reads. It runs on a copy of the data that ends at the strategy's own cap,
 so nothing of a final test or of paper is in it.
 
@@ -206,9 +207,16 @@ one's timing was worth, in the tested years, to this rule. Where the own result 
 five-minute strategies, whose signals would have to move by whole sessions, and strategies with fewer than 756 measured days or without a signal. With more than four signals
 they are only late all together.
 
-**What it does not say.** Signals and rules were chosen on these same years, and a lucky signal earned its place in them as a real one did. A late signal
-still steers its part of the rule, only badly, so the share left is not what the strategy would earn if it were built without that signal. What the code takes
-from prices, the calendar or other series by itself does not move.
+**What it does not say.** The reply, the option's description and the command's output all say this too:
+
+- It cannot tell a lucky signal from a real one. Signals and rules were chosen on these same years, and one that was lucky in them loses its money when it is late, as a real one does.
+  So it says nothing about whether the edge will last.
+- The 90% range shows how much the result varies between the delays. It does not say how sure the answer is.
+- Of two signals that say much the same, each can look as if the strategy could do without it, because the other steps in, or as if the strategy rested on it, although one would do. To
+  learn whether a signal can go, run the strategy without it and compare.
+
+A late signal still steers its part of the rule, only badly, so the share left is not what the strategy would earn if it were built without that signal. And what the code takes from
+prices, the calendar or other series by itself does not move.
 
 **Nothing later gets in.** The [shuffle of a single signal](ranking.md) moves values round, so its first days get values from much later. A
 rule that acts on such a value would trade on prices still to come: an average over a year holds the days after the one it is used on. Here a value
@@ -221,26 +229,32 @@ every view. On 148 made-up strategies the share left was off by 4 to 6 points fr
 and 101 with four. In the sandbox one took about 2.3 seconds on 2,500 days, on a busy machine and with a small strategy: for two signals about two and a half minutes one after
 another, or 50 seconds with three side by side.
 
-### Does it point at the right signal?
+### What it can and cannot tell
 
-At one that did nothing in the tested years, yes. At one that was only lucky in them, no. `tests/study_which_signal.py` holds the plan, written before the first run. 1,500 made-up
-strategies with two signals, 300 of each kind, with a rule that holds a part for each signal or the fund only while both say so. *Named* is the signal of the two with the larger share left. A signal
-*looks dispensable* where the strategy's own result does not stand out from its delayed versions (100% lies inside or below their 90% range). 90% ranges in brackets:
+**It cannot tell luck from a real edge.** Beside a useful signal, one that was only lucky was picked out in 53% of cases, a coin toss. Of strategies on two lucky signals, 66% looked as if they
+rested on both, much like the 71% of those on two useful ones. What it does show is a signal that did nothing for the rule in the tested years: that was the one with the
+larger share left in 95% of cases.
 
-| The two signals | Left, one late / the other late (middle) | What it shows |
+`tests/study_which_signal.py` holds the plan, written before the first run. 1,500 made-up strategies with two signals, 300 of each kind, with a rule that holds a part for each signal or the
+fund only while both say so. To count right and wrong the study needed a yardstick, and read the figures in two ways. **The tool reports neither**:
+
+- *picked*: of the two signals, the one with the larger share left (NAMED in the study);
+- *does not stand out*: the strategy's own result does not stand out from the versions with that signal late, so 100% lies inside or below their 90% range (DISPENSABLE in the study).
+
+90% ranges in brackets:
+
+| The two signals | Left, one late / the other late (middle) | By the study's yardstick |
 |---|---|---|
-| one useful, one that did **nothing** | 2% / 88% | the useless one is named in **95%** (92% to 97%); only the useful one looks dispensable in 4% (2% to 5%) |
-| one useful, one that was **lucky** | 43% / 48% | the useless one is named in **53%** (48% to 57%), a coin toss; only the useful one looks dispensable in 13% (10% to 16%) |
-| both useful, and different | 47% / 44% | a useful signal looks dispensable in 16% (14% to 18%), and in 14% (11% to 16%) of those that truly carry a fifth of the strategy or more |
-| two near-copies of a useful one | 43% / 50% | both look dispensable in 5% (3% to 8%), neither in 71% (67% to 75%) |
-| both lucky | 48% / 44% | both look dispensable in 3% (2% to 5%), neither in 66% (62% to 70%) |
+| one useful, one that did **nothing** | 2% / 88% | the useless one is picked in **95%** (92% to 97%); only the useful one does not stand out in 4% (2% to 5%) |
+| one useful, one that was **lucky** | 43% / 48% | the useless one is picked in **53%** (48% to 57%), a coin toss; only the useful one does not stand out in 13% (10% to 16%) |
+| both useful, and different | 47% / 44% | a useful signal does not stand out in 16% (14% to 18%), and in 14% (11% to 16%) of those that truly carry a fifth of the strategy or more; both stand out in 71% (67% to 76%) |
+| two near-copies of a useful one | 43% / 50% | neither stands out in 5% (3% to 8%), both do in 71% (67% to 75%) |
+| both lucky | 48% / 44% | neither stands out in 3% (2% to 5%), both do in **66%** (62% to 70%) |
 
-- **Signals in a ledger have passed a finder's bar**, so a useless one among them is likely to be of the lucky kind, on which the check says nothing. How many are of either kind is not known. What
-  it finds is a signal that did nothing for this rule in the tested years.
-- **About one useful signal in six looks dispensable.** So "dispensable" is a reason to build the strategy without it and look, not to drop it.
-- **Near-copies mostly look needed, both of them.** That was not expected: the plan had them look dispensable. With these rules a late copy spoils its own part, whatever the other says. Where either signal is
-  enough for the rule, the other does step in, which a test shows. Either way the check does not tell that one of the two would do.
-- Two lucky signals look just as needed as two useful ones.
+- **Signals in a ledger have passed a finder's bar**, so a useless one among them is likely to be of the lucky kind, on which these figures say nothing. How many are of either kind is not known.
+- **About one useful signal in six does not stand out.** A large share left is a reason to run the strategy without that signal and compare, not to drop it.
+- **Of near-copies mostly both stand out.** That was not expected. With these rules a late copy spoils its own part, whatever the other says. Where either signal is
+  enough for the rule, the other does step in, which a test shows. Either way the figures do not tell that one of the two would do.
 
 ### Does it add to this list?
 

@@ -1,8 +1,8 @@
-"""Which of a strategy's signals earns its place? The strategy run again with its signals' values late.
+"""How much of a strategy's edge is left without the timing of its signals? The strategy run again with their values late.
 
 The code, its settings, the market and the costs stay. In one view all its signals speak some days late together, so they keep their
 pace and their relation to each other. In the others one signal is late by itself while the rest stay on time. Only the tie of the
-late ones to what happened next is broken. The answer is how much of the edge is left without it:
+late ones to what happened next is broken. What is measured is how much of the edge is left without it:
 
     left = mean result of the delayed versions / own result
 
@@ -16,11 +16,11 @@ all versions, the strategy's own among them, are measured from the same later da
 delays reach over that quarter. From there each version finds its signals as the strategy finds them on its first
 day, with no earlier value to look back on.
 
-WHAT IT DOES NOT SAY. It holds for the years tested. The signals and the rule were chosen on these same years, and a lucky signal earned
-its place in them as a real one did: docs/ranking-strategies.md, "The time shift", has the figures. A late signal still steers its part of
-the rule, only badly: it is not the strategy built without that signal. So of two that say much the same each can look needed although one would do;
-or, where either is enough for the rule, each can look dispensable, because the other steps in. What the code takes from prices, from the calendar or from other series by itself
-does not move.
+WHAT IT DOES NOT SAY (`CAVEATS`). It cannot tell a lucky signal from a real one: both were chosen on these same years, and both lose their money
+when they are late. docs/ranking-strategies.md, "The time shift", has the figures. It gives statistics and no verdict on a signal. A late signal still
+steers its part of the rule, only badly: it is not the strategy built without that signal. So of two that say much the same each can look needed although one
+would do; or, where either is enough for the rule, the other steps in. What the code takes from prices, from the calendar or from other series by
+itself does not move.
 
 Daily bars, and the claims `return` and `lower_risk`. The figure is the one each is judged by (engine/gates): the yearly
 edge over the fixed mix, and by how much the falling days are smaller than the mix's. The other two claims rest on a few long
@@ -56,17 +56,17 @@ ALL = "all signals"
 MEASURED = {RETURN: "annual_edge", LOWER_RISK: "downside_reduction"}
 SAYS = {RETURN: "yearly return beyond its own fixed mix", LOWER_RISK: "how much smaller its falling days are than its own fixed mix's"}
 WHAT = {RETURN: "the edge", LOWER_RISK: "what it takes off the falling days"}
-CAVEATS = ("This holds for the years tested and says nothing about whether the edge will last: a signal that was lucky in them looks as needed as a "
-           "real one. Two signals that say much the same can each look dispensable, because the other steps in, or each look needed although one would "
-           "do, so never drop both on this evidence.")
+CAVEATS = ("This cannot tell a lucky signal from a real one: one that was lucky in the tested years looks just as useful here, and two lucky ones look like "
+           "two real ones. It says nothing about whether the edge will last. The 90% range shows how much the result varies between the delays, not how "
+           "sure the answer is. Of two signals that say much the same, each can look as if the strategy could do without it, because the other steps in, "
+           "or as if the strategy rested on it, although one would do. To learn whether a signal can go, run the strategy without it and compare.")
 NOTE = ("The declared values were run again {count} times for each row with the signals named in `late` {low} to {high} days late and nothing else changed. "
         "All rows and `own` are measured on the same days, each version against its own fixed mix. `left` is `result` as a share of `own`; "
         "`range_90` holds 90% of the versions. It adds no trial: nothing is chosen among them.")
 # the option of run_research_backtest, offered only where the setting is on
-OFFERED = ("\n\n`time_shift`: true asks which signal earns its place. The declared values are run again with all signals 20 days to a quarter of the "
-           f"years late, and, with 2 to {MAX_ALONE} signals, with each one late by itself while the others stay on time. The reply's `time_shift` says how much of the edge "
-           f"is left without the timing of each. It takes {MOVES} simulations for each of these views, often longer than the rest of the backtest, and adds no trial. "
-           + CAVEATS)
+OFFERED = ("\n\n`time_shift`: true measures how much of the edge is left when all signals are read late, by 20 days to a quarter of the years, and, "
+           f"with 2 to {MAX_ALONE} signals, when each one alone is. It takes {MOVES} simulations for each of these views, often longer than the rest of the backtest, "
+           "and adds no trial. " + CAVEATS)
 FIELD = {"type": "boolean", "description": "Optional: true to run it again with its signals late, together and one by one."}
 
 

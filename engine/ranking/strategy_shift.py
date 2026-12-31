@@ -1,4 +1,4 @@
-"""`research strategies shift --strategy ID`: which of the strategy's signals earns its place?
+"""`research strategies shift --strategy ID`: how much of the strategy's edge is left without the timing of its signals?
 
 Owner only. The strategy is run again on a new copy of its own session's data, which ends at its cap, with its signals late,
 all together and one by one (engine/tools/time_shift.py). So nothing of a final test or of paper is read, and nothing of an evaluation. The result is a line in
@@ -62,7 +62,7 @@ def report(r: Mapping) -> Iterator[str]:
         return f"{100 * x:+.1f}"
 
     unit = "points a year" if r["measure"] == "annual_edge" else "percent"
-    yield f"{r['strategy_id']}: which of its signals earns its place? For you only, and it decides nothing."
+    yield f"{r['strategy_id']}: how much is left when its signals are read late. For you only, and it decides nothing."
     for line in answers(r):
         yield f"  {line}"
     yield f"  {CAVEATS}"

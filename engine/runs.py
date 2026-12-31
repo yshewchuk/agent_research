@@ -119,7 +119,7 @@ LEAST_STRENGTH = 0.25
 SIGNAL_RULE_SETTINGS = ("strategy_signals", "least_strength")
 # off unless the line says true, and only then among a run's settings, so that nothing changes without the line
 # backtest_details: a developer's backtest also says what the strategy did (engine/tools/what_it_did.py)
-# backtest_time_shift: a developer may ask a backtest which signal earns its place (engine/tools/time_shift.py)
+# backtest_time_shift: a developer may ask a backtest how much of the edge is left with its signals late (engine/tools/time_shift.py)
 OFF_UNLESS_SET = ("backtest_details", "backtest_time_shift")
 # the settings that are whole numbers, with the range each may take (None: no upper end)
 WHOLE_NUMBER_SETTINGS = {
