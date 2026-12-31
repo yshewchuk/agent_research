@@ -16,7 +16,7 @@ from engine.agents.toolserver import tool_definitions
 from engine.config import ConfigError
 from engine.gates import resolve_settings
 from engine.ledger import Ledger
-from engine.ranking import strategy_shift
+from engine.ranking import shuffle, strategy_shift
 from engine.runs import check_settings, end_run, open_run
 from engine.sim.accounting import RuleBreach, build_inputs, simulate
 from engine.sim.decisions import trusted_factory
@@ -123,6 +123,7 @@ def test_no_moved_version_trades_on_a_later_price():
 
 def test_the_moves_are_spread_out_and_always_the_same():
     left_out, days = moves(2400)
+    assert module.LEAST_MOVE == shuffle.LEAST_MOVE == 20
     assert left_out == 600 and len(days) == MOVES == len(set(days)) and days == sorted(days) == moves(2400)[1]
     assert 20 <= days[0] and days[-1] <= 600 and max(np.diff(days)) <= 2 * 15 and days != moves(2400, seed=1)[1]
     assert min(moves(2400, horizon=60)[1]) >= 60

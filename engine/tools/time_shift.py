@@ -33,7 +33,6 @@ import numpy as np
 
 from ..gates.claims import LOWER_RISK, RETURN, compare
 from ..gates.outlook import development_edge
-from ..ranking.shuffle import LEAST_MOVE
 from ..runner import StrategyError
 from ..sim.accounting import Inputs, RuleBreach, simulate
 from ..sim.decisions import close_source
@@ -42,6 +41,7 @@ from ..sim.walkforward import Pool
 from .beside_mix import short
 
 MOVES = 40
+LEAST_MOVE = 20                  # days, as for the shuffle of a single signal; the ranking is not for tools to read, so it is written out here
 LEAST_RUN = 30                   # versions that must have run through, for a standard deviation
 SHARE = 4                        # the moves reach over the first of so many equal parts of the measured days
 LEAST_DAYS = 756                 # measured days a strategy needs: three years, of which the versions are measured on the last two and a bit
