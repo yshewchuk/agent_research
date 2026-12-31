@@ -632,7 +632,7 @@ def _simulate_intraday(inputs: Inputs, source: DecisionSource, *, starting_cash:
     fills: list[Fill] = []
     fill_sessions: list[int] = []
     unfilled: list[Unfilled] = []
-    ended_with_holdings: list[pd.Timestamp] = []
+    ended_with_holdings: list[int] = []                    # places in the session index
     flat_breaches: list[FlatBreach] = []
     ordered_at: dict[int, dict[str, int]] = {}
 
@@ -777,7 +777,7 @@ def _simulate_intraday(inputs: Inputs, source: DecisionSource, *, starting_cash:
 
         if close_bars[i] and any(cur_shares):
             sess_ts = pd.Timestamp(int(clock_session[bar]), unit="D")
-            ended_with_holdings.append(sess_ts)
+            ended_with_holdings.append(int(session_idx_arr[i]))
             if schedule.flat:
                 held_map = {funds[j]: cur_shares[j] for j in range(n_funds) if cur_shares[j]}
                 if enforce_flat:
@@ -810,7 +810,7 @@ def _simulate_intraday(inputs: Inputs, source: DecisionSource, *, starting_cash:
     if len(rolling_orders) > 5:
         rolling_orders[5:] -= cs[:-5]
     orders_per_week = pd.Series(rolling_orders, index=session_index, name="orders_per_week")
-    holdings_index = pd.DatetimeIndex(ended_with_holdings, name="session")
+    holdings_index = session_index[np.array(ended_with_holdings, dtype=np.intp)]      # its own labels, in its own unit
     total_cost = math.fsum(f.cost for f in fills)
 
     return Simulation(
