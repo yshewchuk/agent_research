@@ -17,12 +17,14 @@ from engine.config import ConfigError, Instance
 from engine.curated import save_index
 from engine.ingest.market_days import MANIFEST_KEY
 from engine.instance import TEMPLATES, init_instance
+from engine.outcomes import outcome_menu
 from engine.series import entry
 from engine.storage import open_storage
 from engine.upgrade import apply_upgrade, format_report, inspect_instance
 from tests.stores import set_config
 
-NAMES = ("developers_daily", "developers_five_minute", "finders_daily")
+NAMES = ("developers_daily", "developers_five_minute", "finders_daily", "finders_five_minute")
+MARKS = {"published": {NEEDS_WEB}, "adds": {NEEDS_RECORD}}          # of the blocks of `begin`
 UNIVERSE = yaml.safe_load((TEMPLATES / "config" / "universe.research.yaml").read_text())
 FUNDS = {*UNIVERSE["tradeable"], *UNIVERSE["non_traded"]}
 # no line without words, no two lines run together, no list without an item, no place left to fill in
@@ -60,11 +62,11 @@ def rows(s):
 @pytest.mark.parametrize("name", NAMES)
 def test_every_text_is_whole_and_names_no_fund(inst, name):
     s = load_sets(inst)[name]
-    fixed, texts = {"developers_daily": {3, 4}, "developers_five_minute": {3}, "finders_daily": {3}}[name], set()
+    fixed, texts = {3, 4} if name == "developers_daily" else {3}, set()
     for row in rows(s):
         text, marks = without_marks(marked := s.text(row))
         assert len(row) in fixed and s.always <= set(row)
-        assert marks == ({NEEDS_WEB} if row.get("begin") == "published" else set())
+        assert marks == MARKS.get(row.get("begin"), set())
         assert not GAP.search(text) and text.endswith(".\n") and FUNDS.isdisjoint(re.findall(r"\w+", text))
         assert text.count("\n- **") == len(row) - len(s.always)
         for factor, blocks in s.factors.items():         # a factor that is not fixed leaves no trace
@@ -98,11 +100,25 @@ def test_what_the_templates_funds_do_not_allow_is_never_asked(inst):
     for row in rows(sets["finders_daily"]):
         assert row.get("predict") != "ranking" or row.get("funds", "together") == "together"
         assert row.get("predict") != "relative" or row.get("funds") not in ("sector", "government")
+    assert "ranking" not in sets["finders_five_minute"].factors["predict"]               # the menu of that track has none
+    for row in rows(sets["finders_five_minute"]):
+        assert row.get("predict") != "relative" or row.get("funds") not in ("sector", "government")
     for name in NAMES[:2]:
         for row in rows(sets[name]):
             assert row.get("decide") != "which" or (row.get("how_many") != "one" and row.get("funds") != "sector")
             assert row.get("how_many") not in ("two", "several") or row.get("funds") != "sector"
             assert row.get("how_many") != "several" or row.get("funds") != "intl"
+
+
+def test_the_five_minute_finders_are_asked_for_what_their_menu_offers(inst):
+    """The words of `how_far` and `predict` against the menu of that track."""
+    s, menu = load_sets(inst)["finders_five_minute"], outcome_menu(interval="5m")
+    assert f"({menu['horizon']['max']} five-minute bars)" in s.factors["how_far"]["hours"] and len(s.factors["how_far"]) == 4
+    windows = {k["kind"]: set(k["windows"]) for k in menu["kinds"]}
+    for kind in ("forward_return", "forward_relative_return", "forward_downside_volatility"):         # return, relative, falls
+        assert windows[kind] == {"bars", "to_close", "overnight"}
+    assert "stock_groups" not in s.factors["data"] and "forward_group_return" not in windows
+    assert not re.search(r"\d:\d\d|o'clock|morning|afternoon|midday|noon|\blunch|first hour|last hour", " ".join(s.text(row) for row in rows(s)))
 
 
 def test_the_general_finder_texts_name_no_fund_and_carry_only_the_mark_for_the_record():
@@ -125,7 +141,8 @@ def times(s, r):
 
 
 @pytest.mark.parametrize("name,sessions", [(name, n) for name in NAMES for n in (1, 10, 24)]
-                         + [("developers_daily", 88), ("developers_five_minute", 68), ("finders_daily", 120)])
+                         + [("developers_daily", 88), ("developers_five_minute", 68), ("finders_daily", 135),
+                            ("finders_five_minute", 125)])
 def test_a_round_is_even_and_every_pair_meets_where_there_are_enough_sessions(inst, name, sessions):
     s = load_sets(inst)[name]                            # with the blocks that need data
     r = draw(s, sessions, seed=sessions)
@@ -243,8 +260,9 @@ def test_a_made_up_market_gets_the_same_set_without_the_kinds_of_funds(inst, cap
         assert [*s.factors] == [f for f in sets[name].factors if f != "funds"] and s.others == others
         assert without[0] == "funds (real_market)" and s.frame == sets[name].frame and s.always == sets[name].always
         for row in draw(s, 12, 1).rows:
-            assert "Funds:" not in s.text(row) and "calendar" not in s.text(row) and not GAP.search(s.text(row))     # and no mark
-        assert ("published of begin (real_market)" in without) == (name == "developers_daily") and "published" not in s.factors.get("begin", ())
+            text, marks = without_marks(s.text(row))
+            assert "Funds:" not in text and "calendar" not in text and not GAP.search(text) and NEEDS_WEB not in marks
+        assert "published of begin (real_market)" in without and "published" not in s.factors["begin"]
     # five-minute bars are for five-minute strategies, whichever market they come from
     with pytest.raises(ConfigError, match="developers_five_minute is for the intraday store, and disguised has bars of another length"):
         on_store(sets["developers_five_minute"], "disguised")
@@ -415,7 +433,7 @@ def test_an_upgrade_keeps_the_owners_sets(inst):
         block("funds", gold="gold")(about)
     change(inst, mine)
     before = yaml.safe_load((inst.config_dir / FILE).read_text())
-    assert "sets: developers_daily, developers_five_minute (too long to show)" in format_report(inspect_instance(inst))
+    assert "sets: developers_daily, developers_five_minute, finders_five_minute (too long to show)" in format_report(inspect_instance(inst))
     apply_upgrade(inst)
     assert yaml.safe_load((inst.config_dir / FILE).read_text()) == before
     (inst.config_dir / FILE).unlink()
