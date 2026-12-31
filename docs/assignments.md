@@ -35,7 +35,7 @@ The same settings, data, number and seed always give the same round. Every facto
 
 A round for a role draws by itself which sessions work on daily and which on five-minute bars. The shares are under `rounds` in `config/assignment_sets.yaml`, a quarter on five-minute bars unless you change them. They hold for the round to within one session, and both kinds are spread over the whole of it. Everything else about a session comes from its own set.
 
-A share of 0 leaves a set out. Without five-minute bars, or for a made-up market, the round is on daily bars only, and the command says so. `--set developers_daily` in place of `--role developer` draws from that set alone, and its files begin with the name of the set.
+The shares of a role add up to 1, and a share of 0 leaves a set out. Without five-minute bars, or for a made-up market, the round is on daily bars only. In the same way a set is left out where every one of its assignments needs data that the instance lacks. The other sets then share the round, and the command says so. `--set developers_daily` in place of `--role developer` draws from that set alone, and its files begin with the name of the set.
 
 ### The list
 

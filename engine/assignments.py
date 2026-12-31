@@ -135,7 +135,8 @@ def load_shares(inst: Instance, sets: Mapping[str, AssignmentSet], role: str) ->
         need(type(share) in (int, float) and 0 <= share <= 1, f"the share of {name} must be a number from 0 to 1, such as 0.25, and not {share!r}")
     shares = {name: Fraction(str(share)) for name, share in shares.items()}
     total = sum(shares.values())
-    need(abs(total - 1) <= Fraction(1, 100), f"the shares add up to {float(total):g}, and they must add up to 1")
+    need(abs(total - 1) < Fraction(1, 10**9), f"the shares add up to {float(total):.10g}, and they must add up to 1 (thirds, for example, "
+                                              "as 0.34, 0.33 and 0.33)")
     return {name: share for name, share in shares.items() if share}
 
 
@@ -221,13 +222,17 @@ def _set(name, about, f: Path) -> AssignmentSet:
     return s
 
 
-def _check_possible(s: AssignmentSet) -> None:
+class NotOffered(ConfigError):
+    """A sound set of which this instance's sessions are offered too little for a whole assignment."""
+
+
+def _check_possible(s: AssignmentSet, error: type[ConfigError] = ConfigError) -> None:
     found = s.together()
     never = [f"{factor}: {block}" for factor, blocks in s.factors.items() for block in blocks if ((factor, block),) not in found]
     if never:
-        raise ConfigError(f"{s.file}, set {s.name}: leave_out leaves no assignment with {', '.join(never)}")
+        raise error(f"{s.file}, set {s.name}: leave_out leaves no assignment with {', '.join(never)}")
     if none := [n for n in range(s.others[0], s.others[1] + 1) if next(s.possible(n), None) is None]:
-        raise ConfigError(f"{s.file}, set {s.name}: leave_out leaves no assignment that fixes {none[0]} of the other factors")
+        raise error(f"{s.file}, set {s.name}: leave_out leaves no assignment that fixes {none[0]} of the other factors")
 
 
 # ---------- a set for one instance ----------
@@ -241,7 +246,7 @@ def on_store(s: AssignmentSet, store: str) -> AssignmentSet:
 
 def for_instance(inst: Instance, s: AssignmentSet) -> tuple[AssignmentSet, list[str]]:
     """The set with only the blocks whose needs the instance's sessions are offered, without the factors that have no block
-    left, and a word on each thing left out."""
+    left, and a word on each thing left out. Raises NotOffered where that leaves no set to draw from."""
     offered = _offered(inst, s) if s.needs else set()
     gone = {at: kind for at, kind in s.needs.items() if kind not in offered}
     if not gone:
@@ -251,10 +256,10 @@ def for_instance(inst: Instance, s: AssignmentSet) -> tuple[AssignmentSet, list[
     lines, always = {f: line for f, line in s.lines.items() if f in factors}, s.always & factors.keys()
     fewest, most = (min(n, len(factors) - len(always)) for n in s.others)
     if lost and (lost.keys() - s.lines.keys() or not (fewest or lines.keys() & always)):
-        raise ConfigError(f"{s.file}, set {s.name}: no whole assignment is left without {', '.join(lost)}, which needs "
-                          f"{', '.join(lost.values())}. Sessions on the {s.store} store of this instance are not offered that")
+        raise NotOffered(f"{s.file}, set {s.name}: no whole assignment is left without {', '.join(lost)}, which needs "
+                         f"{', '.join(lost.values())}. Sessions on the {s.store} store of this instance are not offered that")
     left = replace(s, factors=factors, lines=lines, always=always, others=(fewest, most))
-    _check_possible(left)
+    _check_possible(left, NotOffered)
     return left, [*(f"{f} ({kinds})" for f, kinds in lost.items()), *(f"{b} of {f} ({kind})" for (f, b), kind in gone.items() if f not in lost)]
 
 
@@ -426,32 +431,37 @@ class WholeRound:
 
 def draw_for(inst: Instance, role: str, sessions: int, seed: int, store: str | None = None) -> WholeRound:
     """A round for a role, from the sets that `rounds` names. Each gets its share of the sessions, to within one, and is then
-    drawn by itself, as `draw` does. A set that no session could work on, such as five-minute bars where there are none, is
-    left out, and the others share the round. `store`: another one than the sets' own."""
+    drawn by itself, as `draw` does. A set that no session could work on, such as five-minute bars where there are none or
+    one that rests on data the instance lacks, is left out, and the others share the round. `store`: another one than the sets' own."""
     if sessions < 1:
         raise ValueError("a round has at least 1 session")
     sets, chosen, notes = load_sets(inst), {}, []
     shares = load_shares(inst, sets, role)
     for name in shares:
-        if reason := _no_session(inst, sets[name], store or sets[name].store):
+        s = sets[name]
+        if not (reason := _no_session(inst, s, store or s.store)):
+            try:
+                chosen[name] = for_instance(inst, on_store(s, store or s.store))
+            except NotOffered as e:
+                reason = str(e).removeprefix(f"{s.file}, set {name}: ")
+        if reason:
             notes.append(f"No session from {name}: {reason}.")
-        else:
-            chosen[name] = on_store(sets[name], store or sets[name].store)
     if not chosen:
         raise ConfigError(f"no set is left for a round for the role {role}. {' '.join(notes)}")
-    if notes and all(s.store != intraday.TRACK for s in chosen.values()):
-        notes.append("The whole round is on daily bars.")
+    if notes:
+        five = {s.store == intraday.TRACK for s, _ in chosen.values()}
+        notes.append("The other sets share the whole round." if len(five) > 1
+                     else f"The whole round is on {'five-minute' if five == {True} else 'daily'} bars.")
 
     # The shares laid end to end over the sessions, from a point that the seed chooses: each set gets its share rounded up
     # or down, and rounded up as often as it should be, so that many small rounds keep the shares too.
     rng, total = random.Random(seed), sum(shares[name] for name in chosen)
     at, parts, places = Fraction(rng.random()), [], []
-    for name, s in chosen.items():
+    for name, (s, without) in chosen.items():
         upto = at + sessions * shares[name] / total
         n, at = floor(upto) - floor(at), upto
         if not n:
             continue
-        s, without = for_instance(inst, s)
         if without:
             notes.append(left_out(s, without))
         parts.append((s, r := draw(s, n, seed)))

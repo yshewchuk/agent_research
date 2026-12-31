@@ -375,9 +375,43 @@ def test_a_share_of_nothing_leaves_a_set_out(inst):
         assert [(s.name, len(r.rows)) for s, r in whole.parts] == [("finders_daily", 6)] and "bars" not in " ".join(whole.notes)
 
 
+def test_a_set_that_rests_on_missing_data_leaves_the_round_to_the_others(inst):
+    def needs(about):                                    # `job` stands in the frame, so no assignment can do without it
+        about["sets"]["developers_daily"]["factors"]["job"]["needs"] = "orats"
+    with_five_minute_bars(inst)
+    change(inst, needs)
+    whole = draw_for(inst, "developer", 8, 1)
+    assert [(s.name, len(r.rows)) for s, r in whole.parts] == [("developers_five_minute", 8)]
+    assert whole.notes[0].startswith("No session from developers_daily: no whole assignment is left without job, which needs orats. ")
+    assert whole.notes[1] == "The whole round is on five-minute bars."
+
+    change(inst, lambda about: (about["sets"].update(more={**about["sets"]["developers_daily"], "factors": {
+        **about["sets"]["developers_daily"]["factors"], "job": {"blocks": {"open": "Any."}}}, "leave_out": []}),
+        about["rounds"].update(developer={"developers_daily": 0.5, "more": 0.25, "developers_five_minute": 0.25})))
+    whole = draw_for(inst, "developer", 8, 1)
+    assert [(s.name, len(r.rows)) for s, r in whole.parts] == [("more", 4), ("developers_five_minute", 4)]
+    assert whole.notes[1] == "The other sets share the whole round."
+
+    save_index(open_storage(inst), {"files": []})        # nothing is left for five-minute bars either
+    change(inst, lambda about: about["rounds"].update(developer={"developers_daily": 0.75, "developers_five_minute": 0.25}))
+    with pytest.raises(ConfigError, match="no set is left for a round for the role developer. No session from developers_daily: no whole"):
+        draw_for(inst, "developer", 8, 1)
+    # what is wrong in the file or the settings is no missing data
+    with_five_minute_bars(inst)
+    change(inst, lambda about: about["sets"]["developers_daily"]["factors"]["job"].update(needs="tea leaves"))
+    with pytest.raises(ConfigError, match="needs 'tea leaves'"):
+        draw_for(inst, "developer", 8, 1)
+    change(inst, needs)
+    set_config(inst, "data", cap_date=None)
+    with pytest.raises(ConfigError, match="cap_date is not set"):
+        draw_for(inst, "developer", 8, 1)
+
+
 @pytest.mark.parametrize("shares,message", [
     ({"finders_daily": 0.75, "finders_five_minute": 0.5}, "the shares add up to 1.25, and they must add up to 1"),
     ({"finders_daily": 0, "finders_five_minute": 0}, "the shares add up to 0, and they must add up to 1"),
+    ({"finders_daily": 0.75, "finders_five_minute": 0.24}, "the shares add up to 0.99, and they must add up to 1 (thirds, for example, as 0.34"),
+    ({"finders_daily": 0.75, "finders_five_minute": 0.2499999}, "the shares add up to 0.9999999, and they must"),
     ({"finders_daily": 75, "finders_five_minute": 25}, "the share of finders_daily must be a number from 0 to 1, such as 0.25, and not 75"),
     ({"finders_daily": 1.25, "finders_five_minute": -0.25}, "the share of finders_daily must be a number from 0 to 1"),
     ({"finders_daily": "most"}, "the share of finders_daily must be a number from 0 to 1, such as 0.25, and not 'most'"),

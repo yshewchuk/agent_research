@@ -25,7 +25,8 @@
 
 # What a round for a role is made of (`research draw-assignments --role finder --sessions N`): the sets, each with its share
 # of the sessions. So every round holds sessions on daily and on five-minute bars, and nobody has to think of it. The shares
-# of a role add up to 1, and 0 leaves a set out. Without five-minute bars the whole round is on daily ones.
+# of a role add up to 1 (thirds as 0.34, 0.33 and 0.33), and 0 leaves a set out. A set that no session here could work on,
+# such as one on five-minute bars where there are none, is left out too, and the others share the round.
 rounds:
   finder: {finders_daily: 0.75, finders_five_minute: 0.25}
   developer: {developers_daily: 0.75, developers_five_minute: 0.25}
