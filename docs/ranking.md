@@ -3,7 +3,8 @@
 `research signals rank --store S` lists an instance's registered signals by the strength to be expected of them from here on, each
 with the chance that its effect is real. `research signals new-days` measures the same signals on days that came after them. Both are
 for the owner: no agent tool shows them, and they change no card, confirmation or test. By a setting that is off, developers
-can [choose signals by a strength](#choosing-signals-by-strength) worked out in the same way from the cards alone.
+can [choose signals by a strength](#choosing-signals-by-strength) worked out in the same way from the cards alone. By another, finders are
+told [how many earlier signals like theirs held up](#what-finders-are-told-of-earlier-signals).
 
 `--kind volume` lists one kind alone, each signal at its place among all. The whole list says how many of each kind stand in its top
 half, since one kind can fill it.
@@ -167,6 +168,32 @@ what a strategy may read, and `explore` and `chart` read only that.
 **Before switching it on**, run `research recheck-signals --record` on the store: a card of volatility or volume without a judgment [may read too high](#what-is-read) and
 would be offered for it. An instance with its own copy of the developer's role text may have to take today's wording first; the launcher refuses to start a developer
 whose role or method text still tells of confirmed signals only.
+
+## What finders are told of earlier signals
+
+A finder never sees how a signal did on the bars held back, and so cannot tell how far one good test carries. With `held_up_shown: true` in
+`config/research.yaml`, or in the sessions that [drew it](simulator.md#features-for-a-share-of-the-sessions), the reply to `test_signal` has `earlier_signals`:
+
+    {"t": 3.4, "held_up": "Of about 80 earlier signals on the return of one fund with a t from 3 to 4 here, about 15% held up later."}
+
+`t` is the test's own result, the one that the claim is judged by, on the finder's bars. Held up means that the 90% range on the bars held back lies wholly on the claimed side.
+
+- **By kind and strength only** (`engine/ranking/for_finders.py`). Never by fund, theme or signal, and never beside another kind: returns hold up less often than volatility and volume, and nobody is
+  to be drawn to what is easy. The text says that a low share is normal for returns.
+- **In bands** of a t up to 2, 3, 4, 5, 6 and above, joined until each holds at least 30 signals of the kind. They do not overlap. With fewer than 30 counted, the reply says that too few are known.
+- **Counted once, as the session starts**, and kept in its run record as `held_up`. What the session registers changes nothing for it.
+- **By tens.** The signals of a kind between two of those steps are counted in the order they were registered, ten at a time. Those after the last full ten wait. The share is told in steps of 5%, with
+  "5% or fewer" and "95% or more" at the ends. The run record keeps how many of the counted ones held up, for the owner.
+- **Near-copies** are the signals that the cards name as duplicates of another, as for the [strength at registration](ranking-strategies.md#strength-at-registration). They count once, by the first of them
+  that has a result. Two signals that share most of their luck without being named so count as two here, and as one in [the owner's list](#near-copies). To find those, every signal is run again on
+  all days, those held back among them: 25 to 31 seconds for 100 signals on 13 years of four funds, against a twentieth of a second from the cards.
+- The signals are those of the same store that were measured by the end of the bars held back, so five-minute signals count by themselves.
+
+**What is promised, and what is not.** A session never learns more during its own time. Two sessions whose notes are set side by side were told the same, or numbers that differ by whole tens of signals. So
+registering one signal, a copy or a new one, never shows how it did. What two notes can tell is roughly how ten signals did together, and a session that registered most of a ten could read that as
+its own average. A [re-check](measurements.md#re-checking-signals-under-the-rule-in-force) of cards on record, or other bars held back, makes the counts anew, and then the tens may be others.
+
+It counts no trial, and a store that holds nothing back shows nothing. A session [without earlier work](fresh-eyes.md) sees it too.
 
 ## The chance that it is real
 

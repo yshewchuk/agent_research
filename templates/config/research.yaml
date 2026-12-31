@@ -19,8 +19,9 @@ walk_forward_train_bars: 756   # the first training window; each later one also 
 walk_forward_test_bars: 252    # each test block
 walk_forward_gap: 5            # bars left out between the end of training and the start of its test
 max_strategies_per_signal:     # strategies that may be submitted on one signal; empty: no limit
-# The next three, strategy_signals, backtest_details and backtest_time_shift, hold for every developer run. To give one to a
-# share of the sessions instead, see developer_features in agents.yaml.
+# The next four, strategy_signals, backtest_details, backtest_time_shift and strength_shown, hold for every developer run, and
+# held_up_shown for every finder run. To give one to a share of the sessions instead, see developer_features and
+# finder_features in agents.yaml.
 # Which signals a strategy may read. confirmed, also when the line is absent: those whose result on the bars held back is
 # clearly on the finder's side. strength: those, and any other whose expected strength from all its years is at least
 # least_strength, in t a year; developers then choose by it (docs/ranking.md, "Choosing signals by strength").
@@ -32,6 +33,14 @@ max_strategies_per_signal:     # strategies that may be submitted on one signal;
 # A developer may ask a backtest how much of the edge is left when its signals are read late, by days or, on five-minute bars, by
 # whole sessions (docs/ranking-strategies.md, "The time shift"). It cannot tell a lucky signal from a real one. It takes 21 more runs of the strategy with one signal and up to 101 with four. Off when the line is absent.
 # backtest_time_shift: true
+# A developer's backtest and the strategies on record also say what to expect of the strategy from here on: the figure of the owner's
+# list, from the days that a developer may read and from nothing else (docs/ranking-strategies.md, "The figure that developers
+# see"). A backtest makes about two more runs of the strategy for it. Off when the line is absent.
+# strength_shown: true
+# A finder's test also says how many earlier signals on the same kind of outcome, about as strong, held up on the bars held back.
+# Counted as the session starts, so that nobody learns a result of its own (docs/ranking.md, "What finders are told of earlier
+# signals"). Off when the line is absent.
+# held_up_shown: true
 # A strategy may hold only the funds named in the outcomes of the signals it reads, their inverse
 # funds (inverse_of in config/universe.yaml) and cash; anything else is refused at backtest and at
 # submission and rejected in evaluation. true when the line is absent.

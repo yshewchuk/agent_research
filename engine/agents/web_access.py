@@ -120,6 +120,6 @@ def report(inst: Instance, early: bool = False) -> Iterator[str]:
     yield from compared(drawn_sessions(inst, "web", has_web, "developer"), named, early,
                         "None yet. Set web_access_developers in config/agents.yaml to a share, such as 0.5, to draw them "
                         "(docs/web-access.md).", DEVELOPER_ROWS)
-    if others := counts(inst):
+    if others := list(counts(inst)):
         yield ""
-        yield others
+        yield from others

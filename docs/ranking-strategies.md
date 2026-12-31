@@ -2,7 +2,8 @@
 
 `research strategies rank` lists the strategies of an instance by what is expected of them from here. It helps the owner choose
 which one gets a final test, and which has earned more trust on paper. It is for the owner only. No agent tool shows it, no gate
-reads it, and it decides nothing.
+reads it, and it decides nothing. By a setting that is off, developers see [the figure of a strategy](#the-figure-that-developers-see), worked
+out from what they may know, and never its place.
 
     research strategies rank                    # the real store
     research strategies rank --store intraday   # the five-minute track
@@ -363,6 +364,43 @@ the strategy. What the step said is in `reports/strength_at_registration/log.txt
 **Time.** A daily strategy on a made-up market of 13 years and four funds took two minutes, at low priority on 12 processors with a load of 14,
 nearly all of it for the gates. A five-minute strategy takes [five to seven](evaluation.md#five-minute-strategies). The figures themselves took
 less than a second beside 300 signals.
+
+## The figure that developers see
+
+With `strength_shown: true` in `config/research.yaml`, or in the sessions that [drew it](simulator.md#features-for-a-share-of-the-sessions), a
+developer sees how strong its work looks while it can still make use of it (`engine/tools/how_strong.py`, `engine/ranking/for_developers.py`):
+
+- **In a backtest**, as the last part of the reply, `expected_from_here`:
+
+      {"claim": "return", "unit": "of the account a year beyond its own mix, with what smaller or larger falls are worth",
+       "expected": 0.0926, "range_90": [0.0482, 0.1371], "chance_above_zero": 0.99,
+       "moves_it_most": "What takes most off it, a year: orders filled one bar late (-2.3%), then the short time it could be measured, 3.0 of 4.0 years (-1.1%)."}
+
+- **In `search_ledger`**, for each strategy that an evaluation has checked without finding a fault: `expected`, `expected_range_90` and
+  `chance_above_zero` in the list, and `expected_from_here` in the record of one strategy.
+
+**It is the figure of the list**, by the same formula and settings. A backtest has no evaluation, so it makes the runs that the evaluation will make
+(`engine/gates/part_of_stress.py`): the dearer costs and the fills one bar late. The nearby settings are run by the backtest in any case, and only one that ended at the limit of
+orders, which the evaluation does not hold it to, is run again. That is two runs more for most strategies, and no trial. `moves_it_most` works the figure out again without each thing that holds it back: the run that is weaker than the strategy as built,
+the tries, and that it could not be measured on all years of the session.
+
+**Where it differs from the owner's figure:**
+
+- A backtest counts the tries up to that moment. Later tries of the session count in the evaluation, and a few more change little.
+- A signal counts by its card. Its [new days](ranking.md#new-days) are left out, and so is a signal with anything measured after the session's last day. The owner's list
+  takes the cards of its own day, a session those that are there when it asks.
+- The owner's figure after a final test or days on paper holds those as well. The developer's never does.
+- Settings of the evaluator or of the list that were changed in between.
+
+**What it never shows.** Nothing of a final test, of paper trading, of signals' new days or of days after the session's last one. Of an evaluation only what it found on development days is
+read, and one that was made without a final test is taken before a later one with it. So a strategy whose test is known has the figure it would have without. `tests/test_how_strong.py` compares
+a ledger with and without such records, byte for byte. A search always said in `evaluations` that a strategy was tested, and still does. Nor is there a place, a rank or one of the owner's limits.
+
+**What is kept.** The backtest's part goes into the trial's record and the strategy's, so that it can later be set beside what happened. Other developers do not
+see it on a strategy's card: there the figure of its evaluation stands. If the figure cannot be worked out, `unavailable` says why and the backtest is not affected.
+
+**Time.** On a made-up market of 13 years and four funds a backtest took 16 to 20 seconds without it and 19 to 22 with it, 3 of them for the figure. On two years of
+five-minute bars it took 6.4 seconds without and 8.0 with it. A search of the ledger takes at most a fifth of a second longer beside 250 signals.
 
 ## The settings
 

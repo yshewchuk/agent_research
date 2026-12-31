@@ -41,6 +41,7 @@ import math
 import time
 from contextlib import nullcontext
 from dataclasses import dataclass
+from functools import partial
 from itertools import product
 
 import numpy as np
@@ -48,6 +49,7 @@ import numpy as np
 from .. import confirmation
 from ..gates.claims import CLAIMS, FALLING, RETURN, claim_of
 from ..gates.costs import break_even_cost
+from ..gates.part_of_stress import measured_nearby, strategy_of
 from ..gates.risk import checked as checked_risk
 from ..ledger import AssignmentClosed, LedgerError
 from ..runs import RunContext
@@ -67,6 +69,8 @@ from ..sources import has_web, take_origin
 from ..staticcheck import check_code
 from .beside_mix import beside_mix
 from .common import Inputs, Rejected, Reply, no_later, static_check
+from .how_strong import FROM_HERE, from_here
+from .how_strong import STRENGTH as STRENGTH_SHOWN
 from .overlap import overlap
 from .records import _confirmation, may_read, signal_rule
 from .signals import ORIGIN_FIELDS, ask_about_pages, declared_origin, values_of
@@ -559,7 +563,17 @@ def _backtest(ctx: RunContext, code: str, p: Prepared, grid: dict | None, claim:
         raise Rejected("constraints", "the strategy breaks an account rule in a walk-forward simulation: "
                                       f"day {m.label(exc.bar)}: {exc.rule}: {exc.detail[:300]}",
                        record=dict(record, breach=_breach(m, exc))) from None
-    near = nearby_parameters(inputs, make_source, declared, parallel=parallel, start=start, apart=apart, **options)
+    from .outlook import backtest_outlook       # here: engine.evaluation imports this module
+    clock = time.perf_counter()
+    outlook, measures = backtest_outlook(ctx, full, inputs, local, code=code, declared=declared, ids=ids,
+                                         claim=claim, max_risk=max_risk)
+    record["outlook_seconds"] = round(time.perf_counter() - clock, 3)
+    strategy = None                             # for its figure from here on, by the settings and blocks of the outlook
+    if ctx.settings.get(STRENGTH_SHOWN) and measures is not None:
+        strategy = strategy_of(full, measures.dev.block, claim=claim, declared=declared, settings=measures.settings,
+                               starting_cash=local["starting_cash"], benchmark_fund=local["benchmark_fund"])
+    near = nearby_parameters(inputs, make_source, declared, parallel=parallel, start=start, apart=apart,
+                             measure=strategy and partial(measured_nearby, strategy), **options)
     # a fund outside the signals' cards, reached in any simulation (a grid point or a neighbour)
     _funds_refused(funds, record)
     undeclared = [{"line": n.line, "value": n.value} for n in undeclared_numbers(code)]
@@ -598,13 +612,9 @@ def _backtest(ctx: RunContext, code: str, p: Prepared, grid: dict | None, claim:
     }
     trials = max(1, points)
     result["trials_counted"] = trials
-    from .outlook import backtest_outlook       # here: engine.evaluation imports this module
-    clock = time.perf_counter()
-    outlook, measures = backtest_outlook(ctx, full, inputs, local, code=code, declared=declared, ids=ids,
-                                         claim=claim, max_risk=max_risk)
     # Finish the funds record first. A breach in an extra run only makes that edge unavailable.
     record.update(simulations=simulations, grid_points_tried=wf.grid_points_tried, undeclared_numbers=len(undeclared),
-                  outlook_seconds=round(time.perf_counter() - clock, 3), funds=_funds_record(funds))
+                  funds=_funds_record(funds))
     clock = time.perf_counter()
     result["walk_forward"]["beside_fixed_mix"] = beside_mix(full, wf, inputs, local, claim, measures)
     record["beside_mix_seconds"] = round(time.perf_counter() - clock, 3)
@@ -639,6 +649,11 @@ def _backtest(ctx: RunContext, code: str, p: Prepared, grid: dict | None, claim:
         result["what_it_did"] = what_it_did(full, inputs, None if measures is None else measures.dev,
                                             measures.judge if measures is not None and claim == FALLING else None)
     result["outlook"] = outlook
+    if ctx.settings.get(STRENGTH_SHOWN):
+        clock = time.perf_counter()
+        with Pool(inputs, make_source, parallel, apart) as pool:
+            result[FROM_HERE] = from_here(ctx, strategy, full, lambda: outlook["figures"], result, near.rows, trials, pool.submit)
+        record["from_here_seconds"] = round(time.perf_counter() - clock, 3)
     record["backtest"] = result
     return Reply(result=result, trials=trials, record=record)
 

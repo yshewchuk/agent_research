@@ -6,6 +6,7 @@ strategies' final test the second half. The last bars of a session echo its firs
 run registers as a signal and a developer's run trades. The tests share one instance and run in order: a
 final test, once released, stays released."""
 import json
+import re
 from datetime import date, timedelta
 
 import numpy as np
@@ -18,16 +19,20 @@ from engine.cli import main
 from engine.config import ConfigError, Instance
 from engine.evaluation import SIGNAL_CHANGED, EvaluationError, checked_spec, code_checksum, evaluate_strategy, holdout_span, web_discount
 from engine.instance import init_instance
+from engine.gates.part_of_stress import replays
 from engine.intraday import session_schedule
 from engine.intraday_market import Fund, make_market, write_market
 from engine.ledger import Ledger
-from engine.ranking import kept_runs
-from engine.ranking.strategies import report, strategy_list
+from engine.ranking import for_developers, kept_runs
+from engine.ranking.strategies import add_support, expect, report, strategy_list
+from engine.ranking.strategies import settings_of as ranking_settings
+from engine.ranking.strategy_evidence import development_side, read
 from engine.runs import end_run, start_run
 from engine.sandbox import lockdown
 from engine.sessions import closes, sessions_between
 from engine.storage import open_storage
-from engine.tools import call_tool
+from engine.tools import call_tool, how_strong
+from engine.tools import intraday as intraday_tools
 from tests.stores import set_config
 
 SUPPORT = lockdown.support()
@@ -85,7 +90,7 @@ def setup(tmp_path_factory):
     inst = Instance(init_instance(tmp_path_factory.mktemp("intraday-evaluation") / "inst", "calibration"))
     funds = {"FABLE-01": Fund(planted=2.5), "FABLE-02": Fund(beta=0.0)}
     write_market(inst, *make_market(funds, FIRST, date(2020, 12, 31), 0), blocks=BLOCKS)
-    set_config(inst, "research", bootstrap_samples=100, lookahead_bands=1, lookahead_bands_at_registration=2)
+    set_config(inst, "research", bootstrap_samples=100, lookahead_bands=1, lookahead_bands_at_registration=2, strength_shown=True)
     f = inst.config_dir / "evaluation.yaml"
     settings = yaml.safe_load(f.read_text())
     settings["intraday"]["stress"].update(missed_order_seeds=5, resampling_samples=200)
@@ -100,6 +105,7 @@ def setup(tmp_path_factory):
     for name, code in (("good", CODE), ("again", CODE.replace("0.9", "0.8")), ("followed", CODE.replace("0.9", "0.7"))):
         shown = use(inst, developer, "run_research_backtest", code=code)
         assert not [word for word in WHOLE_DAY if word in json.dumps(shown)]
+        assert list(shown["result"])[-1] == "expected_from_here" and "expected" in shown["result"]["expected_from_here"], shown["result"]["expected_from_here"]
         ids[name] = use(inst, developer, "submit_strategy", code=code, **FORM)["result"]["strategy_id"]
     end_run(inst, developer)
     return inst, ids
@@ -149,6 +155,21 @@ def test_the_evaluation_reads_no_bar_after_development_unless_released(setup, lo
     with open(record["report_path"]) as page:
         text = page.read()
     assert "decides at close-7, close-2" in text and "sessions to 2020-12-31" in text
+
+
+def test_a_backtest_showed_what_its_evaluation_gives(setup):
+    """The figure of what is expected from here, with the first of the late fills as the run one bar late. The evaluation counts the
+    session's later backtests as well, so the tries are set to those of the time."""
+    inst, ids = setup
+    ledger, spec = Ledger(inst.ledger_dir), Ledger(inst.ledger_dir).read_strategy(ids["good"])
+    record = evaluate_strategy(inst, ids["good"], release=False)
+    trial = next(t for t in ledger.trials(spec["run"]) if t["tool"] == "run_research_backtest")
+    shown, settings = trial["backtest"]["expected_from_here"], ranking_settings(inst)
+    s = read(spec, {**development_side(record), "tries": 2}, settings.return_weight)              # the finder's one and this one
+    add_support(s, for_developers.signals_known(inst, ledger, "intraday", spec["seen_through"]))
+    e = expect(s, settings, unseen=False)
+    assert [shown["expected"], *shown["range_90"]] == pytest.approx([e.expected, e.low, e.high], abs=5e-5)
+    assert shown["claim"] == "return" and trial["from_here_seconds"] < 120
 
 
 def test_replays_side_by_side_give_what_one_after_another_does(setup, monkeypatch):
@@ -349,3 +370,29 @@ def test_a_signal_that_reads_later_bars_of_the_final_test_is_rejected(setup, loa
     assert loads == [SEEN, LAST] and gate(record, "audit")["passed"]
     assert (record["verdict"], record["failure_category"]) == ("rejected", SIGNAL_CHANGED)
     assert record["failure"] == {"gate": "holdout", "checks": ["holdout_signals_unchanged"]}
+
+
+def test_the_runs_behind_the_figure_count_in_the_limit_of_decisions(setup, monkeypatch):
+    """Where they do not fit beside the backtest's own, none of them starts and the rest of the reply is the same."""
+    inst, _ = setup
+    each, asked, budget, stress = [], [], intraday_tools._budget, how_strong.part_of_stress
+    monkeypatch.setattr(intraday_tools, "_budget", lambda m, p, *more: each.append(len(p.schedule.resolve(m, p.start))) or budget(m, p, *more))
+    monkeypatch.setattr(how_strong, "part_of_stress", lambda strategy, submit, nearby: asked.append(replays(strategy, nearby)) or stress(strategy, submit, nearby))
+
+    def backtest(limit: int) -> dict:
+        monkeypatch.setattr(intraday_tools, "MAX_DECISIONS", limit)
+        run = start_run(inst, open_storage(inst), "developer", "intraday")["id"]
+        said = call_tool(inst, run, "list_universe", {})["result"]["limits"]
+        reply = call_tool(inst, run, "run_research_backtest", {"code": CODE})
+        end_run(inst, run)
+        return {**reply, "limits": said}
+
+    own = int(re.search(r"budgets (\d+) scheduled decisions", backtest(1)["rejection"]["message"]).group(1))
+    without, with_ = backtest(own + 2 * each[0] - 1), backtest(own + 2 * each[0])
+    assert without["result"].pop("expected_from_here") == {"unavailable": how_strong.NO_ROOM.format(runs=2)}
+    assert "expected" in with_["result"].pop("expected_from_here") and with_["result"] == without["result"]
+    assert asked == [[("costs", 2), ("late", 1)]]                # a nearby setting above the whole account broke a rule, and is not run again
+    assert with_["limits"]["decision_count"].endswith(", then the runs behind expected_from_here if they still fit")
+    set_config(inst, "research", strength_shown=False)
+    plain = backtest(own)
+    assert plain["result"] == without["result"] and plain["limits"]["decision_count"].endswith("neighbours and three stresses")

@@ -19,6 +19,7 @@ from ..sim.funds import funds_named
 from ..sizes import without_costs
 from ..sources import real_store
 from ..runs import RunContext
+from . import how_strong
 from .common import Inputs, Rejected, Reply, json_safe, no_later
 
 VISIBILITY_RULE = ("Titles, outcomes and statuses of all past work in this store are shown. Measurements and "
@@ -168,6 +169,8 @@ def _compact(ctx: RunContext, kind: str, ident: str, rec: dict) -> dict:
                     headline=_strategy_headline(rec) if seen else None)
         if seen:
             item["evaluations"] = _verdicts(ctx, ident)
+            if (figures := how_strong.on_record(ctx)) is not None:
+                item[how_strong.FROM_HERE] = figures.get(ident)        # null: not checked yet, or a fault was found
     elif seen:
         item.update(title=f"declined {', '.join(rec.get('signal_ids') or [])}", signals=rec.get("signal_ids"),
                     status="declined")
@@ -212,7 +215,7 @@ def _full(ctx: RunContext, kind: str, ident: str, rec: dict) -> dict:
         development = rec.get("development")
         if isinstance(development, dict):
             development = {k: v for k, v in development.items()
-                           if k not in ("outlook", "overlap", "sweep", "time_shift", "what_it_did")}
+                           if k not in ("outlook", "overlap", "sweep", "time_shift", "what_it_did", how_strong.FROM_HERE)}
             if isinstance(development.get("walk_forward"), dict):
                 development["walk_forward"] = {k: v for k, v in development["walk_forward"].items()
                                                if k != "beside_fixed_mix"}
@@ -243,6 +246,7 @@ COLUMNS = {
                    ("claim", "annualised_return", "max_drawdown")),
     "declines": (("id", "signals"), ()),
 }
+EXPECTED = ("expected", "expected_range_90", "chance_above_zero")         # of strategies, in a run that is shown it
 ALWAYS_SHOWN = ("id", "predicts", "title", "status")      # whatever date the work was seen through
 DETAIL = ("signals: by the kind of outcome they predict, with the funds and the horizon in bars or the window under "
           "predicts. signals_by_fund: a signal of a pair or a group counts under each of its funds. Send an id for one "
@@ -268,6 +272,8 @@ def _columns(ctx: RunContext, group: str, full: bool) -> list[str]:
         if ctx.role == "developer":
             short += ("declines",)
             more += (("usable_sessions",) if ctx.interval == "5m" else ()) + ("strategies",)
+    elif group == "strategies" and ctx.role == "developer" and ctx.settings.get(how_strong.STRENGTH):
+        short, more = (*short, "claim", *EXPECTED), tuple(c for c in more if c != "claim")
     return [*short, *(more if full else ())]
 
 
@@ -295,6 +301,8 @@ def _row(kind: str, item: dict, columns: list[str], named_by: dict[str, dict[str
                      confirmed=item["confirmation"]["status"] == confirmation.CONFIRMED)
     if strength := item.get("expected_strength"):
         cells.update(strength=strength["strength"], strength_range_90=strength["range_90"])
+    if figure := item.get(how_strong.FROM_HERE):
+        cells.update(zip(EXPECTED, (figure["expected"], figure["range_90"], figure["chance_above_zero"])))
     if item.get("evaluations"):
         cells["evaluations"] = _in_a_cell([
             f"{e['evaluation_id']} {e['verdict']}" + (f" ({e['failure_category']})" if e["failure_category"] else "")
@@ -303,7 +311,7 @@ def _row(kind: str, item: dict, columns: list[str], named_by: dict[str, dict[str
     row = []
     for column in columns:
         value = WITHHELD if "hidden" in item and column not in ALWAYS_SHOWN else cells.get(column)
-        if isinstance(value, float) and column != "mean_difference":      # which comes shortened already
+        if isinstance(value, float) and column not in ("mean_difference", *EXPECTED):      # which come shortened already
             value = round(value, 3)
         row.append(value)
     return row
@@ -551,6 +559,8 @@ def search_ledger(ctx: RunContext, args: dict) -> Reply:
             "signals_by_fund": _by_fund([item for kind, item in items if kind == "signal"])}
     if any("hidden" in item for _, item in items):
         head["hidden"] = HIDDEN
+    if how_strong.NOT_WORKED_OUT in ctx.cache:
+        head["expected"] = ctx.cache[how_strong.NOT_WORKED_OUT]
     if left_out:
         head["left_out"] = f"{left_out} more items do not say what these filters ask about, and are not counted or listed"
     given = {"group": group, "fund": fund, "outcome_kind": outcome_kind, "confirmation": status, "query": query,
