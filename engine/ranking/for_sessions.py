@@ -19,9 +19,8 @@ from ..config import Instance
 from ..confirmation import STRENGTH, by_strength, may_read, measured_after, required, status_text, strength_text, usable
 from ..ledger import Ledger, LedgerError
 from ..tools.common import no_later
-from .evidence import entry, near_copies, not_beyond, results
-from .listing import believed
-from .strength import Forecast, Settings
+from .listing import believed, with_strengths
+from .strength import Settings
 
 DECIMALS = 3          # of the strengths as they are kept, shown and held against the least that is asked
 
@@ -34,12 +33,9 @@ def known_by(cards: Iterable[Mapping], store: str, cap) -> list[dict]:
 def strengths(cards: Iterable[dict], settings: Settings = Settings()) -> dict[str, dict]:
     """{signal id: {"strength", "range_90"}} in t a year, for each card that has a result with a range. Near-copies share
     one figure, as in the owner's list."""
-    entries = [entry(group) for group in near_copies([c for c in cards if not not_beyond(c) and results(c) is not None], {})]
-    forecast = Forecast([e.pair for e in entries], settings)
     out = {}
-    for i, e in enumerate(entries):
-        s = forecast.strength(i)
-        middle, low, high = (round(v, DECIMALS) + 0.0 for v in (s.expected, s.low, s.high))
+    for e in with_strengths(list(cards), settings)[0]:
+        middle, low, high = (round(v, DECIMALS) + 0.0 for v in (e.strength.expected, e.strength.low, e.strength.high))
         out.update({c["signal_id"]: {"strength": middle, "range_90": [low, high]} for c in e.cards})
     return dict(sorted(out.items()))
 

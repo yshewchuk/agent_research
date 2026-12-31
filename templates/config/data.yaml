@@ -50,6 +50,15 @@ strategy_ranking:
   worst_day:                  # most it may have lost in a day, as a share of the account: 0.1 is 10%
   worst_fall:                 # most it may have been below its high, as a share
   orders_a_year:
+# After each session: check the strategies it registered (gates 1 to 5, never a final test), follow those without a fault on
+# paper, and keep what each of them and of its signals is expected to be worth, for you only (docs/ranking-strategies.md,
+# "Strength at registration"). `research daily` does what is left over. Off when the lines are absent.
+# strength_at_registration:
+#   since: 2027-01-01         # what was registered on this day (UTC) or later; anything older is left alone
+#   least_free_gb: 4          # of memory, before each check
+#   most_load: 0.7            # of the last minute, for each processor, before each check
+#   wait_minutes: 10          # for both; then the rest is left to the next session's step or the daily update
+#   tries: 3                  # of a check that breaks off; then the daily report names the strategy
 cache_limit_mb: 2048          # size limit for <instance>/cache
 massive:
   base_url: "https://api.massive.com"

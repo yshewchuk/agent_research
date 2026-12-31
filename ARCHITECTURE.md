@@ -204,7 +204,7 @@ The research engine is the fixed core of the system: the data stores, the runner
 - **Ingest early.** The Massive plan covers a rolling ten years, so the oldest day of history is lost for each day ingestion is delayed.
 - **Local disk is a cache.** It has a size limit and is never the only copy.
 - **Its own folder.** The lake uses one folder in the bucket. The engine's credentials are limited to that folder, so it cannot read or delete anything else stored there.
-- **Ledger backup.** `research daily` ends with a copy of the ledger in the same bucket, checked by reading it back ([how](docs/ledger-copies.md)). It holds measurements and not data rows.
+- **Ledger backup.** `research daily` makes a copy of the ledger in the same bucket, checked by reading it back ([how](docs/ledger-copies.md)). It holds measurements and not data rows.
 
 ### The data interface
 
@@ -391,7 +391,7 @@ The ledger is a directory in the instance, outside this repository, with its own
 | Index | Generated | One line per signal and strategy with its status |
 | Coverage map | Generated | Attempts and results for each territory |
 
-The ledger keeps one folder per item: `signals/`, `strategies/`, `declines/`, `evaluations/`, `holdouts/` and `tool_requests/`, each with numbered entries (a holdout release is named by its strategy's checksum), and a signal's or strategy's code beside its record. The owner's answers to tool requests are added in `tool_requests/marks.jsonl`; the requests are never rewritten.
+The ledger keeps one folder per item: `signals/`, `strategies/`, `declines/`, `evaluations/`, `holdouts/` and `tool_requests/`, each with numbered entries (a holdout release is named by its strategy's checksum), and a signal's or strategy's code beside its record. The owner's answers to tool requests are added in `tool_requests/marks.jsonl`; the requests are never rewritten. `strengths/log.jsonl` holds what each signal and strategy was expected to be worth when it was new ([how](docs/ranking-strategies.md#strength-at-registration)), for the owner only.
 
 A strategy moves through these states: drafted, submitted, evaluated (rejected for a fault, or without one, with its weaknesses on record), paper trading, small live size, full size, retired.
 
