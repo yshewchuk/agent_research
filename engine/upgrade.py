@@ -76,6 +76,7 @@ VALUE_MAP_SETTINGS: set[tuple[str, tuple[str, ...]]] = {
     ("costs.yaml", ("spread_bps_by_fund",)),
     ("universe.yaml", ("inverse_of",)),
     (ASSIGNMENT_SETS, ("sets",)),
+    (ASSIGNMENT_SETS, ("rounds",)),
     *(("evaluation.yaml", tuple(name.split("."))) for name in EVALUATION_NAME_MAPS),
 }
 

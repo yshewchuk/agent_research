@@ -11,7 +11,8 @@ import pytest
 import yaml
 
 from engine.agents.launcher import NEEDS_RECORD, NEEDS_WEB, resolve_assignment, without_marks
-from engine.assignments import COLUMNS, FILE, draw, drawn_from, enough_sessions, for_instance, load_sets, on_store, report, write_round
+from engine.assignments import (COLUMNS, FILE, draw, draw_for, drawn_from, enough_sessions, for_instance, load_sets, on_store, report,
+                                write_round)
 from engine.cli import main
 from engine.config import ConfigError, Instance
 from engine.curated import save_index
@@ -175,8 +176,8 @@ def test_a_round_with_too_few_sessions_says_what_is_left_out_and_how_many_would_
     r = draw(s, 40, 8)
     enough = enough_sessions(s, r, 8)
     assert r.never_met and 42 < enough < 70 and draw(s, enough, 8).never_met == 0 < draw(s, enough - 1, 8).never_met
-    assert list(report(s, r, 8))[-1] == (f"{r.never_met} of 138 pairs of blocks are left out. {enough} sessions with this seed "
-                                         "would leave none out.")
+    assert list(report(s, r, 8))[-1] == (f"{r.never_met} of 138 pairs of blocks are left out. {enough} sessions from this set "
+                                         "with this seed would leave none out.")
     assert list(report(s, draw(s, enough, 8), 8))[-1] == "All 138 pairs of blocks come up at least once."
 
 
@@ -297,6 +298,113 @@ def test_a_set_that_needs_what_is_missing_everywhere_is_refused(inst):
         for_instance(inst, load_sets(inst)["rates"])
 
 
+# ---------- a round for a role, on daily and on five-minute bars ----------
+
+def with_five_minute_bars(inst, first="2017-01-03", last="2022-12-30"):
+    storage = open_storage(inst)
+    save_index(storage, {"files": [{"dataset": "bars_5m", "partition": "month=2017-01", "date_min": first, "date_max": last, "rows": 9}]})
+
+
+@pytest.mark.parametrize("role", ["finder", "developer"])
+def test_a_round_for_a_role_keeps_the_shares_and_spreads_both_kinds_over_it(inst, role):
+    with_five_minute_bars(inst)
+    sets, daily, five = load_sets(inst), f"{role}s_daily", f"{role}s_five_minute"
+    for sessions, seed in ((24, 1), (24, 2), (10, 3), (3, 4), (1, 5)):
+        whole = draw_for(inst, role, sessions, seed)
+        kinds = [s.name for s, _ in whole.order]
+        assert len(kinds) == sessions and set(kinds) <= {daily, five} and abs(kinds.count(five) - sessions / 4) < 1
+        for s, r in whole.parts:                         # each set's sessions are those of a round from that set alone
+            assert r == draw(for_instance(inst, sets[s.name])[0], kinds.count(s.name), seed)
+            assert sorted(map(str, r.rows)) == sorted(str(row) for other, row in whole.order if other.name == s.name)
+        assert whole == draw_for(inst, role, sessions, seed)
+        if sessions == 24:
+            assert kinds.count(five) == 6 and 2 <= kinds[:12].count(five) <= 4 and "five" not in " ".join(whole.notes)
+    assert draw_for(inst, role, 24, 1).order != draw_for(inst, role, 24, 2).order
+    # rounds of one session keep the shares between them
+    assert 35 <= sum(draw_for(inst, role, 1, seed).parts[0][0].name == five for seed in range(200)) <= 65
+
+
+def test_the_list_of_such_a_round_tells_a_script_and_a_record_all_they_need(inst, capsys, quick):
+    with_five_minute_bars(inst)
+    command = ["draw-assignments", "--instance", str(inst.path), "--role", "developer", "--sessions", "12", "--seed", "3"]
+    assert main([*command, "--dry-run"]) == 0
+    shown, before = capsys.readouterr().out, files(inst)
+    assert main(command) == 0
+    said, folder = capsys.readouterr().out, inst.path / "assignments"
+    assert len(files(inst)) == len(before) + 13 and said.split("The first text")[0].split("Written to")[0] == shown.split("The first text")[0]
+    assert "12 sessions for the role developer, seed 3, in the order to run: 9 from developers_daily (store curated), 3 from " \
+           "developers_five_minute (store intraday)" in said and "\ndevelopers_five_minute, 3 of the 12:\n" in said
+    with open(folder / "round_developer_3.csv", newline="") as f:
+        listed = list(csv.DictReader(f))
+    assert [*listed[0]][:len(COLUMNS)] == [*COLUMNS] and [row["order"] for row in listed] == [str(n) for n in range(1, 13)]
+    sets = load_sets(inst)
+    for row, (s, fixed) in zip(listed, draw_for(inst, "developer", 12, 3).order, strict=True):
+        assert (row["role"], row["store"], row["set"], row["seed"]) == ("developer", s.store, s.name, "3")
+        source, text = resolve_assignment(inst, row["file"])
+        assert text == s.text(fixed)
+        # a factor that the set does not have is not in the record, one that was not fixed is there without a block
+        assert drawn_from(source, text) == {"set": s.name, "list": "round_developer_3.csv", "seed": 3,
+                                            "factors": {f: fixed.get(f) for f in sets[s.name].factors}}
+        assert (row["job"] == "n/a") == (s.name == "developers_five_minute")
+    assert main(command) == 2 and "round_developer_3_01.md is there already" in capsys.readouterr().err
+
+
+def test_a_round_without_five_minute_bars_is_daily_only_and_says_so(inst, tmp_path, capsys, quick):
+    def said(instance, *more) -> str:
+        assert main(["draw-assignments", "--instance", str(instance.path), "--role", "finder", "--sessions", "8", "--seed", "1", "--dry-run", *more]) == 0
+        out = capsys.readouterr().out
+        assert "in the order to run: 8 from finders_daily (store " in out and "The whole round is on daily bars." in out
+        return out
+    nothing = "No session from finders_five_minute: this instance has no five-minute bars from 2017-01-01 to 2020-12-31."
+    assert nothing in said(inst)
+    with_five_minute_bars(inst, first="2021-01-04")                                 # a finder never sees these
+    assert nothing in said(inst)
+    assert len(draw_for(inst, "developer", 8, 1).parts) == 2                         # and a developer does
+    with_five_minute_bars(inst)
+    assert "No session from finders_five_minute: the disguised store has bars of another length." in said(inst, "--store", "disguised")
+    made_up = Instance(init_instance(tmp_path / "c", "calibration"))
+    with_five_minute_bars(made_up)
+    assert "No session from finders_five_minute: a round for a made-up market is on daily bars only." in said(made_up)
+
+
+def test_a_share_of_nothing_leaves_a_set_out(inst):
+    with_five_minute_bars(inst)
+    for shares in ({"finders_daily": 1, "finders_five_minute": 0}, {"finders_daily": 1.0}):
+        change(inst, lambda about: about["rounds"].update(finder=shares))
+        whole = draw_for(inst, "finder", 6, 1)
+        assert [(s.name, len(r.rows)) for s, r in whole.parts] == [("finders_daily", 6)] and "bars" not in " ".join(whole.notes)
+
+
+@pytest.mark.parametrize("shares,message", [
+    ({"finders_daily": 0.75, "finders_five_minute": 0.5}, "the shares add up to 1.25, and they must add up to 1"),
+    ({"finders_daily": 0, "finders_five_minute": 0}, "the shares add up to 0, and they must add up to 1"),
+    ({"finders_daily": 75, "finders_five_minute": 25}, "the share of finders_daily must be a number from 0 to 1, such as 0.25, and not 75"),
+    ({"finders_daily": 1.25, "finders_five_minute": -0.25}, "the share of finders_daily must be a number from 0 to 1"),
+    ({"finders_daily": "most"}, "the share of finders_daily must be a number from 0 to 1, such as 0.25, and not 'most'"),
+    ({"finders_daily": True}, "the share of finders_daily must be a number from 0 to 1"),
+    ({"finders_weekly": 1}, "there is no set 'finders_weekly'; the sets are developers_daily"),
+    ({"developers_daily": 1}, "set developers_daily is for another role, developer"),
+    (None, "this must say which sets a round for the role is made of"), (["finders_daily"], "this must say which sets"),
+    ({"finders_five_minute": 1}, "no set is left for a round for the role finder. No session from finders_five_minute: this instance has no")])
+def test_shares_that_make_no_sense_are_refused_and_one_set_is_still_drawn(inst, capsys, quick, shares, message):
+    change(inst, lambda about: about["rounds"].update(finder=shares))
+    command = ["draw-assignments", "--instance", str(inst.path), "--sessions", "4", "--seed", "1"]
+    assert main([*command, "--role", "finder"]) == 2 and message in capsys.readouterr().err
+    assert not list((inst.path / "assignments").glob("round_*"))
+    assert main([*command, "--role", "developer", "--dry-run"]) == 0 and main([*command, "--set", "finders_daily"]) == 0
+
+
+def test_a_file_from_before_the_shares_still_gives_rounds_from_one_set(inst, capsys, quick):
+    change(inst, lambda about: about.pop("rounds"))
+    command = ["draw-assignments", "--instance", str(inst.path), "--sessions", "4", "--seed", "1"]
+    assert main([*command, "--set", "finders_daily"]) == 0 and (inst.path / "assignments" / "finders_daily_1.csv").is_file()
+    assert main([*command, "--role", "finder"]) == 2 and "as the template's file does" in capsys.readouterr().err
+    assert "rounds: " in format_report(inspect_instance(inst))                       # an upgrade tells the owner of it
+    for both in (["--role", "finder", "--set", "finders_daily"], []):                # one or the other
+        with pytest.raises(SystemExit):
+            main([*command, *both])
+
+
 # ---------- what is refused ----------
 
 def daily(**changes):
@@ -337,8 +445,8 @@ def block(name, **words):
     (daily(leave_out=[{"job": "return"}]), "names blocks of two or more factors"),
     (daily(leave_out=[{"job": "return", "funds": ["us", "gold"]}]), "leave_out names funds: gold, and the set has no such block"),
     (daily(others=5, leave_out=[{"job": "return", "holding_time": ["days", "weeks", "months"]}]), "leave_out leaves no assignment with job: return"),
-    (lambda about: about.pop("sets"), "must hold `sets`, with at least one set, and nothing else"),
-    (lambda about: about.update(funds=["US"]), "must hold `sets`, with at least one set, and nothing else"),
+    (lambda about: about.pop("sets"), "must hold `sets`, with at least one set, may hold `rounds`, and nothing else"),
+    (lambda about: about.update(funds=["US"]), "must hold `sets`, with at least one set, may hold `rounds`, and nothing else"),
 ])
 def test_a_set_that_cannot_be_used_is_refused(inst, capsys, alter, message):
     change(inst, alter)
@@ -430,6 +538,7 @@ def test_an_instance_without_the_file_uses_the_template(inst):
 def test_an_upgrade_keeps_the_owners_sets(inst):
     def mine(about):
         del about["sets"]["finders_daily"], about["sets"]["developers_daily"]["factors"]["funds"]["blocks"]["bonds"]
+        about["rounds"]["finder"] = {"finders_five_minute": 1}
         block("funds", gold="gold")(about)
     change(inst, mine)
     before = yaml.safe_load((inst.config_dir / FILE).read_text())

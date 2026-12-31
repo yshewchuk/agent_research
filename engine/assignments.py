@@ -4,7 +4,8 @@ An assignment decides where an agent looks. A set in config/assignment_sets.yaml
 factors (what kind of strategy, which funds, where to begin), each with its blocks of words. An assignment fixes only a
 few of the factors and says nothing of the others, so that the agent keeps room of its own. `draw` chooses which factors
 each session of a round fixes, and with which block, from the set, the number of sessions and a seed alone. It reads no
-ledger: no signal, strategy or result can shape a round. docs/assignments.md tells how to use it.
+ledger: no signal, strategy or result can shape a round. `draw_for` puts a round for a role together from several sets, those
+on daily and on five-minute bars, each with its share. docs/assignments.md tells how to use it.
 """
 from __future__ import annotations
 
@@ -15,9 +16,11 @@ import os
 import random
 import re
 from collections import Counter
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
+from fractions import Fraction
 from functools import lru_cache
+from math import floor
 from pathlib import Path
 
 import yaml
@@ -38,6 +41,7 @@ STOCK_GROUPS = "stock_groups"
 REAL_MARKET = "real_market"                          # kinds of funds, and dates: a made-up market has neither
 NEEDS = ("cboe", "events", "orats", "treasury", STOCK_GROUPS, REAL_MARKET)       # what a block may need: a source of series, or these
 COLUMNS = ("order", "file", "role", "store", "set", "seed", "sha256")     # of the list of a round; its factors come after them
+NOT_IN_SET = "n/a"                                   # in the list of a round from several sets: the session's set has no such factor
 POINTS = "points"                                    # the place in the frame for the lines of the fixed factors
 MARKS = {NEEDS_RECORD[1:-1], NEEDS_WEB[1:-1]}        # for `research agent run`, which takes them out before the agent reads the text
 NAME = re.compile(r"[A-Za-z0-9_-]+")
@@ -89,10 +93,8 @@ class AssignmentSet:
         return found
 
 
-def load_sets(inst: Instance) -> dict[str, AssignmentSet]:
-    """The sets of config/assignment_sets.yaml, or the template's where the instance has no such file. Raises ConfigError
-    for one that cannot be used. What a set needs is not looked at (`for_instance`): an instance may hold sets that are
-    not for what it has."""
+def _read(inst: Instance) -> tuple[dict, Path]:
+    """What config/assignment_sets.yaml holds, or the template's where the instance has no such file, and the file."""
     f = inst.config_dir / FILE
     if not f.is_file():
         f = TEMPLATES / "config" / FILE
@@ -101,9 +103,40 @@ def load_sets(inst: Instance) -> dict[str, AssignmentSet]:
     except (yaml.YAMLError, UnicodeDecodeError) as e:
         raise ConfigError(f"{f} is not valid YAML: {' '.join(str(e).split())[:200]}") from None
     sets = given.get("sets") if isinstance(given, dict) else None
-    if not isinstance(sets, dict) or not sets or len(given) > 1:
-        raise ConfigError(f"{f} must hold `sets`, with at least one set, and nothing else")
-    return {name: _set(name, about, f) for name, about in sets.items()}
+    if not isinstance(sets, dict) or not sets or set(given) - {"sets", "rounds"}:
+        raise ConfigError(f"{f} must hold `sets`, with at least one set, may hold `rounds`, and nothing else")
+    return given, f
+
+
+def load_sets(inst: Instance) -> dict[str, AssignmentSet]:
+    """The sets of config/assignment_sets.yaml, or the template's where the instance has no such file. Raises ConfigError
+    for one that cannot be used. What a set needs is not looked at (`for_instance`): an instance may hold sets that are
+    not for what it has. Nor is `rounds`, which only a round for a role needs (`load_shares`)."""
+    given, f = _read(inst)
+    return {name: _set(name, about, f) for name, about in given["sets"].items()}
+
+
+def load_shares(inst: Instance, sets: Mapping[str, AssignmentSet], role: str) -> dict[str, Fraction]:
+    """The sets that a round for this role is made of, each with its share of the sessions, from `rounds` in the same file.
+    Raises ConfigError where they make no sense."""
+    given, f = _read(inst)
+    rounds = given.get("rounds")
+    shares = rounds.get(role) if isinstance(rounds, dict) else None
+
+    def need(condition, message: str) -> None:
+        if not condition:
+            raise ConfigError(f"{f}, rounds, {role}: {message}")
+
+    need(isinstance(shares, dict) and shares, "this must say which sets a round for the role is made of, each with its share of the "
+                                              "sessions, as the template's file does. --set draws from one set without it")
+    for name, share in shares.items():
+        need(name in sets, f"there is no set {name!r}; the sets are {', '.join(sets)}")
+        need(sets[name].role == role, f"set {name} is for another role, {sets[name].role}")
+        need(type(share) in (int, float) and 0 <= share <= 1, f"the share of {name} must be a number from 0 to 1, such as 0.25, and not {share!r}")
+    shares = {name: Fraction(str(share)) for name, share in shares.items()}
+    total = sum(shares.values())
+    need(abs(total - 1) <= Fraction(1, 100), f"the shares add up to {float(total):g}, and they must add up to 1")
+    return {name: share for name, share in shares.items() if share}
 
 
 def _set(name, about, f: Path) -> AssignmentSet:
@@ -381,35 +414,117 @@ def enough_sessions(s: AssignmentSet, r: Round, seed: int) -> int | None:
     return high
 
 
+# ---------- a round for a role, from several sets ----------
+
+@dataclass(frozen=True)
+class WholeRound:
+    name: str                                        # of its list and its texts, before the seed
+    parts: tuple[tuple[AssignmentSet, Round], ...]   # what was drawn from each set
+    order: tuple[tuple[AssignmentSet, dict[str, str]], ...]       # each session's set and what it fixes, in the order to run
+    notes: tuple[str, ...]                           # what this instance or store left out
+
+
+def draw_for(inst: Instance, role: str, sessions: int, seed: int, store: str | None = None) -> WholeRound:
+    """A round for a role, from the sets that `rounds` names. Each gets its share of the sessions, to within one, and is then
+    drawn by itself, as `draw` does. A set that no session could work on, such as five-minute bars where there are none, is
+    left out, and the others share the round. `store`: another one than the sets' own."""
+    if sessions < 1:
+        raise ValueError("a round has at least 1 session")
+    sets, chosen, notes = load_sets(inst), {}, []
+    shares = load_shares(inst, sets, role)
+    for name in shares:
+        if reason := _no_session(inst, sets[name], store or sets[name].store):
+            notes.append(f"No session from {name}: {reason}.")
+        else:
+            chosen[name] = on_store(sets[name], store or sets[name].store)
+    if not chosen:
+        raise ConfigError(f"no set is left for a round for the role {role}. {' '.join(notes)}")
+    if notes and all(s.store != intraday.TRACK for s in chosen.values()):
+        notes.append("The whole round is on daily bars.")
+
+    # The shares laid end to end over the sessions, from a point that the seed chooses: each set gets its share rounded up
+    # or down, and rounded up as often as it should be, so that many small rounds keep the shares too.
+    rng, total = random.Random(seed), sum(shares[name] for name in chosen)
+    at, parts, places = Fraction(rng.random()), [], []
+    for name, s in chosen.items():
+        upto = at + sessions * shares[name] / total
+        n, at = floor(upto) - floor(at), upto
+        if not n:
+            continue
+        s, without = for_instance(inst, s)
+        if without:
+            notes.append(left_out(s, without))
+        parts.append((s, r := draw(s, n, seed)))
+        # each of the n sessions somewhere in its own nth of the round, so that every set is spread over the whole of it
+        places += [((i + rng.random()) / n, len(parts), s, row) for i, row in enumerate(r.rows)]
+    return WholeRound(f"round_{role}", tuple(parts), tuple((s, row) for _, _, s, row in sorted(places, key=lambda p: p[:2])), tuple(notes))
+
+
+def _no_session(inst: Instance, s: AssignmentSet, store: str) -> str | None:
+    """Why no session of a round for a role can come from this set on this store, or None."""
+    if (store == intraday.TRACK) != (s.store == intraday.TRACK):
+        return f"the {store} store has bars of another length"
+    if store != intraday.TRACK:
+        return None
+    if not real_store(inst, store):
+        return "a round for a made-up market is on daily bars only"
+    blocks = intraday.blocks(inst)
+    first, last = (blocks[k].isoformat() for k in ("discovery_start", "finder_cap" if s.role == "finder" else "signal_test_end"))
+    files = load_index(open_storage(inst))["files"]
+    if not any(e["dataset"] == "bars_5m" and e["date_min"] <= last and e.get("date_max", last) >= first for e in files):
+        return f"this instance has no five-minute bars from {first} to {last}"
+    return None
+
+
+def left_out(s: AssignmentSet, without: list[str]) -> str:
+    return f"Left out, because sessions on the {s.store} store are not offered what they need: {', '.join(without)}."
+
+
 # ---------- writing a round ----------
 
 def files_of(s: AssignmentSet, r: Round, seed: int) -> list[str]:
     """The name of each session's text, in the order to run."""
-    digits = max(2, len(str(len(r.rows))))
-    return [f"{s.name}_{seed}_{n:0{digits}d}.md" for n in range(1, len(r.rows) + 1)]
+    return _files(s.name, len(r.rows), seed)
+
+
+def _files(name: str, sessions: int, seed: int) -> list[str]:
+    digits = max(2, len(str(sessions)))
+    return [f"{name}_{seed}_{n:0{digits}d}.md" for n in range(1, sessions + 1)]
 
 
 def write_round(inst: Instance, s: AssignmentSet, r: Round, seed: int) -> Path:
+    """Write a round that comes from one set (`write_sessions`)."""
+    return write_sessions(inst, s.name, [(s, row) for row in r.rows], seed)
+
+
+def write_sessions(inst: Instance, name: str, order: Sequence[tuple[AssignmentSet, dict[str, str]]], seed: int) -> Path:
     """Write the texts and then the list of the round into the instance's assignments/. Returns the list. Raises
     ValueError, with nothing written, when one of the files is there already.
 
     The list says how each text was made, for a program that has its file name or its checksum: the set, the seed, and the block of
-    each factor that was fixed. The checksum is that of the file. A run records its assignment's file name and the checksum of
+    each factor that was fixed. It has a column for every factor of any of the round's sets, with NOT_IN_SET where the session's
+    own set has no such factor. The checksum is that of the file. A run records its assignment's file name and the checksum of
     what the agent read, which is another one where the launcher rewords the text (agents/strength_texts.py)."""
-    folder, files = inst.path / "assignments", files_of(s, r, seed)
-    listed = folder / f"{s.name}_{seed}.csv"
+    folder, files, factors = inst.path / "assignments", _files(name, len(order), seed), _factors(order)
+    listed = folder / f"{name}_{seed}.csv"
     if there := [f for f in (*files, listed.name) if os.path.lexists(folder / f)]:
         raise ValueError(f"{folder / there[0]} is there already, and nothing is overwritten. Give another --seed, or none")
     folder.mkdir(exist_ok=True)
     lines = []
-    for n, (file, blocks) in enumerate(zip(files, r.rows), 1):
+    for n, (file, (s, blocks)) in enumerate(zip(files, order), 1):
         text = s.text(blocks)
         with open(folder / file, "x", encoding="utf-8") as f:
             f.write(text)
-        lines.append([n, file, s.role, s.store, s.name, seed, hashlib.sha256(text.encode()).hexdigest(), *(blocks.get(x, "") for x in s.factors)])
+        lines.append([n, file, s.role, s.store, s.name, seed, hashlib.sha256(text.encode()).hexdigest(),
+                      *(blocks.get(x, "") if x in s.factors else NOT_IN_SET for x in factors)])
     with open(listed, "x", encoding="utf-8", newline="") as f:
-        csv.writer(f, lineterminator="\n").writerows([[*COLUMNS, *s.factors], *lines])
+        csv.writer(f, lineterminator="\n").writerows([[*COLUMNS, *factors], *lines])
     return listed
+
+
+def _factors(order: Sequence[tuple[AssignmentSet, dict[str, str]]]) -> list[str]:
+    """Every factor of the sets of these sessions, once."""
+    return list(dict.fromkeys(f for s, _ in order for f in s.factors))
 
 
 def drawn_from(source: Path, text: str) -> dict | None:
@@ -427,7 +542,7 @@ def drawn_from(source: Path, text: str) -> dict | None:
                 for row in table:
                     if (row["file"], row["sha256"]) == (source.name, digest):
                         return {"set": row["set"], "list": f.name, "seed": int(row["seed"]) if row["seed"] else None,
-                                "factors": {x: row[x] or None for x in names[len(COLUMNS):]}}
+                                "factors": {x: row[x] or None for x in names[len(COLUMNS):] if row[x] != NOT_IN_SET}}
         except (OSError, ValueError, csv.Error):     # some other list of the owner's
             continue
     return None
@@ -438,17 +553,40 @@ def report(s: AssignmentSet, r: Round, seed: int) -> Iterator[str]:
     n = len(r.rows)
     yield f"{n} session{'s' if n > 1 else ''} from {s.name} (role {s.role}, store {s.store}), seed {seed}, in the order to run:"
     yield ""
-    table = [["file", *s.factors], *([file, *(blocks.get(x, "-") for x in s.factors)] for file, blocks in zip(files_of(s, r, seed), r.rows))]
+    yield from _table(["file", *s.factors], ([file, *(blocks.get(x, "-") for x in s.factors)] for file, blocks in zip(files_of(s, r, seed), r.rows)))
+    yield ""
+    yield from _spread(s, r, seed)
+
+
+def report_whole(whole: WholeRound, role: str, seed: int) -> Iterator[str]:
+    """A round from several sets for the owner: its list, and then for each set what `report` says of it."""
+    n, factors = len(whole.order), _factors(whole.order)
+    yield (f"{n} session{'s' if n > 1 else ''} for the role {role}, seed {seed}, in the order to run: "
+           + ", ".join(f"{len(r.rows)} from {s.name} (store {s.store})" for s, r in whole.parts))
+    yield ""
+    yield from _table(["file", "set", *factors], ([file, s.name, *(blocks.get(x, "-") if x in s.factors else NOT_IN_SET for x in factors)]
+                                                  for file, (s, blocks) in zip(_files(whole.name, n, seed), whole.order)))
+    for s, r in whole.parts:
+        yield ""
+        yield f"{s.name}, {len(r.rows)} of the {n}:"
+        yield from _spread(s, r, seed)
+
+
+def _table(head: list[str], rows: Iterable[list[str]]) -> Iterator[str]:
+    table = [head, *rows]
     widths = [max(map(len, column)) for column in zip(*table)]
     for row in table:
         yield "  " + "  ".join(cell.ljust(w) for cell, w in zip(row, widths)).rstrip()
-    yield ""
+
+
+def _spread(s: AssignmentSet, r: Round, seed: int) -> Iterator[str]:
+    """How often each block of the set comes up in what was drawn from it, and the pairs that are left out."""
     for factor, blocks in s.factors.items():
         yield f"{factor}: fixed in {sum(factor in row for row in r.rows)}: " + ", ".join(
             f"{b} {sum(row.get(factor) == b for row in r.rows)}" for b in blocks)
     if r.never_met:
         enough = enough_sessions(s, r, seed)
         yield (f"{r.never_met} of {r.pairs} pairs of blocks are left out."
-               + (f" {enough} sessions with this seed would leave none out." if enough else ""))
+               + (f" {enough} sessions from this set with this seed would leave none out." if enough else ""))
     elif r.pairs:
         yield f"All {r.pairs} pairs of blocks come up at least once."

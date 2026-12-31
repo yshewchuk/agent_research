@@ -20,7 +20,8 @@ import yaml
 
 from .agents import AgentError
 from .agents.cli import add_parsers as add_agent_parsers
-from .assignments import STORES, draw, for_instance, load_sets, on_store, report as round_report, write_round
+from .assignments import (STORES, draw, draw_for, for_instance, left_out, load_sets, on_store, report as round_report, report_whole,
+                          write_round, write_sessions)
 from .cache import Cache, CacheLimitExceeded
 from .calibration import build_calibration_store
 from .config import ENV_VAR, ConfigError, Instance, resolve_instance
@@ -281,13 +282,16 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("run")
     r.set_defaults(func=cmd_run_looked)
 
-    p = sub.add_parser("draw-assignments", help="put a round of assignments together from the building blocks of one set, "
-                                                "so that the sessions spread out")
+    p = sub.add_parser("draw-assignments", help="put a round of assignments together from building blocks, so that the "
+                                                "sessions spread out")
     _add_instance(p)
-    p.add_argument("--set", required=True, dest="set_name", metavar="NAME", help="a set in config/assignment_sets.yaml")
+    which = p.add_mutually_exclusive_group(required=True)
+    which.add_argument("--role", choices=ROLES, help="a round for this role from daily and five-minute sets, in the shares that `rounds` "
+                                                     "in config/assignment_sets.yaml gives them")
+    which.add_argument("--set", dest="set_name", metavar="NAME", help="a round from this one set of config/assignment_sets.yaml")
     p.add_argument("--sessions", required=True, type=int, metavar="N", help="how many assignments to draw")
     p.add_argument("--store", choices=STORES, help="another store than the set's own: `disguised` for a made-up market, which "
-                                                  "has no kinds of funds")
+                                                  "has no kinds of funds and daily bars only")
     p.add_argument("--seed", type=int, metavar="S", help="the same seed and settings give the same round (default: chosen, and shown)")
     p.add_argument("--dry-run", action="store_true", help="show the round and its first text without writing anything")
     p.set_defaults(func=cmd_draw_assignments)
@@ -817,24 +821,30 @@ def cmd_run_looked(args) -> int:
 
 def cmd_draw_assignments(args) -> int:
     inst = resolve_instance(args.instance)
-    sets = load_sets(inst)
-    if args.set_name not in sets:
-        raise ConfigError(f"there is no set {args.set_name!r}; the sets are {', '.join(sets)}")
     seed = secrets.randbelow(1_000_000) if args.seed is None else args.seed
     if seed < 0:
         raise ValueError("--seed must be at least 0")
-    chosen = sets[args.set_name]
-    chosen, without = for_instance(inst, on_store(chosen, args.store or chosen.store))
-    drawn = draw(chosen, args.sessions, seed)
-    listed = None if args.dry_run else write_round(inst, chosen, drawn, seed)
-    for line in round_report(chosen, drawn, seed):
+    if args.role:
+        whole = draw_for(inst, args.role, args.sessions, seed, args.store)
+        listed = None if args.dry_run else write_sessions(inst, whole.name, whole.order, seed)
+        lines, notes, (chosen, blocks) = report_whole(whole, args.role, seed), whole.notes, whole.order[0]
+    else:
+        sets = load_sets(inst)
+        if args.set_name not in sets:
+            raise ConfigError(f"there is no set {args.set_name!r}; the sets are {', '.join(sets)}")
+        chosen = sets[args.set_name]
+        chosen, without = for_instance(inst, on_store(chosen, args.store or chosen.store))
+        drawn = draw(chosen, args.sessions, seed)
+        listed = None if args.dry_run else write_round(inst, chosen, drawn, seed)
+        lines, notes, blocks = round_report(chosen, drawn, seed), [left_out(chosen, without)] if without else [], drawn.rows[0]
+    for line in lines:
         print(line)
-    if without:
-        print(f"Left out, because sessions on the {chosen.store} store are not offered what they need: {', '.join(without)}.")
+    for line in notes:
+        print(line)
     if listed:
         print(f"Written to {listed.parent}: the texts, and the list {listed.name}")
     else:
-        print(f"The first text:\n\n{chosen.text(drawn.rows[0])}\nNothing was written. To write this round, run the command again "
+        print(f"The first text:\n\n{chosen.text(blocks)}\nNothing was written. To write this round, run the command again "
               f"with --seed {seed} and without --dry-run.")
     return 0
 
