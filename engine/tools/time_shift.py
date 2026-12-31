@@ -45,10 +45,9 @@ from ..gates.claims import LOWER_RISK, RETURN, compare
 from ..gates.outlook import development_edge
 from ..outcomes import INTRADAY_MAX_HORIZON
 from ..runner import StrategyError
-from ..sim.accounting import Inputs, RuleBreach, simulate
-from ..sim.decisions import close_source
+from ..sim.accounting import Inputs, RuleBreach
 from ..sim.stats import stats
-from ..sim.walkforward import Pool
+from ..sim.walkforward import Pool, _run
 from .beside_mix import short
 
 SETTING = "backtest_time_shift"  # in config/research.yaml: a developer may ask for it
@@ -140,13 +139,11 @@ def moves(measured: int, horizon: int = 0, count: int = MOVES, seed: int = SEED,
 
 
 def _version(inputs: Inputs, make_source, options: Mapping, params: Mapping, late: Late, claim: str, settings: Mapping) -> dict:
-    """A task (engine/sim/walkforward.py): the strategy from bar `late.first` on, with its signals that late."""
+    """A task (engine/sim/walkforward.py): the strategy from bar `late.first` on, with its signals that late. It is run as the
+    backtest runs the strategy itself, so the same rules hold for it, the promise to end each session flat among them."""
     clock = inputs.market.clock
-    source = make_source(dict(params), late if clock is None else partial(late, clock=clock))
-    try:
-        run = simulate(inputs, source, start=late.first, **options)
-    finally:
-        close_source(source)
+    change = late if clock is None else partial(late, clock=clock)
+    run = _run(inputs, lambda declared: make_source(declared, change), options, params, late.first)
     dev = development_edge(run, inputs, starting_cash=options["starting_cash"], settings=settings)
     result, t = dev.edge.annual_mean, dev.edge.t
     if claim == LOWER_RISK:

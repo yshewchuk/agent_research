@@ -239,6 +239,8 @@ check would mix what a signal says with the time of day at which it says it. The
   gaps as the strategy itself.
 - **A late start.** The measured sessions begin with the first one that is measured from its open.
 - **The horizon** counts in sessions and is never more than one, so the delays always begin at 20.
+- **Rules of the account.** Each version keeps those of the backtest: the limit on orders, the time an order takes to place, and the promise to end each session flat where the strategy makes
+  one. A strategy that makes it and sells by a signal can break it when that signal is late. Such versions are left out and counted under `failed`, and with fewer than 15 of the 20 left there is no share.
 
 In the sandbox a simulation took about 5.4 seconds on 1,500 sessions with two decisions each, on a busy machine: about 2 minutes with one signal and 9 with four, one after another.
 A quarter of that starts the locked-down process and half goes into asking the strategy at each decision. Both are each version's own, so the versions share nothing.

@@ -157,6 +157,48 @@ def test_a_strategy_that_only_goes_by_the_time_of_day_loses_nothing():
     assert len({round(v["result"], 12) for v in view["each"]} | {round(found["own"], 12)}) == 1 and view["orders_a_year"] == found["orders_a_year"] > 250
 
 
+class Leaves:
+    """Buys at 10:00 on sessions whose `enter` is above 0, and sells before the close only where `leave` says so. It promises to end each session flat."""
+
+    def __init__(self, signals: dict, clock: dict):
+        self.signals, self.place, self.to_close = signals, clock["since_open"], clock["to_close"]
+
+    def decide(self, bar, holdings):
+        if self.to_close[bar] == 2:
+            return {} if self.signals["leave"][bar] > 0 else None
+        return {"AAA": 0.9} if self.place[bar] == 6 and self.signals["enter"][bar] > 0 else None
+
+
+def test_a_version_that_no_longer_ends_flat_is_counted_as_failed():
+    inputs, _ = market(4, (), 0.0, first=date(2018, 1, 2), last=date(2021, 3, 31))
+    clock = inputs.market.clock
+    session = np.unique(clock["session"], return_inverse=True)[1]
+    days, count = session[-1] + 1, 17
+    left_out, delays = moves(days, 1, count)
+
+    def found(enter, leave):
+        signals = {"enter": enter[session], "leave": leave[session]}
+        make = lambda params, change=None: Leaves(change(signals) if change else signals, clock)      # noqa: E731
+        return module.time_shift(inputs, make, {}, signals=list(signals), claim="return", start=0, horizon=1, settings=for_sessions(default_settings()),
+                                 options=OPTIONS, count=count)
+
+    # one session in the part that is left out keeps what it bought, had it bought anything: only the two longest delays bring its exit into the measured years
+    enter, leave = np.ones(days), np.ones(days)
+    leave[left_out - delays[-2]] = -1
+    views = {v["late"]: v for v in found(enter, leave)["views"]}
+    assert {name: (v["versions"], v["failed"]) for name, v in views.items()} == {"all signals": (15, 2), "enter": (17, 0), "leave": (15, 2)}
+    assert [v["days"] for v in views["leave"]["each"]] == delays[:-2] and "left" in views["leave"]
+    # an exit that belongs to its entry: late together they still fit, and one of them late by itself leaves something overnight each time
+    enter = np.random.default_rng(0).normal(size=days)
+    views = {v["late"]: v for v in found(enter, enter)["views"]}
+    assert (views["all signals"]["versions"], views["all signals"]["failed"]) == (17, 0)
+    for name in ("enter", "leave"):
+        assert views[name]["unavailable"] == "17 of the 17 delayed versions broke a rule of the account or failed"
+    leave[-5] = -1
+    with pytest.raises(NotMeasured, match="the strategy itself breaks a rule of the account: flat"):
+        found(np.ones(days), leave)
+
+
 def test_measured_days_are_whole_sessions_from_the_first_that_begins_after_the_start(pair):
     inputs, signals, _ = pair
     opens = np.flatnonzero(inputs.market.clock["since_open"] == 1)
