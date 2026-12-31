@@ -10,7 +10,6 @@ takes off a result, is in engine/sources.py. `report` sets the two sides beside 
 from __future__ import annotations
 
 import json
-import random
 import shutil
 import sys
 from collections.abc import Iterable, Iterator
@@ -20,7 +19,8 @@ from ..config import Instance
 from ..sources import ENGINE, WEB_TOOLS, engine_web, has_web, read_web, real_store, web_credits
 from ..web_services import KEYS, TAVILY
 from . import AgentError, closed_sites
-from .drawn import DEVELOPER_ROWS, DRAWN, SET, Sides, compared, drawn_sessions
+from .drawn import DEVELOPER_ROWS, SET, Sides, by_share, compared, drawn_sessions
+from .features import counts
 from .settings import load_agents_config
 
 SETTINGS = "web_access_developers"
@@ -79,7 +79,7 @@ def choose(inst: Instance, role: str, store: str, wanted: bool | None = None, pr
     if needed or wanted or share is True:
         web = {"access": True, "chosen": ASSIGNMENT if needed else SET if wanted else SETTINGS}
     else:
-        web = {"access": random.SystemRandom().random() < share, "chosen": DRAWN, "share": share}
+        web = by_share("access", share)
     return {**web, "tools": ENGINE} if own and web["access"] else web
 
 
@@ -120,3 +120,6 @@ def report(inst: Instance, early: bool = False) -> Iterator[str]:
     yield from compared(drawn_sessions(inst, "web", has_web, "developer"), named, early,
                         "None yet. Set web_access_developers in config/agents.yaml to a share, such as 0.5, to draw them "
                         "(docs/web-access.md).", DEVELOPER_ROWS)
+    if others := counts(inst):
+        yield ""
+        yield others

@@ -136,6 +136,9 @@ A strategy may read confirmed signals only. With this in `config/research.yaml` 
     strategy_signals: strength      # confirmed, or no line at all: as before
     least_strength: 0.25            # in t a year; 0.25 when the line is absent
 
+It can also be drawn for [a share of the developer sessions](simulator.md#features-for-a-share-of-the-sessions). What follows then holds for those that drew it,
+and "the setting" is the session's own.
+
 **What the least strength means.** At 0.25 t a year, four more years are expected to show a t of 0.5, and it takes sixteen to expect a t of 1. That is a
 weak signal, and one that can still add to others. A higher figure offers fewer signals; 0 offers every one that is expected to go on at all in the
 direction its finder found. An unconfirmed signal needs no rule of its own: what it lacked on the unseen years has lowered its strength already.

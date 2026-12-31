@@ -199,26 +199,29 @@ def check_settings(given, where: str) -> dict:
     return out
 
 
-def _research_file(inst: Instance) -> tuple[dict, bytes | None]:
+def _research_file(inst: Instance, features: dict | None = None) -> tuple[dict, bytes | None]:
     """The checked settings of config/research.yaml, and the bytes they were read from (None
-    when there is no such file: it is optional, and the defaults apply)."""
+    when there is no such file: it is optional, and the defaults apply). `features`: as in `research_settings`."""
     f = inst.config_dir / "research.yaml"
-    if not f.is_file():
-        return dict(DEFAULT_SETTINGS), None
-    try:
-        raw = f.read_bytes()
-        given = yaml.safe_load(raw)
-    except OSError as e:
-        raise ConfigError(f"cannot read {f}: {e.strerror or e}") from None
-    except (yaml.YAMLError, UnicodeDecodeError) as e:
-        raise ConfigError(f"{f} is not valid YAML: {' '.join(str(e).split())[:200]}") from None
+    given = raw = None
+    if f.is_file():
+        try:
+            raw = f.read_bytes()
+            given = yaml.safe_load(raw)
+        except OSError as e:
+            raise ConfigError(f"cannot read {f}: {e.strerror or e}") from None
+        except (yaml.YAMLError, UnicodeDecodeError) as e:
+            raise ConfigError(f"{f} is not valid YAML: {' '.join(str(e).split())[:200]}") from None
+    if features and (given is None or isinstance(given, dict)):
+        given = {**(given or {}), **{name: about["setting"] for name, about in features.items()}}
     return check_settings(given, str(f)), raw
 
 
-def research_settings(inst: Instance) -> dict:
+def research_settings(inst: Instance, features: dict | None = None) -> dict:
     """config/research.yaml over the defaults, checked (the file is optional). An open run does
-    not use this: it uses the settings stored in its record when it started."""
-    return _research_file(inst)[0]
+    not use this: it uses the settings stored in its record when it started. `features`: what a developer session drew
+    (engine/agents/features.py), whose settings take the place of the file's lines."""
+    return _research_file(inst, features)[0]
 
 
 def engine_commit() -> tuple[str | None, bool | None]:
@@ -243,10 +246,10 @@ def engine_commit() -> tuple[str | None, bool | None]:
     return head, None if changed is None else bool(changed.strip())
 
 
-def measured_with(inst: Instance) -> dict:
-    """What a run starting now is measured with, apart from the store (see the module text).
+def measured_with(inst: Instance, features: dict | None = None) -> dict:
+    """What a run starting now is measured with, apart from the store (see the module text). `features`: as in `research_settings`.
     Raises ConfigError when config/research.yaml does not pass its check."""
-    settings, research = _research_file(inst)
+    settings, research = _research_file(inst, features)
     hashes = {}
     for name in CONFIG_FILES:
         f = inst.config_dir / f"{name}.yaml"
@@ -448,10 +451,10 @@ def _submissions(ledger: Ledger, store: str, cap: str, strategy_id: str | None) 
 def _start_intraday(inst: Instance, storage: Storage, role: str, assignment_file, max_turns: int | None = None,
                     model: str | None = None, effort: str | None = None, signal_id: str | None = None,
                     fresh_eyes: dict | None = None, web: dict | None = None, strategy_id: str | None = None,
-                    drawn: dict | None = None) -> dict:
+                    drawn: dict | None = None, features: dict | None = None) -> dict:
     """Physically cut both ends of the visible blocks before opening a run. An evaluator sees what a developer does."""
     b = intraday.blocks(inst)
-    frozen = measured_with(inst)
+    frozen = measured_with(inst, features)
     cap, rule, judged = b["finder_cap"], {}, {}
     if role in ("developer", "evaluator"):
         from .simconfig import simulator_settings
@@ -498,6 +501,8 @@ def _start_intraday(inst: Instance, storage: Storage, role: str, assignment_file
             record["fresh_eyes"] = fresh_eyes
         if web:
             record["web"] = web
+        if features:
+            record["features"] = features
         if drawn:
             record["round"] = drawn
         runtimes.keep_for(record, inst, sandbox)
@@ -512,7 +517,8 @@ def _start_intraday(inst: Instance, storage: Storage, role: str, assignment_file
 def start_run(inst: Instance, storage: Storage, role: str, store: str, assignment_file: str | Path | None = None,
               *, strategy_id: str | None = None, max_turns: int | None = None,
               model: str | None = None, effort: str | None = None, signal_id: str | None = None,
-              fresh_eyes: dict | None = None, web: dict | None = None, drawn: dict | None = None) -> dict:
+              fresh_eyes: dict | None = None, web: dict | None = None, drawn: dict | None = None,
+              features: dict | None = None) -> dict:
     """`max_turns`: how many turns the launcher gives the agent, for list_universe to say.
     `model` and `effort`: what the launcher starts the agent with; a run started by hand has neither.
     `signal_id`: the signal a developer's assignment names; where signals are chosen by strength, one that no
@@ -522,13 +528,17 @@ def start_run(inst: Instance, storage: Storage, role: str, store: str, assignmen
     `web`: whether the session can search and read the web, and how that was decided (engine/agents/web_access.py).
     `drawn`: the choices behind an assignment that comes from a drawn round, from a caller whose `assignment_file` is not
     the drawn text itself. Without it they are looked up beside the file (`drawn_from` in engine/assignments.py). For the
-    owner, under `round` in the record: no tool shows it to an agent."""
+    owner, under `round` in the record: no tool shows it to an agent.
+    `features`: what a developer's session drew (engine/agents/features.py). Its settings are frozen in the place of the
+    lines of config/research.yaml, and the record says under `features` that they were drawn."""
     if role not in ROLES:
         raise RunError(f"role must be one of: {', '.join(ROLES)}")
     if fresh_eyes and role != "finder":
         raise RunError("only a finder may be started without earlier work")
     if has_web({"web": web}) and (role == "evaluator" or not real_store(inst, store)):
         raise RunError("web access is for finders and developers on the owner's own store")
+    if features and (role != "developer" or not real_store(inst, store)):
+        raise RunError("developer features are drawn for developers on the owner's own store")
     if drawn is None and (assignment := _read_assignment(assignment_file)):
         from .assignments import drawn_from          # here, since that module reads this one's rules
         drawn = drawn_from(Path(assignment_file), assignment["text"])
@@ -536,9 +546,9 @@ def start_run(inst: Instance, storage: Storage, role: str, store: str, assignmen
         if strategy_id is not None and role != "evaluator":
             raise RunError("a strategy assignment is only for the evaluator")
         return _start_intraday(inst, storage, role, assignment_file, max_turns, model, effort, signal_id, fresh_eyes, web,
-                               strategy_id, drawn)
+                               strategy_id, drawn, features)
     cap, day_range = store_cap(inst, storage, store)
-    frozen = measured_with(inst)             # checks config/research.yaml before anything is built
+    frozen = measured_with(inst, features)   # checks config/research.yaml before anything is built
     held = frozen["settings"]["finder_unseen_bars"] if role == "finder" else 0
     unseen_through = None
     block = None                             # the signal-test block: (a finder's last day, its last day)
@@ -601,6 +611,8 @@ def start_run(inst: Instance, storage: Storage, role: str, store: str, assignmen
             record["fresh_eyes"] = fresh_eyes
         if web:
             record["web"] = web
+        if features:
+            record["features"] = features
         if drawn:
             record["round"] = drawn
         if (role == "finder" and store == "curated" and frozen["settings"]["stock_groups"]

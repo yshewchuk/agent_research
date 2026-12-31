@@ -30,10 +30,11 @@ pytestmark = [pytest.mark.heavy, pytest.mark.skipif(
     not SUPPORT["ok"], reason="runner isolation needs x86_64 Linux with Landlock and seccomp: " + "; ".join(SUPPORT["missing"]))]
 
 
-def test_a_strategy_without_any_weakness_goes_through_and_its_final_test_stays_closed(tmp_path, monkeypatch):
+def planted(folder, **research) -> tuple[Instance, date, date]:
+    """(an instance with the market on real dates, its cap, its last day)."""
     days = sessions_between(date(2017, 1, 3), date(2024, 12, 31))[:BARS]
     cap, last = days[DEV - 1], days[-1]
-    inst = Instance(init_instance(tmp_path / "an instance", "research"))
+    inst = Instance(init_instance(folder, "research"))
     market = synthetic_market(BARS, seed=0, planted=Planted("SC", 0.6, 0.6))
     day = dict(zip(sorted(set(market.bars["date"])), days))
     write_store(inst, "curated", market.bars.assign(date=market.bars["date"].map(day), known_date=market.bars["known_date"].map(day)),
@@ -42,7 +43,7 @@ def test_a_strategy_without_any_weakness_goes_through_and_its_final_test_stays_c
     open_storage(inst).put(MANIFEST_KEY, pretty_json({"days": {str(d): {"status": "ok"} for d in days}}))
     set_config(inst, "universe", tradeable=["EQ", "SC", "IN", "BD"], non_traded=["REF"], benchmark_fund="EQ", inverse_of={}, series=[])
     set_config(inst, "costs", cash_rate_source=None, cash_rate_flat_annual=0.02)
-    set_config(inst, "research", bootstrap_samples=100, walk_forward_train_bars=500, walk_forward_test_bars=250, walk_forward_gap=2)
+    set_config(inst, "research", bootstrap_samples=100, walk_forward_train_bars=500, walk_forward_test_bars=250, walk_forward_gap=2, **research)
     set_config(inst, "data", strength_at_registration={"since": str(datetime.now(timezone.utc).date()), "least_free_gb": 0, "most_load": 1000})
     settings = yaml.safe_load((inst.config_dir / "evaluation.yaml").read_text())
     settings["stress"].update(missed_order_seeds=5, resampling_samples=200)
@@ -51,7 +52,11 @@ def test_a_strategy_without_any_weakness_goes_through_and_its_final_test_stays_c
     runner = yaml.safe_load((inst.config_dir / "runner.yaml").read_text())
     runner["limits"].update(decision_seconds=5, simulation_seconds=120)
     set_config(inst, "runner", limits=runner["limits"], jobs_dir=str(inst.path / "jobs"))
+    return inst, cap, last
 
+
+def test_a_strategy_without_any_weakness_goes_through_and_its_final_test_stays_closed(tmp_path, monkeypatch):
+    inst, cap, last = planted(tmp_path / "an instance")
     finder = start_run(inst, open_storage(inst), "finder", "curated")["id"]
     tested = tools.test_signal(inst, finder, {"code": SIGNAL, "outcome": OUTCOME})
     card = tools.register_signal(inst, finder, {"trial_id": tested["trial_id"], "title": "t", "predicts": "SC's next day", "reason": "planted"})

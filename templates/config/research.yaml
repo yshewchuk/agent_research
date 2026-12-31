@@ -19,6 +19,8 @@ walk_forward_train_bars: 756   # the first training window; each later one also 
 walk_forward_test_bars: 252    # each test block
 walk_forward_gap: 5            # bars left out between the end of training and the start of its test
 max_strategies_per_signal:     # strategies that may be submitted on one signal; empty: no limit
+# The next three, strategy_signals, backtest_details and backtest_time_shift, hold for every developer run. To give one to a
+# share of the sessions instead, see developer_features in agents.yaml.
 # Which signals a strategy may read. confirmed, also when the line is absent: those whose result on the bars held back is
 # clearly on the finder's side. strength: those, and any other whose expected strength from all its years is at least
 # least_strength, in t a year; developers then choose by it (docs/ranking.md, "Choosing signals by strength").

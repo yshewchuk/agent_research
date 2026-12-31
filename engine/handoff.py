@@ -1,10 +1,12 @@
 """What one run produced and the current release setting for the next evaluator."""
 from __future__ import annotations
 
+import contextlib
 import json
 import shlex
 
 from . import confirmation, intraday, sources
+from .agents import features
 from .config import ConfigError, Instance
 from .evaluation import EVALUATION_FILE, _config as _evaluation_config
 from .gates.claims import DESCRIBED, FALLING, LOWER_RISK, STEADY, claim_of, figure_lines
@@ -277,6 +279,8 @@ def _run(page, inst, ledger, run):
         page.field("Earlier work", f"{'seen' if about['sees_record'] else 'not seen'} ({about['chosen']})")
     if about := run.get("web"):
         page.field("Web access", f"{'yes' if about['access'] else 'no'} ({about['chosen']})")
+    if about := run.get("features"):
+        page.field("Features drawn", ", ".join(f"{name} {'yes' if has else 'no'}" for name, has in features.had(about).items()))
     page.field("Turns", summary.get("turns"))
     page.field("Cost (USD)", summary.get("cost_usd"))
     if sources.has_web(run):
@@ -444,13 +448,14 @@ def _store_cap(ledger, store):
 
 
 def _usable(inst, ledger, ids, store):
-    """The signals a developer may build on, by the instance's research settings now and the
-    store's cap, and the others with their confirmation. As in the developer's own tools, a
-    signal whose held-back measurement ends after that cap counts as unconfirmed without its
-    measurement being looked at. Third, the rule a developer's session starting now would work under,
-    or None where strategies read confirmed signals only."""
+    """The signals any developer may build on, by the instance's research settings now (of the
+    features that are drawn, what every session has) and the store's cap, and the others with
+    their confirmation. As in the developer's own tools, a signal whose held-back measurement ends
+    after that cap counts as unconfirmed without its measurement being looked at. Third, the rule a
+    developer's session starting now would work under, or None where strategies read confirmed
+    signals only."""
     try:
-        settings = research_settings(inst)
+        settings = research_settings(inst, features.for_every_session(inst, store))
     except ConfigError:
         return ids, {}, None
     cap, five = _store_cap(ledger, store), store == intraday.TRACK
@@ -627,15 +632,19 @@ def _next(page, inst, run, ids, held=None, rule=None):
     page.section("What comes next")
     refused = ", ".join(f"`{sid}` ({confirmation.status_text(found)}{f', {confirmation.strength_text(rule, sid)}' if rule else ''})"
                         for sid, found in (held or {}).items())
+    more = ""
+    with contextlib.suppress(ConfigError):
+        if features.may_draw_strength(inst, run["store"]):
+            more = " A session that draws `strategy_signals` may read others too, for their expected strength."
     if run["store"] == intraday.TRACK and run["role"] == "finder":
         if rule:
             page.line(f"With `developer_intraday_open.md` a developer may read {confirmation.may_read(rule)}."
                       + (f" Of this run's signals not: {refused}." if refused else ""))
         else:
-            page.line("Developers can use confirmed five-minute signals with `developer_intraday_open.md`.")
+            page.line("Developers can use confirmed five-minute signals with `developer_intraday_open.md`." + more)
         return
     if held:
-        page.line(f"Not offered to a developer, because a strategy may read {confirmation.may_read(rule)}: {refused}.\n")
+        page.line(f"Not offered to a developer, because a strategy may read {confirmation.may_read(rule)}: {refused}.{more}\n")
     instance = ["--instance", str(inst.path)]
     agent = ["uv", "run", "research", "agent", "run", *instance, "--store", run["store"]]
     commands = []

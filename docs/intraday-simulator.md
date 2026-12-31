@@ -332,8 +332,8 @@ The strategy runs again with immediate placement, with two extra bars and with a
 doubled, including commissions and opening spreads. Each run gets its own matching mix.
 The fourth comparison removes the five highest strategy returns and the corresponding
 benchmark returns from the original paired series. It leaves the strategy's path unchanged.
-With `backtest_details: true` the reply also has `what_it_did`, as on daily bars
-([simulator.md](simulator.md#what-it-did)).
+With `backtest_details: true`, or where the session [drew it](simulator.md#features-for-a-share-of-the-sessions), the reply
+also has `what_it_did`, as on daily bars ([simulator.md](simulator.md#what-it-did)).
 `manual_orders` counts days with an order decision, including unsuccessful attempts, and
 lists both decision and fill times in New York.
 

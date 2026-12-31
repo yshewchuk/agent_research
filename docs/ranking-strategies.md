@@ -189,7 +189,7 @@ the tie of the late ones to what happened next is gone. The result is a plain fi
 
     Without the timing of sig-0001, 80% of the edge is left (90% of the delayed versions lie between 65% and 95%).
 
-Developers asked for this and rebuilt it by hand. They can ask a backtest for it where `backtest_time_shift` is on ([the simulator](simulator.md#the-time-shift)). The
+Developers asked for this and rebuilt it by hand. They can ask a backtest for it in a session with `backtest_time_shift` ([the simulator](simulator.md#the-time-shift)). The
 command gives the owner the same views. **It cannot tell luck from a real edge** ([the figures](#what-it-can-and-cannot-tell)), and neither this list nor a gate reads it. It gives statistics
 and no verdict on a signal: what they mean for a strategy is for its reader to work out. Each result of the command is a
 line in `time_shifts/` of the ledger, with every delayed version, which no tool for agents reads. It runs on a copy of the data that ends at the strategy's own cap,

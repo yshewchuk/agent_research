@@ -823,6 +823,8 @@ def submit_strategy(ctx: RunContext, args: dict) -> Reply:
         # for the owner and the final test (engine/evaluation.py): no reply says anything of it
         said, idea = declared_origin(ctx, origin)
         spec.update(web={**ctx.record["web"], **said}, **({"idea": idea} if idea else {}))
+    if drew := ctx.record.get("features"):          # for the owner as well
+        spec["features"] = drew
     spec["checksum"] = code_checksum(code, declared, ids, spec)
     try:
         spec, created = ctx.ledger.write_strategy(spec, code, _admissible(ctx, ctx.settings["max_strategies_per_signal"],

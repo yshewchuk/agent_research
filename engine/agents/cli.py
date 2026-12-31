@@ -252,23 +252,24 @@ def cmd_agent_web_access(args) -> int:
 
 
 def cmd_agent_run(args) -> int:
-    from . import web_access
+    from . import features, web_access
     from .fresh_eyes import choose
     from .launcher import run_agent, terminate_as_interrupt
 
     inst = resolve_instance(args.instance)
     fresh_eyes = choose(inst, args.role, args.store, args.assignment, args.fresh_eyes)
     web = web_access.choose(inst, args.role, args.store, args.web_access, args.provider, args.assignment)
+    drew = features.choose(inst, args.role, args.store)
     try:
         with terminate_as_interrupt():
             api = None
             if args.provider == "codex":
                 from .codex import Codex
-                api = Codex.for_own_data(inst, args.role, args.store, args.assignment, args.model, args.effort, signal_id=args.signal, web=web,
+                api = Codex.for_own_data(inst, args.role, args.store, args.assignment, args.model, args.effort, signal_id=args.signal, web=web, features=drew,
                                          say=lambda text: print(text, file=sys.stderr, flush=True))
             summary = run_agent(inst, args.role, args.store, args.assignment, args.variant, args.model, args.max_turns,
                                 effort=args.effort, strategy_id=args.strategy, signal_id=args.signal, bench_api=api,
-                                fresh_eyes=fresh_eyes, web=web)
+                                fresh_eyes=fresh_eyes, web=web, features=drew)
     except KeyboardInterrupt:
         print("interrupted: the agent was stopped, its run ended and its folders removed", file=sys.stderr)
         return 130

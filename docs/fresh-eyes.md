@@ -6,7 +6,8 @@ checks into the same record, so no session is wasted.
 
 **Setting it.** `fresh_eyes_share` in `config/agents.yaml`, from 0 to 1. At 0, the default, nothing changes. Otherwise
 `research agent run` draws for each finder session as it starts. `--fresh-eyes` and `--no-fresh-eyes` set it for one
-session, and the record then says `set` and not `drawn`. Trials and benchmarks never draw. The first session on a store
+session, and the record then says `set` and not `drawn`. Trials and benchmarks never draw. ([Web access](web-access.md) and
+[developer features](simulator.md#features-for-a-share-of-the-sessions) are drawn in the same way, each apart from the others.) The first session on a store
 always sees the record, since there is nothing to leave out yet.
 
 **What such a session sees.** Its own work, through the same tools: `search_ledger` lists only its own signals,

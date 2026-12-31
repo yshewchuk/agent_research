@@ -1,4 +1,5 @@
-"""What a developer reads where signals are chosen by strength (`strategy_signals: strength` in config/research.yaml).
+"""What a developer reads where signals are chosen by strength (`strategy_signals: strength` in config/research.yaml, or drawn
+for the session by features.py).
 
 The role texts, the assignment and the tool descriptions are written for the default, under which a strategy may read
 confirmed signals only. Where the other rule is in force, `by_strength` puts each passage of PASSAGES that a text holds
@@ -84,18 +85,20 @@ def by_strength(text: str, least: float) -> str:
     return text
 
 
-def filled(inst: Instance, role: str, text: str, where: str, assignment: str = "") -> tuple[str, str]:
-    """A role or method text (from the file `where`) and the assignment as this instance's setting has them read. A mistake
-    in the settings file is left for the start of the run to report."""
+def filled(inst: Instance, role: str, text: str, where: str, assignment: str = "", features: dict | None = None) -> tuple[str, str]:
+    """A role or method text (from the file `where`) and the assignment as the settings of the session about to start have them
+    read: this instance's, with what the session drew (`features`, features.py) in their place. A mistake in the settings file
+    is left for the start of the run to report."""
     settings: dict = {}
     with contextlib.suppress(ConfigError):
-        settings = research_settings(inst)
+        settings = research_settings(inst, features)
     if role != "developer" or not chosen_by_strength(settings):
         return text, assignment
     text, assignment = (by_strength(t, settings["least_strength"]) for t in (text, assignment))
     if wrong := still_the_default(text):
-        raise AgentError(f"{where} still tells the developer to use {wrong!r}, and strategy_signals in config/research.yaml is "
-                         "strength. Take today's template of that text (`research upgrade-instance`), or reword the passage")
+        raise AgentError(f"{where} still tells the developer to use {wrong!r}, and this session chooses signals by strength "
+                         "(strategy_signals in config/research.yaml, or drawn by its share in config/agents.yaml). Take today's "
+                         "template of that text (`research upgrade-instance`), or reword the passage")
     return text, assignment
 
 
