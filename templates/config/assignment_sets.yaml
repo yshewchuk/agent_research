@@ -17,6 +17,9 @@
 # real_market: the kinds of funds and the dates, which a made-up market lacks. Where sessions are not offered it, the
 # block is left out of the round, and so is a factor without any block left.
 #
+# Words may hold two marks, which are taken out before the agent reads the text. {needs_web}: the session always has web
+# access (docs/web-access.md), so the block needs real_market. {needs_record}: the session always sees earlier work.
+#
 # A block says where to look. It describes funds by their kind and never names one. It names no signal, strategy or
 # result either, and hints at no answer.
 
@@ -68,6 +71,9 @@ sets:
           improve: "with a strategy already on record. Find out what holds it back, and build a better version. If none fits these points, begin with the signals."
           combine: "by combining confirmed signals that draw on different kinds of information, so that each says something the others do not."
           simple: "with one signal and the plainest rule that uses it. Add only what clearly earns its place."
+          published:
+            needs: real_market
+            words: "{needs_web}with confirmed signals of your choice. Then look up how others trade effects of that kind: when they enter, when they leave and how much they hold. Test what fits beside a plain rule of your own."
       decide:
         line: "- **What the signals decide:** {decide}."
         blocks:
@@ -125,6 +131,9 @@ sets:
           improve: "with a strategy already on record. Find out what holds it back, and build a better version. If none fits these points, begin with the signals."
           combine: "by combining confirmed signals that draw on different kinds of information, so that each says something the others do not."
           simple: "with one signal and the plainest rule that uses it. Add only what clearly earns its place."
+          published:
+            needs: real_market
+            words: "{needs_web}with confirmed signals of your choice. Then look up how others trade effects of that kind: when they enter, when they leave and how much they hold. Test what fits beside a plain rule of your own."
       decide:
         line: "- **What the signals decide:** {decide}."
         blocks:

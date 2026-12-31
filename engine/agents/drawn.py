@@ -1,5 +1,5 @@
-"""Finder sessions that were drawn at random to work with or without something, set side by side: the record of
-earlier work (fresh_eyes.py) and web access (web_access.py)."""
+"""Sessions that were drawn at random to work with or without something, set side by side: finders with the record of
+earlier work (fresh_eyes.py), finders and developers with web access (web_access.py)."""
 from __future__ import annotations
 
 import json
@@ -21,6 +21,8 @@ FAILED = ("error", "gate_failure")        # sessions that say nothing of either 
 SIDES = ("without", "with")
 ROWS = ("signals registered", "of them held up on their unseen years", "of those new: no near-copy of an earlier one",
         "of those unlike any earlier one, whatever it predicts", "held up, unknown if new: some earlier one did not run")
+# a developer's: what the session left on record, and never how a strategy did afterwards
+DEVELOPER_ROWS = ("strategies handed in", "declines", "sessions with neither")
 
 
 def _signals(cards: list[dict], key: str) -> list[int]:
@@ -35,41 +37,46 @@ def _signals(cards: list[dict], key: str) -> list[int]:
             len(no_copy) - len(new)]
 
 
-def _ended(inst: Instance, run_id: str) -> str | None:
+def _summary(inst: Instance, run_id: str) -> dict:
     try:
-        return json.loads((inst.reports_dir / "runs" / run_id / SUMMARY_FILE).read_text(encoding="utf-8")).get("ended")
+        return json.loads((inst.reports_dir / "runs" / run_id / SUMMARY_FILE).read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return None
+        return {}
 
 
-def drawn_sessions(inst: Instance, key: str, has: Callable[[dict], bool]) -> dict[str, dict]:
-    """The sessions whose record says under `key` that they were drawn, `has` telling which side each is on. By model:
-    {"without" and "with": one list of counts for each session, "failed": sessions left out of each side, "shares": the
-    shares they were drawn by}. Sessions still open, set by hand, or whose data holds no unseen years
-    are not in it."""
+def drawn_sessions(inst: Instance, key: str, has: Callable[[dict], bool], role: str = "finder") -> dict[str, dict]:
+    """The sessions of a role whose record says under `key` that they were drawn, `has` telling which side each is on. By
+    model: {"without" and "with": one list of counts for each session, "failed": sessions left out of each side, "shares": the
+    shares they were drawn by, "looked": of each session with web access, its searches and the pages it opened}. Sessions still
+    open, set by hand, or, for a finder, whose data holds no unseen years are not in it."""
     with read_ledger(inst.ledger_dir) as ledger:
         runs, cards = ledger.runs(), defaultdict(list)
-        for card in ledger.signals():
+        for card in ledger.signals() if role == "finder" else ():
             cards[card.get("run")].append(card)
+        strategies, declines = (Counter(r.get("run") for r in records) for records in (ledger.strategies(), ledger.declines()))
     found: dict[str, dict] = {}
     for run in runs:
-        about = run.get(key) or {}
+        about, rid = run.get(key) or {}, run["id"]
         # by a share of 1 all of them go to one side: nothing was drawn
-        if (about.get("chosen") != DRAWN or not 0 < about["share"] < 1 or run["status"] != "closed"
-                or run.get("unseen_through") is None):
+        if (run.get("role") != role or about.get("chosen") != DRAWN or not 0 < about["share"] < 1 or run["status"] != "closed"
+                or role == "finder" and run.get("unseen_through") is None):
             continue
-        model = found.setdefault(str(run.get("model")), {"without": [], "with": [], "failed": Counter(), "shares": set()})
-        side = "with" if has(run) else "without"
-        if (_ended(inst, run["id"]) or FAILED[0]) in FAILED:
+        model = found.setdefault(str(run.get("model")), {"without": [], "with": [], "failed": Counter(), "shares": set(), "looked": []})
+        side, summary = "with" if has(run) else "without", _summary(inst, rid)
+        if (summary.get("ended") or FAILED[0]) in FAILED:
             model["failed"][side] += 1
             continue
         model["shares"].add(about["share"])
-        model[side].append(_signals(cards[run["id"]], key))
+        model[side].append(_signals(cards[rid], key) if role == "finder" else
+                           [strategies[rid], declines[rid], int(not strategies[rid] and not declines[rid])])
+        if key == "web" and side == "with":
+            web = summary.get("web") or {}
+            model["looked"].append((len(web.get("searches") or ()), len({p["url"] for p in web.get("pages") or () if p["opened"]})))
     return found
 
 
 def difference(without: list[list[int]], with_: list[list[int]]) -> list[tuple[float, float, float, float, float]]:
-    """For each of ROWS: the mean a session of the side without, the mean of the side with, the difference, and its 90% range
+    """For each count: the mean a session of the side without, the mean of the side with, the difference, and its 90% range
     from drawing the sessions of each side again."""
     rng = np.random.default_rng(SEED)
     means, again = [], []
@@ -91,7 +98,7 @@ class Sides(NamedTuple):
     with_: str
 
 
-def compared(found: dict[str, dict], named: Sides, early: bool, none_yet: str) -> Iterator[str]:
+def compared(found: dict[str, dict], named: Sides, early: bool, none_yet: str, rows: tuple[str, ...] = ROWS) -> Iterator[str]:
     """The lines of a report after its title: group figures only."""
     if not found:
         yield none_yet
@@ -102,6 +109,10 @@ def compared(found: dict[str, dict], named: Sides, early: bool, none_yet: str) -
         yield f"{model}: {_count(n['without'])} {named.without}, {n['with']} {named.with_}"
         if failed := sides["failed"]:
             yield f"  left out because they failed: {failed['without']} without, {failed['with']} with"
+        if looked := sides["looked"]:                # whether web access is used, which says nothing of what came of it
+            searches, pages = (sum(n) / len(looked) for n in zip(*looked))
+            yield (f"  {sum(n > 0 for n, _ in looked)} of the {len(looked)} {named.with_} searched at all; "
+                   f"on average {searches:.1f} searches and {pages:.1f} pages opened in a session")
         if len(sides["shares"]) > 1:
             yield f"  the share changed on the way ({', '.join(f'{s:g}' for s in sorted(sides['shares']))}), so time may explain a difference"
         if any(missing.values()):
@@ -114,7 +125,7 @@ def compared(found: dict[str, dict], named: Sides, early: bool, none_yet: str) -
                 continue
             yield "  LOOKED AT EARLY: a lucky start looks just like this. Do not stop or change anything on it."
         yield f"  {'for each session':<58}{'without':>9}{'with':>9}{'difference':>12}   90% range"
-        for name, (a, b, gap, low, high) in zip(ROWS, difference(sides["without"], sides["with"])):
+        for name, (a, b, gap, low, high) in zip(rows, difference(sides["without"], sides["with"])):
             if name == ROWS[-1] and not a and not b:
                 continue
             yield f"  {name:<58}{a:>9.2f}{b:>9.2f}{gap:>+12.2f}   {low:+.2f} to {high:+.2f}"

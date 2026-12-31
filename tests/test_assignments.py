@@ -10,7 +10,7 @@ from datetime import date, timedelta
 import pytest
 import yaml
 
-from engine.agents.launcher import NEEDS_RECORD, resolve_assignment, without_marks
+from engine.agents.launcher import NEEDS_RECORD, NEEDS_WEB, resolve_assignment, without_marks
 from engine.assignments import COLUMNS, FILE, draw, drawn_from, enough_sessions, for_instance, load_sets, on_store, report, write_round
 from engine.cli import main
 from engine.config import ConfigError, Instance
@@ -62,14 +62,15 @@ def test_every_text_is_whole_and_names_no_fund(inst, name):
     s = load_sets(inst)[name]
     fixed, texts = {"developers_daily": {3, 4}, "developers_five_minute": {3}, "finders_daily": {3}}[name], set()
     for row in rows(s):
-        text = s.text(row)
+        text, marks = without_marks(marked := s.text(row))
         assert len(row) in fixed and s.always <= set(row)
+        assert marks == ({NEEDS_WEB} if row.get("begin") == "published" else set())
         assert not GAP.search(text) and text.endswith(".\n") and FUNDS.isdisjoint(re.findall(r"\w+", text))
         assert text.count("\n- **") == len(row) - len(s.always)
         for factor, blocks in s.factors.items():         # a factor that is not fixed leaves no trace
             place = "{" + factor + "}"
             for block, words in blocks.items():
-                assert (s.lines.get(factor, place).replace(place, words) in text) == (row.get(factor) == block)
+                assert (s.lines.get(factor, place).replace(place, words) in marked) == (row.get(factor) == block)
         texts.add(text)
     assert len(texts) == sum(1 for _ in rows(s))
 
@@ -124,7 +125,7 @@ def times(s, r):
 
 
 @pytest.mark.parametrize("name,sessions", [(name, n) for name in NAMES for n in (1, 10, 24)]
-                         + [("developers_daily", 72), ("developers_five_minute", 56), ("finders_daily", 120)])
+                         + [("developers_daily", 88), ("developers_five_minute", 68), ("finders_daily", 120)])
 def test_a_round_is_even_and_every_pair_meets_where_there_are_enough_sessions(inst, name, sessions):
     s = load_sets(inst)[name]                            # with the blocks that need data
     r = draw(s, sessions, seed=sessions)
@@ -148,7 +149,7 @@ def test_the_same_seed_gives_the_same_round_and_another_seed_another(inst):
     assert draw(s, 20, 3) == draw(s, 20, 3) != draw(s, 20, 4)
     # and the same in another process and on another machine
     assert draw(s, 3, 1).rows == ({"funds": "bonds", "holding_time": "session", "decide": "leaving"},
-                                  {"funds": "us", "holding_time": "sessions", "begin": "improve"},
+                                  {"funds": "us", "holding_time": "sessions", "begin": "published"},
                                   {"begin": "simple", "decide": "how_much", "how_many": "several"})
 
 
@@ -156,10 +157,10 @@ def test_a_round_with_too_few_sessions_says_what_is_left_out_and_how_many_would_
     s = load_sets(inst)["developers_five_minute"]
     r = draw(s, 40, 8)
     enough = enough_sessions(s, r, 8)
-    assert r.never_met and 42 < enough < 60 and draw(s, enough, 8).never_met == 0 < draw(s, enough - 1, 8).never_met
-    assert list(report(s, r, 8))[-1] == (f"{r.never_met} of 124 pairs of blocks are left out. {enough} sessions with this seed "
+    assert r.never_met and 42 < enough < 70 and draw(s, enough, 8).never_met == 0 < draw(s, enough - 1, 8).never_met
+    assert list(report(s, r, 8))[-1] == (f"{r.never_met} of 138 pairs of blocks are left out. {enough} sessions with this seed "
                                          "would leave none out.")
-    assert list(report(s, draw(s, enough, 8), 8))[-1] == "All 124 pairs of blocks come up at least once."
+    assert list(report(s, draw(s, enough, 8), 8))[-1] == "All 138 pairs of blocks come up at least once."
 
 
 def small(others, leave_out=(), **sizes):
@@ -242,21 +243,33 @@ def test_a_made_up_market_gets_the_same_set_without_the_kinds_of_funds(inst, cap
         assert [*s.factors] == [f for f in sets[name].factors if f != "funds"] and s.others == others
         assert without[0] == "funds (real_market)" and s.frame == sets[name].frame and s.always == sets[name].always
         for row in draw(s, 12, 1).rows:
-            assert "Funds:" not in s.text(row) and "calendar" not in s.text(row) and not GAP.search(s.text(row))
+            assert "Funds:" not in s.text(row) and "calendar" not in s.text(row) and not GAP.search(s.text(row))     # and no mark
+        assert ("published of begin (real_market)" in without) == (name == "developers_daily") and "published" not in s.factors.get("begin", ())
     # five-minute bars are for five-minute strategies, whichever market they come from
     with pytest.raises(ConfigError, match="developers_five_minute is for the intraday store, and disguised has bars of another length"):
         on_store(sets["developers_five_minute"], "disguised")
     assert main(["draw-assignments", "--instance", str(inst.path), "--set", "developers_daily", "--store", "disguised",
                  "--sessions", "6", "--seed", "2"]) == 0
-    assert "Left out, because sessions on the disguised store are not offered what they need: funds (real_market)." in capsys.readouterr().out
+    assert ("Left out, because sessions on the disguised store are not offered what they need: funds (real_market), published of begin "
+            "(real_market).") in capsys.readouterr().out
     with open(inst.path / "assignments" / "developers_daily_2.csv", newline="") as f:
         assert {row["store"] for row in csv.DictReader(f)} == {"disguised"}
 
 
 def test_every_store_of_a_made_up_instance_is_a_made_up_market(tmp_path):
     made_up = Instance(init_instance(tmp_path / "c", "calibration"))
-    s, without = for_instance(made_up, load_sets(made_up)["developers_five_minute"])
-    assert without == ["funds (real_market)"] and "funds" not in s.factors and s.others == (3, 3)
+    for name, others in (("developers_five_minute", (3, 3)), ("developers_daily", (2, 3))):
+        s, without = for_instance(made_up, load_sets(made_up)[name])
+        assert without == ["funds (real_market)", "published of begin (real_market)"] and "funds" not in s.factors and s.others == others
+        assert not [row for row in rows(s) if without_marks(s.text(row))[1]]              # so that no session of it asks for the web
+
+
+def test_a_block_may_hold_the_two_marks_and_the_file_keeps_them(inst):
+    change(inst, block("begin", simple="{needs_record}{needs_web}with one signal."))
+    s = load_sets(inst)["developers_daily"]
+    text = s.text({"job": "open", "begin": "simple", "how_many": "one"})
+    assert "- **Where to begin:** {needs_record}{needs_web}with one signal." in text
+    assert without_marks(text)[1] == {NEEDS_RECORD, NEEDS_WEB} and "- **Where to begin:** with one signal." in without_marks(text)[0]
 
 
 def test_a_set_that_needs_what_is_missing_everywhere_is_refused(inst):
@@ -294,6 +307,8 @@ def block(name, **words):
     (factor("begin", line="- **Where to begin:**"), "the line of begin must be a text with the place {begin} and no other"),
     (factor("begin", blocks={}), "factor begin must have blocks"),
     (block("begin", simple="with {funds}"), "block simple of begin has a place to fill in"),
+    (block("begin", simple="{needs_web}with {signal_id}"), "block simple of begin has a place to fill in"),
+    (block("begin", simple="{needs_luck}with it"), "block simple of begin has a place to fill in"),
     (block("begin", simple=""), "block simple of begin must have words"),
     (factor("funds", needs="luck"), "block us of funds needs 'luck'; it must be one of cboe"),
     (block("begin", simple={"needs": "tea leaves", "words": "with them"}), "block simple of begin needs 'tea leaves'; it must be one of cboe"),

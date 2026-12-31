@@ -17,6 +17,7 @@ from ..own_work import copied_unseen
 from ..runner import text_constants
 from ..sim.funds import funds_named
 from ..sizes import without_costs
+from ..sources import real_store
 from ..runs import RunContext
 from .common import Inputs, Rejected, Reply, json_safe, no_later
 
@@ -68,6 +69,14 @@ def _hidden_from_finder(ctx: RunContext, kind: str, rec: dict) -> bool:
     holds bars back, which signals were built on or declined would tell it which were confirmed."""
     return (ctx.role == "finder" and kind in ("strategy", "decline")
             and not no_later(rec.get("seen_through"), ctx.cap))
+
+
+def _idea_from(ctx: RunContext, card: dict) -> str | None:
+    """Where the idea of a signal came from, when that is a published source, and the date up to which the source can have
+    seen data (engine/sources.py). It is made from the source's date alone, so that it tells a finder nothing of how the
+    signal did on the bars held back. On the owner's own store only: no benchmark shows it, whatever its cards hold."""
+    idea = card.get("idea")
+    return f"published source that can have seen data up to {idea['date']}" if idea and real_store(ctx.inst, ctx.store) else None
 
 
 def _signal_headline(card: dict) -> dict | None:
@@ -141,6 +150,8 @@ def _compact(ctx: RunContext, kind: str, ident: str, rec: dict) -> dict:
                     headline=_signal_headline(rec) if seen else None)
         if seen and rec.get("needs_fast_action") is not None:
             item["needs_fast_action"] = rec["needs_fast_action"]
+        if seen and (idea_from := _idea_from(ctx, rec)):
+            item["idea_from"] = idea_from
         found = _confirmation(ctx, rec) if seen else None
         if found is not None:
             item["confirmation"] = found
@@ -394,6 +405,8 @@ def _listing(ctx: RunContext, head: dict, items: list[tuple[str, dict]], start: 
     the full form when all of them would fit in MAX_FULL_FORM that way, and otherwise in the short one."""
     for full, limit in ((True, MAX_FULL_FORM), (False, MAX_LISTING)):
         columns = {g: _columns(ctx, g, full) for g in GROUPS.values()}
+        if any("idea_from" in item for _, item in items):          # a list without such a signal looks as it always did
+            columns["signals"].append("idea_from")
         result = {**head, "left": len(items), "next": {**filters, "after": ""},
                   **{g: {"columns": c, "rows": []} for g, c in columns.items()}, "detail": DETAIL + (NEXT_BY_STRENGTH if "order" in filters else NEXT)}
         result["signals"]["rows"] = by_kind = {k: [] for k in (*OUTCOME_KINDS, GROUP_KIND, OTHER)}
@@ -441,6 +454,8 @@ def search_ledger(ctx: RunContext, args: dict) -> Reply:
 
     With `versions_of`: {"cap", "rule", "tried"}, the strategies backtested with that signal in any run of this store
     on data no later than this run's (`_tried`), from the trial log. `after` is then the id of a row.
+
+    A signal whose idea came from a published source says so in `idea_from`, in the list and on the card (`_idea_from`).
 
     Work seen through a later date than the run's cap shows only its id, title, outcome and
     status, and is filtered by those alone. A signal's full card may hold `unseen`, its

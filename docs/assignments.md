@@ -51,24 +51,25 @@ No agent is shown `round` or `session`. Records from before 30 December 2026 lac
 
 | Set | For | Each assignment fixes | Sessions before every pair of blocks comes up |
 |---|---|---|---|
-| `developers_daily` | strategies on daily bars | the job, and 2 or 3 of: funds, holding time, where to begin, what the signals decide, how many funds | about 70 |
-| `developers_five_minute` | strategies on five-minute bars | 3 of the same five; no job, because the checks of that track judge return only | about 55 |
+| `developers_daily` | strategies on daily bars | the job, and 2 or 3 of: funds, holding time, where to begin, what the signals decide, how many funds | about 80 |
+| `developers_five_minute` | strategies on five-minute bars | 3 of the same five; no job, because the checks of that track judge return only | about 65 |
 | `finders_daily` | signals on daily bars | 3 of: what to predict, funds, kind of data, how far ahead | about 95, or 50 without the data that not every instance has |
 
-So do not expect every pair of a round of 24: it leaves out between a third and a half of them. They come together over several rounds.
+So do not expect every pair of a round of 24: it leaves out about half of them. They come together over several rounds.
 
 Developers need confirmed signals to build on, so begin with finder rounds.
 
 ## Your own words, and what a block needs
 
-The sets are in `config/assignment_sets.yaml`, which explains each setting. An instance made before that file uses the template's. `research upgrade-instance --apply` copies it in, and leaves sets that you have changed alone.
+The sets are in `config/assignment_sets.yaml`, which explains each setting. An instance made before that file uses the template's. `research upgrade-instance --apply` copies it in, and leaves the sets of an instance that has the file alone. So a block that is new in the template, such as `published`, has to be copied in by hand.
 
 - **Funds by their kind.** The blocks of `funds` say "international shares" and never name a fund, so the same words fit another universe. If yours holds none of a kind, such as no bonds, take that block out.
 - **Blocks that do not go together** are listed under `leave_out`, such as a ranking and a kind with few funds. These rules fit the template's funds. Look at them when your universe is another one.
 - **What not every store has.** A block or a whole factor can say what it needs: `cboe`, `events`, `orats`, `treasury` ([series](series.md)), `stock_groups` ([stock groups](series.md#stock-groups)) or `real_market`. Where sessions would not be offered that, the draw leaves the block out and says so.
+- **Web access and the record.** A block's words may hold the marks `{needs_web}` and `{needs_record}`, as a whole assignment may. They stay in the drawn file and are taken out before the agent reads the text. The session then always has [web access](web-access.md), or always sees [earlier work](fresh-eyes.md). The block `published` of `begin`, in both developer sets, has the first: the agent looks up how others trade effects of the kind that its signals show. It needs `real_market`, since no other market ever has web access. Such a session is refused before it starts where web access is not possible, such as with Codex and `web_tools: claude`.
 - **Good blocks** say where to look and never what will be found there. Name no signal, no strategy and no result.
 
-**For a made-up market**, add `--store disguised`. Its funds have invented names and no kinds, and its days are numbered and not dated. So the round comes from the same set without the factor `funds` and without the block on the calendar (`real_market`).
+**For a made-up market**, add `--store disguised`. Its funds have invented names and no kinds, and its days are numbered and not dated. So the round comes from the same set without the factor `funds` and without the blocks on the calendar and on published work (`real_market`).
 
 ## General finder assignments
 
