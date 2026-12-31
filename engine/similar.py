@@ -138,7 +138,7 @@ def _replay(inst, ledger, entries, store, strategies, read=None, parallel=1):
     return {sid: series[sid] for sid in order if sid in series}, errors
 
 
-def _overlap(a, b):
+def holdings_overlap(a, b):
     """Common weight divided by the larger weight, summed over dates and funds.
     Shared time in cash alone must not make two different trades look alike."""
     a, b = a.align(b, join="outer", axis=1, fill_value=0.0)
@@ -164,7 +164,7 @@ def _groups(series, strategies, threshold):
         a, b = series[left].align(series[right], join="inner", axis=0)
         if len(a) < MIN_PAIRS:
             continue
-        value = _overlap(a, b) if strategies else _correlation(a, b)
+        value = holdings_overlap(a, b) if strategies else _correlation(a, b)
         if value is not None and abs(value) > threshold:
             links[left][right] = links[right][left] = value
     seen = set()

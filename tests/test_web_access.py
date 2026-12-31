@@ -11,6 +11,7 @@ from engine.agents.drawn import DRAWN, ENOUGH, SET
 from engine.agents.settings import CODE_SITES, load_agents_config
 from engine.agents.toolserver import ToolSession, tool_definitions
 from engine.agents.web_access import NOT_HERE, NOT_WITH_CODEX, SETTINGS, WEB_ACCESS, choose
+from engine.assignments import draw, files_of, for_instance, load_sets, write_round
 from engine.cli import main
 from engine.config import ConfigError, Instance
 from engine.evaluation import evaluate_strategy
@@ -20,10 +21,11 @@ from engine.runs import RunError, end_run, start_run
 from engine.sources import TRANSCRIPT_FILE, WEB_TOOLS
 from engine.storage import open_storage
 from tests import agent_stub
-from tests.agentkit import use_stub
+from tests.agentkit import make_instance, use_stub
 from tests.stores import set_config
 from tests.test_fresh_eyes import write
 from tests.test_intraday_tools import PLANTED, TO_CLOSE, inst as five_minute_inst  # noqa: F401
+from tests.test_ledger_search import MadeUp
 from tests.test_stock_group_tool import OUTCOME, instance
 from tests.test_stock_groups import needs_sandbox
 
@@ -46,16 +48,27 @@ def test_the_switch(tmp_path):
     for wanted in (True, False):
         with pytest.raises(AgentError, match="for finders and developers"):
             choose(inst, "evaluator", "curated", wanted)
+    # a number in the place of true: the same draw as for finders, and the flags for one session win
+    set_config(inst, "agents", web_access_share=0, web_access_developers=0.3)
+    assert choose(inst, "finder", "curated") is None and choose(inst, "evaluator", "curated") is None
+    drawn = [choose(inst, "developer", store) for store in ("curated", "intraday") for _ in range(200)]
+    assert all(d["chosen"] == DRAWN and d["share"] == 0.3 for d in drawn) and 80 < sum(d["access"] for d in drawn) < 160
+    assert choose(inst, "developer", "curated", True) == ON and choose(inst, "developer", "curated", False) == {"access": False, "chosen": SET}
+    for share, about in ((0, None), (1, {"access": True, "chosen": DRAWN, "share": 1.0}), (False, None)):
+        set_config(inst, "agents", web_access_share=0, web_access_developers=share)
+        assert choose(inst, "developer", "curated") == about
+    set_config(inst, "agents", web_access_share=0.3)
     # OpenAI's search cannot be held to the same rules
     assert choose(inst, "finder", "curated", provider="codex") == {"access": False, "chosen": NOT_WITH_CODEX}
     with pytest.raises(AgentError, match="--provider claude only"):
         choose(inst, "finder", "curated", True, provider="codex")
 
 
-@pytest.mark.parametrize("kind, store", [("research", "disguised"), ("calibration", "curated"), ("calibration", "intraday")])
-def test_no_made_up_market_ever_gets_it(tmp_path, kind, store):
+@pytest.mark.parametrize("kind, store", [("research", "disguised"), ("research", "noise"), ("calibration", "curated"), ("calibration", "intraday")])
+@pytest.mark.parametrize("developers", [True, 1])
+def test_no_made_up_market_ever_gets_it(tmp_path, kind, store, developers):
     inst = Instance(init_instance(tmp_path / "inst", kind))
-    set_config(inst, "agents", web_access_share=1, web_access_developers=True)
+    set_config(inst, "agents", web_access_share=1, web_access_developers=developers)
     for role in ("finder", "developer"):
         assert choose(inst, role, store) == {"access": False, "chosen": NOT_HERE}
         with pytest.raises(AgentError, match="only one on your own store"):
@@ -65,7 +78,8 @@ def test_no_made_up_market_ever_gets_it(tmp_path, kind, store):
     assert not list(Ledger(inst.ledger_dir).runs())
 
 
-@pytest.mark.parametrize("bad", [dict(web_access_share=1.5), dict(web_access_share=True), dict(web_access_developers=1), dict(web_access_developers="yes"),
+@pytest.mark.parametrize("bad", [dict(web_access_share=1.5), dict(web_access_share=True), dict(web_access_developers=1.5), dict(web_access_developers=-0.5),
+                                 dict(web_access_developers="yes"), dict(web_access_developers=float("nan")), dict(web_access_developers=[]),
                                  dict(blocked_domains="github.com"), dict(blocked_domains=["https://github.com"]), dict(blocked_domains=["GitHub.com"])])
 def test_a_wrong_setting_is_named(calibration_instance, bad):
     set_config(calibration_instance, "agents", **bad)
@@ -215,8 +229,9 @@ def test_the_two_sides_are_compared_only_when_there_are_enough_sessions(calibrat
 
     write(inst, sessions(range(ENOUGH - 1), True, False) | sessions(range(ENOUGH), False, True))
     assert main(command) == 0
-    before = capsys.readouterr().out
+    before, developers = capsys.readouterr().out.split("Developer sessions drawn")
     assert f"m: {ENOUGH} sessions without web access, {ENOUGH - 1} with it" in before and "difference" not in before
+    assert f"0 of the {ENOUGH - 1} with it searched at all" in before and "Set web_access_developers" in developers
     write(inst, sessions([ENOUGH], True, False))
     assert main(command) == 0
 
@@ -231,7 +246,168 @@ def test_the_two_sides_are_compared_only_when_there_are_enough_sessions(calibrat
     assert rows() == [["1.00", "1.00", "+0.00"], ["1.00", "0.00", "+1.00"], *[["0.00", "0.00", "+0.00"]] * 2, ["1.00", "0.00", "+1.00"]]
 
 
+def test_developers_are_compared_by_what_they_handed_in_and_never_by_how_it_did(calibration_instance, capsys):
+    inst, command = calibration_instance, ["agent", "web-access", "--instance", str(calibration_instance.path)]
+
+    def session(run, access, strategies=0, declines=0, searches=0, pages=(), ended="finished", status="closed", role="developer", **web):
+        web, made = {"access": access, "chosen": DRAWN, "share": 0.5, **web}, {"store": "curated", "run": run, "seen_through": "2020-01-01"}
+        out = {f"runs/{run}.json": {"id": run, "role": role, "store": "curated", "model": "m", "status": status, "web": web},
+               f"../reports/runs/{run}/{launcher.SUMMARY_FILE}": {"ended": ended, "web": {**web, **({
+                   "searches": [{"query": "q"}] * searches, "pages": [{"url": u, "opened": u != "shut"} for u in pages]} if access else {})}}}
+        for i in range(strategies):
+            sid = f"str-{len(records) * 10 + i + 1:04d}"
+            out[f"strategies/{sid}/spec.json"] = {**made, "strategy_id": sid, "title": "SECRET", "development": {"full_period": {"sharpe": 7.77}}}
+            out[f"evaluations/ev-{sid[4:]}.json"] = {"evaluation_id": f"ev-{sid[4:]}", "strategy_id": sid, "verdict": "passed", "figures": {"t": 7.77}}
+        for i in range(declines):
+            did = f"dc-{len(records) * 10 + i + 1:04d}"
+            out[f"declines/{did}.json"] = {**made, "decline_id": did, "signal_ids": [], "reasons": "r"}
+        return out
+
+    records: dict = {}
+    for i in range(ENOUGH):                          # without it one strategy each; with it two, a decline or nothing at all
+        records |= session(f"run-a{i}", False, strategies=1)
+        if i:
+            records |= session(f"run-b{i}", True, **({} if i % 2 else {"strategies": 2} if i % 4 else {"declines": 1}),
+                               searches=2 * (i % 2), pages=["p", "p", "shut"] if i % 2 else [])
+    # none of these belongs to it: failed, still open, set by hand, asked for by the assignment, a share of 1, a finder's
+    records |= session("run-c1", True, strategies=3, ended="error") | session("run-c2", True, strategies=3, status="open")
+    records |= session("run-c3", True, strategies=3, chosen=SET) | session("run-c4", True, strategies=3, chosen=web_access.ASSIGNMENT)
+    records |= session("run-c5", True, strategies=3, share=1.0) | session("run-c6", True, strategies=3, role="finder")
+    write(inst, records)
+    assert main(command) == 0
+    finders, before = capsys.readouterr().out.split("Developer sessions drawn")
+    assert "None yet. Set web_access_share" in finders
+    assert f"m: {ENOUGH} sessions without web access, {ENOUGH - 1} with it" in before and "left out because they failed: 0 without, 1 with" in before
+    # whether the access is used, which needs no waiting: 25 of the 49 made two searches and opened one page, twice
+    assert "25 of the 49 with it searched at all; on average 1.0 searches and 0.5 pages opened in a session" in before
+    assert "still missing" in before and "strategies" not in before and "neither" not in before
+
+    write(inst, session("run-b0", True, declines=1))
+    assert main(command) == 0
+    after = capsys.readouterr().out
+    rows = [(line[2:60].strip(), line.split()[-6:-3]) for line in after.splitlines() if re.search(r"\d to [+-]", line)]
+    assert rows == [("strategies handed in", ["1.00", "0.48", "+0.52"]), ("declines", ["0.00", "0.26", "-0.26"]),
+                    ("sessions with neither", ["0.00", "0.50", "-0.50"])]
+    assert not any(word in after for word in ("SECRET", "7.77", "passed", "str-", "run-"))
+
+
+# ---------- what other sessions see of it ----------
+
+SOURCE = {"idea": {"date": "2011-03-03", "dated": True, "source_years": None, "from": "https://example.org/hidden"},
+          "web": {**ON, "origin": "web_source", "sources": [{"url": "https://example.org/hidden", "title": "Hidden"}], "pages": []}}
+IDEA_FROM = "published source that can have seen data up to 2011-03-03"
+
+
+def listed(session) -> tuple[list, dict]:
+    """The columns of a session's list of signals, and its rows by id."""
+    table = session.call("search_ledger")["signals"]
+    return table["columns"], {row[0]: dict(zip(table["columns"], row)) for rows in table["rows"].values() for row in rows}
+
+
+def test_a_list_says_which_ideas_came_from_a_published_source(tmp_path):
+    inst = instance(tmp_path / "inst", enabled=False, table=False)
+    sessions = finder, developer = [Session(inst, role, web=None) for role in ("finder", "developer")]
+    caps = [Ledger(inst.ledger_dir).read_run(s.run)["cap"] for s in sessions]
+    made = MadeUp(inst, "curated", *caps)
+    # the second is seen through a later date than the finder's
+    made.add(made.confirmed(0), made.confirmed(1, seen_through=caps[1], **SOURCE))
+    own = made.add(made.confirmed(2, **SOURCE))[0]
+    seen = {s: listed(s) for s in sessions}
+    for session, (columns, rows) in seen.items():
+        assert columns.count("idea_from") == 1 and rows["sig-0001"]["idea_from"] is None and rows[own]["idea_from"] == IDEA_FROM
+        assert rows["sig-0002"]["idea_from"] == ("hidden" if session is finder else IDEA_FROM)
+        assert session.call("search_ledger", id=own)["item"]["idea_from"] == IDEA_FROM
+        assert "idea_from" not in session.call("search_ledger", id="sig-0001")["item"]
+        # nothing more of the source, and nothing of how the session came to have web access
+        assert not [w for w in ("example.org", "Hidden", '"web"', "chosen", "web_source") if any(w in r for r in session.replies)]
+    assert "idea_from" not in finder.call("search_ledger", id="sig-0002")["item"]
+
+    # without the field, both lists are what they were
+    file = made.ledger.path / f"signals/{own}/card.json"
+    write(inst, {f"signals/{own}/card.json": {k: v for k, v in json.loads(file.read_text()).items() if k != "idea"}})
+    columns, rows = listed(finder)                   # what it may not see of the second does not bring the column back
+    assert "idea_from" not in columns and rows == {i: {k: v for k, v in row.items() if k != "idea_from"} for i, row in seen[finder][1].items()}
+    assert "idea_from" in listed(developer)[0]
+
+
+def test_a_finder_learns_nothing_from_it_of_the_bars_held_back(tmp_path):
+    inst = instance(tmp_path / "inst", enabled=False, table=False)
+    finder, developer = (Session(inst, role, web=None) for role in ("finder", "developer"))
+    made = MadeUp(inst, "curated", *(Ledger(inst.ledger_dir).read_run(s.run)["cap"] for s in (finder, developer)))
+    sid = made.add(made.confirmed(0, **SOURCE))[0]
+    card = json.loads((made.ledger.path / f"signals/{sid}/card.json").read_text())
+
+    def replies(session) -> str:
+        return json.dumps([{**session.call("search_ledger", **sent), "trial_id": None} for sent in ({}, {"id": sid})])
+
+    def held_back(low, high, d) -> dict:
+        unseen = {**card["unseen"], "measurements": {"rank_correlation": (low + high) / 2, "rank_correlation_range_90": [low, high]}}
+        return {**card, "unseen": unseen if d is None else {**unseen, "discount": {"d": d, "date": "2011-03-03", "why": "Doing well there proves less"}}}
+
+    finders, developers = {replies(finder)}, {replies(developer)}
+    for later in (held_back(-0.1, 0.2, None), held_back(0.01, 0.2, 0.0), held_back(0.01, 0.2, 5.0), {**card, "unseen": {"unavailable": "no"}}):
+        write(inst, {f"signals/{sid}/card.json": later})
+        finders.add(replies(finder))
+        developers.add(replies(developer))
+    assert len(finders) == 1 and len(developers) > 3
+    assert IDEA_FROM in (said := finders.pop()) and "Doing well" not in said and "discount" not in said and "confirm" not in said
+
+
+def test_a_session_with_fresh_eyes_sees_it_on_its_own_signals_alone(tmp_path):
+    inst = instance(tmp_path / "inst", enabled=False, table=False)
+    fresh = Session(inst, web=None, fresh_eyes={"sees_record": False, "chosen": SET})
+    made = MadeUp(inst, "curated", Ledger(inst.ledger_dir).read_run(fresh.run)["cap"])
+    _another, own = made.add(made.confirmed(0, **SOURCE), made.confirmed(1, run=fresh.run, **SOURCE))
+    assert {i: row["idea_from"] for i, row in listed(fresh)[1].items()} == {own: IDEA_FROM}
+    assert "example.org" not in fresh.replies[-1]
+
+
+@pytest.mark.parametrize("store", ["disguised", "noise", "curated"])
+def test_no_benchmark_shows_it_whatever_its_cards_hold(tmp_path, store):
+    if store == "curated":                           # dated bars, in an instance that is not the owner's own
+        inst = instance(tmp_path / "inst", enabled=False, table=False)
+        set_config(inst, "instance", kind="calibration")
+        inst = Instance(inst.path)
+    else:
+        inst = make_instance(tmp_path / "inst", store=store)
+        set_config(inst, "research", finder_unseen_bars=100)
+    for role in ("finder", "developer"):
+        session = Session(inst, role, store, web=None)
+        made = MadeUp(inst, store, Ledger(inst.ledger_dir).read_run(session.run)["cap"])
+        sid = made.add(made.confirmed(0, **SOURCE))[0]
+        assert "idea_from" not in listed(session)[0] and "idea_from" not in session.call("search_ledger", id=sid)["item"]
+
+
 # ---------- a whole session ----------
+
+def test_a_drawn_block_gives_a_developer_web_access_whatever_the_settings_say(tmp_path, capsys):
+    inst = instance(tmp_path / "inst", enabled=False, table=False)
+    s, _ = for_instance(inst, load_sets(inst)["developers_daily"])
+    r = draw(s, 12, 1)
+    listed_in, at = write_round(inst, s, r, 1), next(i for i, row in enumerate(r.rows) if row.get("begin") == "published")
+    file = files_of(s, r, 1)[at]
+    assert "- **Where to begin:** {needs_web}with confirmed signals of your choice. Then look up" in (listed_in.parent / file).read_text()
+    asked = {"access": True, "chosen": web_access.ASSIGNMENT}
+    for share in (0, 0.5, False, True):
+        set_config(inst, "agents", web_access_developers=share)
+        assert choose(inst, "developer", "curated", assignment=file) == asked
+    with pytest.raises(AgentError, match="leave out --no-web-access"):
+        choose(inst, "developer", "curated", False, assignment=file)
+    with pytest.raises(AgentError, match="needs web access"):
+        choose(inst, "developer", "disguised", assignment=file)
+    benchmark = Instance(init_instance(tmp_path / "benchmark", "calibration"))
+    write_round(benchmark, s, r, 1)                  # as if somebody had copied the round there
+    with pytest.raises(AgentError, match="needs web access"):
+        choose(benchmark, "developer", "curated", assignment=file)
+
+    stub = use_stub(inst, tmp_path / "stub", {"mode": "tools", "calls": []}, tmp_path / "work")
+    assert main(["agent", "run", "--instance", str(inst.path), "--role", "developer", "--store", "curated", "--assignment", file, "--model", "m"]) == 0
+    read = agent_stub.observed(stub)[-1]["argv"][1].strip()
+    assert "\n- **Where to begin:** with confirmed signals of your choice. Then look up how others trade" in read
+    assert "{" not in read and read.endswith(WEB_ACCESS)
+    (run,) = Ledger(inst.ledger_dir).runs()
+    assert run["web"] == asked and run["round"]["factors"]["begin"] == "published"
+
 
 @needs_sandbox
 def test_a_session_from_the_command_to_the_card(tmp_path, capsys):
@@ -269,9 +445,9 @@ def test_a_session_from_the_command_to_the_card(tmp_path, capsys):
 class Session:
     """One session with web access whose transcript shows it opening pages, by the tool server's own code."""
 
-    def __init__(self, inst, role="finder", store="curated", pages=(), web=ON):
+    def __init__(self, inst, role="finder", store="curated", pages=(), web=ON, **about):
         self.inst, self.replies = inst, []
-        self.run = start_run(inst, open_storage(inst), role, store, web=web)["id"]
+        self.run = start_run(inst, open_storage(inst), role, store, web=web, **about)["id"]
         self.tools = ToolSession(inst, self.run)
         lines = []
         for i, (url, text) in enumerate(pages):
@@ -323,8 +499,10 @@ def test_a_strategy_takes_the_latest_date_into_its_test(tmp_path, capsys):
     finder = Session(inst, pages=[page("2021-11-12")])
     card = finder.register(MOMENTUM, OUTCOME, **dated("2021-11-12"))
     assert card["unseen"]["discount"]["seen_years"] == card["unseen"]["discount"]["years"]          # it had seen all of them
-    finder.call("search_ledger", id=card["signal_id"])
     assert not [reply for reply in finder.replies if "discount" in reply or "2021-11-12" in reply]
+    seen = finder.call("search_ledger", id=card["signal_id"])["item"]
+    assert seen.pop("idea_from") == "published source that can have seen data up to 2021-11-12"
+    assert "2021-11-12" not in json.dumps(seen) and "discount" not in finder.replies[-1]
     end_run(inst, finder.run)
 
     set_config(inst, "research", finder_unseen_bars=0)         # so that a developer may read a signal of pure noise

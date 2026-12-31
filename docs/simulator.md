@@ -367,16 +367,23 @@ have their own version ([intraday-simulator.md](intraday-simulator.md#comparison
 
 `overlap` (`engine/tools/overlap.py`) says how closely the strategy's daily results follow those of
 the strategies on the record. Two strategies that hold different funds can still be near copies in
-their results, so it compares results and not holdings. For the five closest it gives the
+their results, so it compares results first. For the five closest it gives the
 correlation of the daily edge, each strategy's return less that of the fixed mix at its own average
 weights, and of the daily returns. The rows are ordered by the first. The second is high for any
-two strategies that are mostly invested.
+two strategies that are mostly invested. `holdings_overlap` is the weight the two hold in common
+over the larger weight, summed over funds and days, as `research strategies similar` measures it.
+
+`left` says what the strategy adds to them. It gives the yearly edge with its t, before and after
+the daily edges of the listed strategies are taken out by least squares. Both are on the same days,
+those that all of them were measured on, and the t is the evaluation's. A listed strategy that covers
+less than half of the new one's days is not taken out, since it would shorten the comparison for
+all; `taken_out` names those that were. An edge of a copy is 0 afterwards, with no t.
 
 - Only strategies of the run's own store, seen through a day no later than its cap, are compared.
   Each is run again as it was recorded, on the run's own data and account, from its own first
   measured day. Its recorded results, evaluations, holdout tests and paper accounts are not read.
 - The days compared are those on which both were measured, at least 250 of them.
-- Each strategy is run once. Its daily returns and edges are kept in the instance's cache, under
+- Each strategy is run once. Its daily returns, edges and holdings are kept in the instance's cache, under
   `cache/strategy_days/`, in a folder named by the data, the cap, the account's settings, the way the edge is
   measured and the engine's commit. When one of these changes, the next backtest runs them all again. The
   five newest folders are kept, and `research purge-data` clears them with the rest of the cache.
@@ -411,6 +418,20 @@ fails is counted in `failed` and its row is empty. The share, the settings toget
 that ran, which can flatter the sweep: the rows of the settings together are labelled "settings that ran (3 of 4; 1 failed)", and the
 note says it. If the figures cannot be worked out, `sweep_simulations` still counts the runs that were made. A submitted strategy's
 card, which other agents read, does not show the sweep. Five-minute backtests do not have it.
+
+### The time shift
+
+With `backtest_time_shift: true` in `config/research.yaml` (off when the line is absent; a run keeps what it started with) the backtest takes one more
+input, `time_shift`. Set to true, the reply says which of the strategy's signals earns its place ([the time shift](ranking-strategies.md#the-time-shift)): how much of
+the edge is left without the timing of all its signals, and, with two to four of them, without that of each one.
+
+- `answer` comes first, a sentence for each. `what_it_does_not_say` follows. `delayed` then has a row for each view: the share left and its
+  90% range, the result behind it, how much was invested and the orders a year.
+- It takes 20 simulations for each view and one for the strategy's own result: 21 with one signal, 61 with two, 101 with four. They go through the pool of the nearby
+  values and count no trial, since nothing is chosen among them. The trial log records `time_shift_seconds`.
+- It is on daily bars only, for the claims `return` and `lower_risk`. A part that cannot be worked out is `{"unavailable": reason}` and never fails the
+  backtest. `search_ledger` leaves it out of a strategy's card.
+- Without the setting neither the tool's description nor its inputs name it, and sending it is refused as any unknown input is.
 
 ### What it did
 

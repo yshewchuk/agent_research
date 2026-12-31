@@ -17,6 +17,7 @@ from ..own_work import copied_unseen
 from ..runner import text_constants
 from ..sim.funds import funds_named
 from ..sizes import without_costs
+from ..sources import real_store
 from ..runs import RunContext
 from .common import Inputs, Rejected, Reply, json_safe, no_later
 
@@ -68,6 +69,14 @@ def _hidden_from_finder(ctx: RunContext, kind: str, rec: dict) -> bool:
     holds bars back, which signals were built on or declined would tell it which were confirmed."""
     return (ctx.role == "finder" and kind in ("strategy", "decline")
             and not no_later(rec.get("seen_through"), ctx.cap))
+
+
+def _idea_from(ctx: RunContext, card: dict) -> str | None:
+    """Where the idea of a signal came from, when that is a published source, and the date up to which the source can have
+    seen data (engine/sources.py). It is made from the source's date alone, so that it tells a finder nothing of how the
+    signal did on the bars held back. On the owner's own store only: no benchmark shows it, whatever its cards hold."""
+    idea = card.get("idea")
+    return f"published source that can have seen data up to {idea['date']}" if idea and real_store(ctx.inst, ctx.store) else None
 
 
 def _signal_headline(card: dict) -> dict | None:
@@ -141,6 +150,8 @@ def _compact(ctx: RunContext, kind: str, ident: str, rec: dict) -> dict:
                     headline=_signal_headline(rec) if seen else None)
         if seen and rec.get("needs_fast_action") is not None:
             item["needs_fast_action"] = rec["needs_fast_action"]
+        if seen and (idea_from := _idea_from(ctx, rec)):
+            item["idea_from"] = idea_from
         found = _confirmation(ctx, rec) if seen else None
         if found is not None:
             item["confirmation"] = found
@@ -200,7 +211,8 @@ def _full(ctx: RunContext, kind: str, ident: str, rec: dict) -> dict:
         # record for the owner, not part of this card
         development = rec.get("development")
         if isinstance(development, dict):
-            development = {k: v for k, v in development.items() if k not in ("outlook", "overlap", "sweep", "what_it_did")}
+            development = {k: v for k, v in development.items()
+                           if k not in ("outlook", "overlap", "sweep", "time_shift", "what_it_did")}
             if isinstance(development.get("walk_forward"), dict):
                 development["walk_forward"] = {k: v for k, v in development["walk_forward"].items()
                                                if k != "beside_fixed_mix"}
@@ -254,6 +266,7 @@ def _columns(ctx: RunContext, group: str, full: bool) -> list[str]:
         if ctx.interval == "5m":
             more += ("needs_fast_action",)
         if ctx.role == "developer":
+            short += ("declines",)
             more += (("usable_sessions",) if ctx.interval == "5m" else ()) + ("strategies",)
     return [*short, *(more if full else ())]
 
@@ -272,11 +285,11 @@ def _in_a_cell(values: list) -> list:
     return values if extra <= 0 else [f"{extra} earlier", *values[extra:]]
 
 
-def _row(kind: str, item: dict, columns: list[str], built_on: dict[str, list[str]]) -> list:
+def _row(kind: str, item: dict, columns: list[str], named_by: dict[str, dict[str, list[str]]]) -> list:
     """One line of the list, taken from the short entry `_compact` makes, so that it shows no more than that does."""
     ident = item[ID_KEYS[kind]]
     cells = {**item, **(item.get("headline") or {}), "id": ident, "predicts": _predicts(item.get("outcome") or {}),
-             "strategies": _in_a_cell(built_on.get(ident, []))}
+             **{group: _in_a_cell(ids.get(ident, [])) for group, ids in named_by.items()}}
     if item.get("confirmation"):
         cells.update(confirmation=confirmation.status_text(item["confirmation"]),
                      confirmed=item["confirmation"]["status"] == confirmation.CONFIRMED)
@@ -296,12 +309,14 @@ def _row(kind: str, item: dict, columns: list[str], built_on: dict[str, list[str
     return row
 
 
+def _recorded(rec: dict) -> str:
+    """When an item was recorded, to the second."""
+    return rec.get("registered") or rec.get("submitted") or rec.get("time") or ""
+
+
 def _newest_first(entries: list[tuple[str, str, dict]]) -> list[tuple[str, str, dict]]:
     """By when each item was recorded, then by its number."""
-    def when(entry):
-        _, ident, rec = entry
-        return rec.get("registered") or rec.get("submitted") or rec.get("time") or "", int(ident.rsplit("-", 1)[1])
-    return sorted(entries, key=when, reverse=True)
+    return sorted(entries, key=lambda e: (_recorded(e[2]), int(e[1].rsplit("-", 1)[1])), reverse=True)
 
 
 def _strongest_first(rule: dict, entries: list[tuple[str, str, dict]]) -> list[tuple[str, str, dict]]:
@@ -320,15 +335,15 @@ def _strongest_first(rule: dict, entries: list[tuple[str, str, dict]]) -> list[t
     return sorted(entries, key=lambda entry: place.get(entry[1], len(entries)))
 
 
-def _built_on(ctx: RunContext, entries: list[tuple[str, str, dict]]) -> dict[str, list[str]]:
-    """For a developer, the strategies that read each signal, oldest first. Of a strategy seen
-    through a later date than the run's cap, or that reads a signal it is not shown, it is not
-    told which signals those are."""
+def _built_on(ctx: RunContext, entries: list[tuple[str, str, dict]], by: str = "strategy") -> dict[str, list[str]]:
+    """For a developer, the strategies that read each signal, oldest first, or with `by` "decline" the declines that
+    considered it. Of one seen through a later date than the run's cap, or that names a signal it is not shown, it is
+    not told which signals those are."""
     found: dict[str, list[str]] = {}
     listed = {ident for kind, ident, _ in entries if kind == "signal"}
     for kind, ident, rec in reversed(entries):
-        signals = rec.get("signals") or []
-        if (ctx.role == "developer" and kind == "strategy" and no_later(rec.get("seen_through"), ctx.cap)
+        signals = rec.get("signals") or rec.get("signal_ids") or []
+        if (ctx.role == "developer" and kind == by and no_later(rec.get("seen_through"), ctx.cap)
                 and listed.issuperset(signals)):
             for signal in signals:
                 found.setdefault(signal, []).append(ident)
@@ -389,16 +404,18 @@ def _size(obj) -> int:
 
 
 def _listing(ctx: RunContext, head: dict, items: list[tuple[str, dict]], start: int, filters: dict,
-             built_on: dict[str, list[str]]) -> dict:
+             named_by: dict[str, dict[str, list[str]]]) -> dict:
     """`head` and the items from position `start` on that fit in MAX_LISTING, whole and in order. In
     the full form when all of them would fit in MAX_FULL_FORM that way, and otherwise in the short one."""
     for full, limit in ((True, MAX_FULL_FORM), (False, MAX_LISTING)):
         columns = {g: _columns(ctx, g, full) for g in GROUPS.values()}
+        if any("idea_from" in item for _, item in items):          # a list without such a signal looks as it always did
+            columns["signals"].append("idea_from")
         result = {**head, "left": len(items), "next": {**filters, "after": ""},
                   **{g: {"columns": c, "rows": []} for g, c in columns.items()}, "detail": DETAIL + (NEXT_BY_STRENGTH if "order" in filters else NEXT)}
         result["signals"]["rows"] = by_kind = {k: [] for k in (*OUTCOME_KINDS, GROUP_KIND, OTHER)}
         rows = [(by_kind[_kind(item)] if kind == "signal" else result[GROUPS[kind]]["rows"],
-                 _row(kind, item, columns[GROUPS[kind]], built_on)) for kind, item in items]
+                 _row(kind, item, columns[GROUPS[kind]], named_by)) for kind, item in items]
         room = limit - _size(result) - max((len(row[0]) for _, row in rows), default=0)       # the id under `after`
         if sum(_size(row) + 2 for _, row in rows) <= room:         # 2: the comma and space between rows
             break
@@ -423,7 +440,7 @@ def search_ledger(ctx: RunContext, args: dict) -> Reply:
     item's id, to list only older ones, "id": one item's full card, whatever else is sent}. The
     filters are combined. A developer in a daily store also has "confirmation", and every developer "not_used_in"
     (one of UNUSED: only the confirmed signals that no recorded strategy reads, or that no backtest with a result
-    has read) and "versions_of": a signal's id. A developer whose run chooses signals by strength (`signal_rule`) also has
+    has read), "since" (any item's id: only the signals registered after it, or in the same second) and "versions_of": a signal's id. A developer whose run chooses signals by strength (`signal_rule`) also has
     "order": "strength", the signals alone with the strongest of each kind of outcome first; `not_used_in` then lists
     every signal a strategy may read, and each signal shows its expected strength.
 
@@ -442,18 +459,20 @@ def search_ledger(ctx: RunContext, args: dict) -> Reply:
     With `versions_of`: {"cap", "rule", "tried"}, the strategies backtested with that signal in any run of this store
     on data no later than this run's (`_tried`), from the trial log. `after` is then the id of a row.
 
+    A signal whose idea came from a published source says so in `idea_from`, in the list and on the card (`_idea_from`).
+
     Work seen through a later date than the run's cap shows only its id, title, outcome and
     status, and is filtered by those alone. A signal's full card may hold `unseen`, its
     measurements on bars its finder never saw: in full for a developer, and for anyone else only
     a note that they exist. Where the store holds bars back from finders, a developer's row and
     card for each signal have its confirmation (engine/confirmation.py) and its row the
-    strategies built on it. A finder's never do, and a finder is not shown, or told the number
+    strategies built on it and the declines that considered it. A finder's never do, and a finder is not shown, or told the number
     of, strategies or declines seen through a later date than its cap, since which signals were
     built on would tell it which were confirmed: a finder's reply is made from the entries it may
     see and nothing else, so it is the same whether or not such work exists.
     """
     confirmable = ctx.role == "developer" and ctx.interval != "5m"      # a five-minute developer sees only what it may read
-    developer, rule = ("not_used_in", "versions_of") if ctx.role == "developer" else (), signal_rule(ctx)
+    developer, rule = ("not_used_in", "versions_of", "since") if ctx.role == "developer" else (), signal_rule(ctx)
     inp = Inputs(args, "group", "fund", "outcome_kind", "query", "after", "id", *(("confirmation",) if confirmable else ()),
                  *developer, *(("order",) if rule else ()))
     kinds = OUTCOME_KINDS if ctx.interval == "5m" else (*OUTCOME_KINDS, GROUP_KIND)
@@ -462,12 +481,16 @@ def search_ledger(ctx: RunContext, args: dict) -> Reply:
     fund = (inp.text("fund", 40, required=False) or "").upper() or None
     query = inp.text("query", 100, required=False)
     after, wanted = inp.text("after", 120, required=False), inp.text("id", 40, required=False)
-    unused, versions_of = (_one_of(inp, "not_used_in", UNUSED), inp.text("versions_of", 40, required=False)) if developer else (None, None)
+    unused = _one_of(inp, "not_used_in", UNUSED) if developer else None
+    versions_of, since = (inp.text(key, 40, required=False) if developer else None for key in ("versions_of", "since"))
     order = _one_of(inp, "order", ("strength",)) if rule else None
     if wanted and versions_of:
         inp.problem("send id for a card or versions_of for what was tried with a signal, not both")
     inp.check()
     entries = _newest_first(_entries(ctx))
+    marked = next((_recorded(rec) for _, ident, rec in entries if ident == since), None)
+    # Records hold whole seconds: what came in the same second is listed too, since it may be the newer one.
+    newer = set() if marked is None else {ident for _, ident, rec in entries if _recorded(rec) >= marked and ident != since}
     if order:
         entries = _strongest_first(rule, entries)
     scope = {"cap": ctx.cap, "rule": VISIBILITY_RULE if ctx.sees_record else OWN_WORK_RULE}
@@ -478,7 +501,7 @@ def search_ledger(ctx: RunContext, args: dict) -> Reply:
     if versions_of:
         return Reply(result={**scope, "tried": _tried(ctx, entries, versions_of, after)})
     position = {ident: i for i, (_, ident, _) in enumerate(entries)}
-    for name, ident in (("id", wanted), ("after", None if wanted else after)):
+    for name, ident in (("id", wanted), ("after", None if wanted else after), ("since", None if wanted else since)):
         if ident and ident not in position:
             if ctx.role == "developer" and (first := _copy_left_out(ctx, ident)):
                 raise Rejected(name, f"{ident} is a copy of {first}: send {first}")
@@ -492,7 +515,9 @@ def search_ledger(ctx: RunContext, args: dict) -> Reply:
         status = status or confirmation.CONFIRMED
     items, start, left_out = [], 0, 0          # what matches, how much of it `after` skips, and what cannot be judged
     for i, (kind, ident, rec) in enumerate(entries):
-        if (group and GROUPS[kind] != group) or ((status or unused or order) and kind != "signal") or ident in used:
+        if (group and GROUPS[kind] != group) or ((status or unused or order or since) and kind != "signal") or ident in used:
+            continue
+        if since and ident not in newer:
             continue
         item = _compact(ctx, kind, ident, rec)
         found = [_about(kind, item, rec, outcomes, fund, outcome_kind) if fund or outcome_kind else True,
@@ -514,8 +539,9 @@ def search_ledger(ctx: RunContext, args: dict) -> Reply:
     if left_out:
         head["left_out"] = f"{left_out} more items do not say what these filters ask about, and are not counted or listed"
     given = {"group": group, "fund": fund, "outcome_kind": outcome_kind, "confirmation": status, "query": query,
-             "not_used_in": unused, "order": order}
-    return Reply(result=_listing(ctx, head, items, start, {k: v for k, v in given.items() if v}, _built_on(ctx, entries)))
+             "not_used_in": unused, "since": since, "order": order}
+    return Reply(result=_listing(ctx, head, items, start, {k: v for k, v in given.items() if v},
+                                 {"strategies": _built_on(ctx, entries), "declines": _built_on(ctx, entries, "decline")}))
 
 
 # ---------- what was tried with a signal ----------

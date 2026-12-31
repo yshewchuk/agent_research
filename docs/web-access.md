@@ -12,7 +12,7 @@ Off by default. In `config/agents.yaml`:
 | Setting | Meaning |
 |---|---|
 | `web_access_share` | The share of finder sessions with web access, from 0 to 1. `research agent run` draws for each as it starts, apart from the draw of `fresh_eyes_share`. |
-| `web_access_developers` | `true` gives it to every developer session. |
+| `web_access_developers` | The same share for developer sessions, a number from 0 to 1. `true` gives it to every one of them, with nothing drawn; `false`, the default, to none. |
 | `web_tools` | Whose tools these sessions get. `claude`, the default: Claude Code's own search and page reader. `engine`: the engine's `search_web` and `read_page`, with either provider, which also find videos and read their transcripts ([below](#the-engines-own-tools)). |
 | `web_searches`, `web_pages` | How many searches (20) and pages (30) one session has with the engine's tools. |
 | `blocked_domains` | Sites that no session can find or open, with every address below them. Left out: the sites that host code, where this repository or a copy could be found. |
@@ -20,15 +20,19 @@ Off by default. In `config/agents.yaml`:
 
 `--web-access` and `--no-web-access` set it for one session of `research agent run`. The run record, the session's
 summary and each card have `web`: whether the session had access and how that was decided (`drawn`, `set`, the
-setting's name, or `the assignment needs the web`), and `tools: engine` when it had the engine's.
+setting's name, or `the assignment needs the web`), the share when it was drawn, and `tools: engine` when it had the engine's.
 
 An assignment with the line `{needs_web}` always has web access, whatever the share says, and its sessions are left out of the
 comparison of drawn ones. Where web access is not possible, or with `--no-web-access`, it is refused before anything starts. Two such
-assignments come with the engine, `finder_published_ideas.md` for `curated` and `finder_intraday_published_ideas.md` for `intraday`:
+assignments for finders come with the engine, `finder_published_ideas.md` for `curated` and `finder_intraday_published_ideas.md` for `intraday`:
 
 ```sh
 uv run research agent run --role finder --store curated --assignment finder_published_ideas.md
 ```
+
+For developers one block of the drawn rounds has the mark, `published` of the factor `begin` ([assignments.md](assignments.md)): about one session in ten
+on daily bars and one in eight on five-minute bars. So a round can bring sessions with web access while both shares are 0. Take the block out of
+`config/assignment_sets.yaml` if you want none. A round for a made-up market never has it.
 
 - **Only on the instance's own store**: `curated` or `intraday` of a `research` instance. A benchmark, a control, a disguised or
   a noise store never gets it. `--web-access` is refused there before anything starts. Where only the settings ask for it, the session
@@ -150,7 +154,11 @@ A date counts to its end: `2015` means 31 December 2015. The date of an idea is 
 of its own sources and of the signals it reads.
 
 Whatever the agent says, the card or the strategy's record keeps the pages opened before it (`web.pages`), and the
-summary lists every search and every page with its time. `research handoff` shows both. No agent sees them, the source or the date.
+summary lists every search and every page with its time. `research handoff` shows both. No agent sees them.
+
+Finders and developers on your own store see one thing of a signal whose idea came from a page. `search_ledger` has a field for it, in the list and on the full card:
+`idea_from`, "published source that can have seen data up to 2011-03-03". It gives no address, does not say how the session came to have web access, and is made from
+the source's date alone, so a finder learns nothing from it of how the signal did on the bars held back. A list without such a signal does not have the column.
 
 ## The discount
 
@@ -228,6 +236,11 @@ as often as on unseen years, or less. On the family's third test the picture is 
 
 ## Beside sessions without it
 
-`research agent web-access` sets the finder sessions that were drawn with and without web access side by side, by model, with the counts,
-the range and the rules of `research agent fresh-eyes` ([fresh-eyes.md](fresh-eyes.md)). No result is shown before there are 50 sessions on each side. A signal counts as held up after its
-discount.
+`research agent web-access` sets the sessions that were drawn with and without web access side by side, by model, finders and developers each in a part of
+their own, with the range and the rules of `research agent fresh-eyes` ([fresh-eyes.md](fresh-eyes.md)). No result is shown before there are 50 sessions on each side.
+
+- **Finders**: the counts of that report. A signal counts as held up after its discount.
+- **Developers**: strategies handed in, declines, and sessions with neither. A strategy that was on record already is not counted again. Nothing is said of how a
+  strategy did afterwards: no result after its cap, no final test and no paper result.
+- **Both**: how many of the sessions with web access searched at all, and how many searches and different pages one had on average. This says whether the access is used
+  and not what came of it, so it is shown from the first session on.

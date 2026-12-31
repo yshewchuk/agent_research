@@ -39,7 +39,7 @@ fresh_eyes_share: 0
 # read the web, from 0 to 1, drawn like the share above and apart from it. `research agent web-access` compares the two.
 # An assignment with the line {needs_web} always has it.
 web_access_share: 0
-web_access_developers: false     # true: every developer session can
+web_access_developers: false     # the same share for developer sessions, from 0 to 1; true: every one of them, none drawn
 # claude: Claude Code's own search and page reader, so with provider claude only.
 # engine: the engine's search_web and read_page, with either provider. They find videos too and read their transcripts,
 # and need TAVILY_API_KEY in .env; TRANSCRIPT_API_KEY there is optional.

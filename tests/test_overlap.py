@@ -10,10 +10,11 @@ import time
 from types import SimpleNamespace
 
 import numpy as np
+import pandas as pd
 import pytest
 
 from engine import tools
-from engine.gates.edge import daily_returns
+from engine.gates.edge import Edge, daily_returns, t_statistic
 from engine.gates.outlook import development_edge
 from engine.ledger import Ledger
 from engine.runner import RunnerError, StrategyError
@@ -71,6 +72,12 @@ def test_a_copy_and_a_different_strategy_are_told_apart(recorded):
     assert abs(found["str-0002"]["edge_correlation"]) < 0.6 and found["str-0002"]["signals"] == ["sig-0001"]
     assert found["str-0003"]["edge_correlation"] is None and list(found)[-1] == "str-0003"      # cash moves with nothing
     assert "left_out" not in section and "counts no trial" in section["note"]
+    # what they hold: the same fund on the same days at half the weight, now and then the same fund, nothing at all
+    assert found["str-0001"]["holdings_overlap"] == pytest.approx(0.5, abs=0.03) and found["str-0003"]["holdings_overlap"] == 0
+    # nothing is left of a strategy whose edge is half that of another; cash, which has no edge, is not taken out
+    left = section["left"]
+    assert left["taken_out"] == [sid for sid in found if sid != "str-0003"] and left["annual_edge"] != 0
+    assert abs(left["annual_edge_left"]) < abs(left["annual_edge"]) / 10
 
 
 def test_the_figures_are_those_of_the_two_accounts_on_their_shared_days(recorded):
@@ -86,12 +93,59 @@ def test_the_figures_are_those_of_the_two_accounts_on_their_shared_days(recorded
     sid = Ledger(recorded.ledger_dir).strategies()[-1]["strategy_id"]
     mine = replay(open_run(recorded, rid), sid)
     end_run(recorded, rid)
+    a, b = (r.weights.iloc[-found["shared_days"]:] for r in (mine, theirs))
+    common, larger = (float(sum(pick(a[f], b[f]).sum() for f in a.columns)) for pick in (np.minimum, np.maximum))
+    assert found["holdings_overlap"] == round(common / larger, 2)
     returns, edges = zip(*((daily_returns(r), development_edge(r, inputs, starting_cash=local["starting_cash"],
                                                               settings=settings).edge.returns) for r in (mine, theirs)))
     shared = min(map(len, returns))
     assert found["shared_days"] == shared == len(theirs.equity) - 1 < len(returns[0])
     assert found["return_correlation"] == round(np.corrcoef(*(r[-shared:] for r in returns))[0, 1], 2)
     assert found["edge_correlation"] == round(np.corrcoef(*(e[-shared:] for e in edges))[0, 1], 2)
+
+
+def test_what_is_left_is_the_edge_the_closest_do_not_explain():
+    """Worked out from the normal equations: a strategy that is half of one recorded edge, with some of its own."""
+    rng = np.random.default_rng(8)
+    a, b, own = rng.normal(size=(3, 900)) * 0.01
+    mine = 0.5 * a + own + 0.0004                                    # about 10% a year that neither has
+    got = module._left(mine, {"str-0001": a + 0.001, "str-0002": (b + 0.0002)[-600:]}, 10, 252)
+    y, design = mine[-600:], np.column_stack([np.ones(600), (a + 0.001)[-600:], (b + 0.0002)[-600:]])
+    constant, first, second = np.linalg.solve(design.T @ design, design.T @ y)
+    left = y - first * design[:, 1] - second * design[:, 2]
+    assert got == {"taken_out": ["str-0001", "str-0002"], "shared_days": 600, "annual_edge": round(y.mean() * 252, 4),
+                   "t": round(t_statistic(y, 10), 2), "annual_edge_left": round(constant * 252, 4), "t_left": round(t_statistic(left, 10), 2)}
+    copy = module._left(mine, {"str-0001": 2 * mine}, 10, 252)
+    assert (copy["annual_edge_left"], copy["t_left"]) == (0.0, None)
+
+
+def test_a_strategy_that_covers_few_of_the_days_is_not_taken_out(monkeypatch):
+    rng = np.random.default_rng(4)
+    mine, weights = rng.normal(size=1000), pd.DataFrame({"AAA": np.ones(1000)})
+    specs = [{"strategy_id": sid, "store": "disguised", "seen_through": 1} for sid in ("str-0001", "str-0002")]
+    monkeypatch.setattr(module, "daily_returns", lambda run: mine)
+    monkeypatch.setattr("engine.similar.held", lambda ctx, run: weights)
+    ctx = SimpleNamespace(ledger=SimpleNamespace(strategies=lambda: specs), store="disguised", cap=1)
+    measures = SimpleNamespace(dev=SimpleNamespace(edge=Edge(mine, 10, 252)), settings={})
+    for many, taken in ((500, ["str-0001", "str-0002"]), (499, ["str-0001"])):
+        days = {sid: module.Days(*(mine[-n:] + rng.normal(size=n) for _ in range(2)), weights.iloc[-n:])
+                for sid, n in (("str-0001", 1000), ("str-0002", many))}
+        monkeypatch.setattr(module, "_days_of", lambda *args, days=days: days)
+        section, _ = module.overlap(ctx, None, None, {}, measures)
+        assert len(section["rows"]) == 2 and sorted(section["left"]["taken_out"]) == taken
+        assert section["left"]["shared_days"] == (500 if many == 500 else 1000)
+
+
+def test_the_kept_days_come_back_as_they_were(tmp_path):
+    held = pd.DataFrame({"BBB": [0.0, 0.5], "AAA": [1.0, 0.25]})
+    module._write(tmp_path / "a.npz", module.Days(np.array([0.1, 0.2]), np.array([0.3, 0.4]), held))
+    days = module._read(tmp_path / "a.npz")
+    assert days.returns.tolist() == [0.1, 0.2] and days.edge.tolist() == [0.3, 0.4]
+    pd.testing.assert_frame_equal(days.held, held)
+    module._write(tmp_path / "b.npz", module.NOTHING)                 # one that could not be run
+    assert module._read(tmp_path / "b.npz").returns.tolist() == [] and module._read(tmp_path / "b.npz").held.empty
+    np.savez(tmp_path / "c.npz", returns=np.ones(2), edge=np.ones(2))
+    assert module._read(tmp_path / "c.npz") is None                   # kept before the holdings were: run again
 
 
 def module_settings(inst):                                           # noqa: F811
@@ -106,6 +160,8 @@ def test_recorded_strategies_run_once_and_no_trial_is_counted(recorded):
     entry = logged(recorded, again)
     assert entry["overlap_simulations"] == 0 and entry["overlap_seconds"] >= 0 and entry["trials"] == 1
     assert rows(again["result"]["overlap"])["str-0002"]["edge_correlation"] == 1.0
+    left = again["result"]["overlap"]["left"]                        # nothing is left of a recorded strategy sent again
+    assert left["annual_edge_left"] == 0 and left["t_left"] is None and left["t"] is not None
     before = Ledger(recorded.ledger_dir).commit_count()
     shutil.rmtree(recorded.cache_dir / module.FOLDER)
     filled = backtest(recorded, STRATEGY)
@@ -199,12 +255,14 @@ def test_the_closest_are_chosen_before_rounding(monkeypatch):
     """Two strategies that round to the same figure: the closer one comes first, and is the one kept at the last row."""
     rng = np.random.default_rng(3)
     mine, noise = rng.normal(size=(2, 400))
-    near = {"str-0001": (mine + .13 * noise, mine), "str-0002": (mine + .12 * noise, mine)}
-    exact = {sid: np.corrcoef(mine, returns)[0, 1] for sid, (returns, _) in near.items()}
+    weights = pd.DataFrame({"AAA": np.ones(400)})
+    near = {"str-0001": module.Days(mine + .13 * noise, mine, weights), "str-0002": module.Days(mine + .12 * noise, mine, weights)}
+    exact = {sid: np.corrcoef(mine, days.returns)[0, 1] for sid, days in near.items()}
     assert exact["str-0002"] > exact["str-0001"] and len({round(v, 2) for v in exact.values()}) == 1
     specs = [{"strategy_id": sid, "store": "disguised", "seen_through": 1} for sid in ("str-0002", "str-0001")]
     ctx = SimpleNamespace(ledger=SimpleNamespace(strategies=lambda: specs), store="disguised", cap=1)
-    measures = SimpleNamespace(dev=SimpleNamespace(edge=SimpleNamespace(returns=mine)), settings={})
+    measures = SimpleNamespace(dev=SimpleNamespace(edge=Edge(mine, 10, 252)), settings={})
+    monkeypatch.setattr("engine.similar.held", lambda ctx, run: weights)
     monkeypatch.setattr(module, "daily_returns", lambda run: mine)
     monkeypatch.setattr(module, "CLOSEST", 1)
     for order in (near, dict(reversed(near.items()))):
@@ -244,6 +302,7 @@ def test_work_of_another_store_or_on_later_data_stays_out(recorded):
     run = SimpleNamespace(interval="1d", equity=SimpleNamespace(to_numpy=lambda kind: np.ones(400)))
     measures = SimpleNamespace(dev=SimpleNamespace(edge=SimpleNamespace(returns=np.zeros(399))), settings={})
     with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("engine.similar.held", lambda ctx, run: pd.DataFrame())
         patch.setattr(module, "_days_of", lambda ctx, specs, *rest: (looked.extend(s["strategy_id"] for s in specs), {})[1])
         assert module.overlap(seen, run, None, {}, measures)[0]["compared"] == 0
     assert looked == ["str-0003"]

@@ -60,6 +60,7 @@ PASSAGES = (
     ("from the confirmed signals in `search_ledger`", "from the signals in `search_ledger`"),
     ("with confirmed signals that no strategy has used yet", "with signals that a strategy may read and none has used yet"),
     ("by combining confirmed signals that draw on", "by combining signals that draw on"),
+    ("with confirmed signals of your choice", "with signals of your choice that a strategy may read"),
     # the tool descriptions (toolserver.py)
     ("Where signals are confirmed, a strategy may read confirmed signals only; one that declares an unconfirmed signal is "
      "refused before anything runs,",
