@@ -51,3 +51,12 @@ web_pages: 30                    # and how many pages it can open
 blocked_domains:
 # How much less a result proves in years that the web page behind its idea had seen: 0 takes nothing off.
 source_discount: 2
+
+# Features that a share of the developer sessions has, so that sessions with and without can be compared later. Each is a
+# line of research.yaml, drawn by itself for each session as it starts with `agent run`, on the instance's own store only
+# (docs/simulator.md, "Features for a share of the sessions"). The number is the share of the sessions with it, from 0 to
+# 1, whatever research.yaml says. A line that is absent: as research.yaml says, for every session.
+# developer_features:
+#   backtest_details: 0.5
+#   backtest_time_shift: 0.5       # daily bars only
+#   strategy_signals: 0.5          # the share that chooses signals by strength; least_strength stays in research.yaml

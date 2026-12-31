@@ -10,7 +10,7 @@ from .. import confirmation
 from ..gates.claims import claim_of
 from ..gates.tested import TESTED, for_agents
 from ..gates.tested import UNSEEN_NOTE as TESTED_NOTE
-from ..ledger import TooManyRequests, now_utc
+from ..ledger import LedgerError, TooManyRequests, now_utc
 from ..payoff import displayed
 from ..outcomes import GROUP_KIND, OUTCOME_KINDS, definition_note
 from ..own_work import copied_unseen
@@ -335,16 +335,31 @@ def _strongest_first(rule: dict, entries: list[tuple[str, str, dict]]) -> list[t
     return sorted(entries, key=lambda entry: place.get(entry[1], len(entries)))
 
 
+def _shown(ctx: RunContext, listed: set[str], signals: list[str], run_id: str | None) -> bool:
+    """Whether this run may be told that work of the run `run_id` read these signals: where it is shown them all, or where
+    that run chose signals by strength. On five-minute bars a run that reads confirmed signals only is not shown the others,
+    and work that its own rule allowed is not left out for them."""
+    if listed.issuperset(signals):
+        return True
+    kept = ctx.cache.setdefault("chose_by_strength", {})
+    if run_id not in kept:
+        try:
+            kept[run_id] = bool(ctx.ledger.read_run(run_id).get("signal_rule"))
+        except LedgerError:
+            kept[run_id] = False
+    return kept[run_id]
+
+
 def _built_on(ctx: RunContext, entries: list[tuple[str, str, dict]], by: str = "strategy") -> dict[str, list[str]]:
     """For a developer, the strategies that read each signal, oldest first, or with `by` "decline" the declines that
-    considered it. Of one seen through a later date than the run's cap, or that names a signal it is not shown, it is
-    not told which signals those are."""
+    considered it. Of one seen through a later date than the run's cap, or that names a signal it is not shown (`_shown`),
+    it is not told which signals those are."""
     found: dict[str, list[str]] = {}
     listed = {ident for kind, ident, _ in entries if kind == "signal"}
     for kind, ident, rec in reversed(entries):
         signals = rec.get("signals") or rec.get("signal_ids") or []
         if (ctx.role == "developer" and kind == by and no_later(rec.get("seen_through"), ctx.cap)
-                and listed.issuperset(signals)):
+                and _shown(ctx, listed, signals, rec.get("run"))):
             for signal in signals:
                 found.setdefault(signal, []).append(ident)
     return found
@@ -566,9 +581,9 @@ def _signals_read(trial: dict) -> list[str]:
 
 def _backtests(ctx: RunContext, listed: set[str], signal_id: str | None = None) -> list[dict]:
     """The backtests with a result that this run may see, newest first: of its store, on data no later than its own, and
-    reading only signals it is shown (as `_built_on`)."""
+    reading only signals it may be told of (`_shown`)."""
     found = [t for t in ctx.ledger.backtests(signal_id)
-             if t.get("store") == ctx.store and no_later(t.get("cap"), ctx.cap) and listed.issuperset(_signals_read(t))]
+             if t.get("store") == ctx.store and no_later(t.get("cap"), ctx.cap) and _shown(ctx, listed, _signals_read(t), t.get("run"))]
     return sorted(found, key=lambda t: (t.get("time") or "", t["id"]), reverse=True)
 
 

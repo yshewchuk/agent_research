@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from engine.agents import AgentError, bench, codex, codex_session
+from engine.agents import AgentError, bench, codex, codex_session, launcher
 from engine.agents.codex import AT_ONCE, Codex, credits
 from engine.agents.codex_session import Record, reset_time, safe
 from engine.agents.failed_calls import KEY as FAILED_CALLS
@@ -29,6 +29,7 @@ from tests.agentkit import FINDER_TOOLS, make_instance, set_budget
 from tests.codexkit import SECRET, Script, call, make_login, offline_codex
 from tests.stores import set_config
 from tests.test_bench import needs_sandbox
+from tests.test_stock_group_tool import instance as own_store
 
 MODEL = "gpt-6.2-sol"
 SMALL = dict(bars=900, held_back=300, samples=100)
@@ -553,6 +554,25 @@ def test_a_run_on_own_data(command, tmp_path, scripted, capsys):
     codex._logins.clear()                                                     # as another process would find it
     assert own_run(inst) != 0 and "another benchmark or run is using the login" in capsys.readouterr().err
     codex._logins.update(held)
+
+
+def test_the_dry_run_and_the_session_have_the_features_that_were_drawn(tmp_path, scripted, capsys, monkeypatch):
+    answer, seen = scripted
+    model, started, real = answer(["Done."]), [], launcher.start_run
+
+    def start(*args, **options):
+        started.append(real(*args, **options))
+        return started[-1]
+
+    monkeypatch.setattr(launcher, "start_run", start)
+    inst = own_store(tmp_path / "inst", enabled=False, table=False)
+    set_config(inst, "agents", provider="claude", work_dir=str(tmp_path / "work"), developer_features={"strategy_signals": 1, "backtest_details": 1},
+               codex=dict(home=str(make_login(tmp_path / "login")), command=str(codex_stub.install(tmp_path / "bin")), own_data=True))
+    assert main(["agent", "run", "--instance", str(inst.path), "--role", "developer", "--store", "curated", "--assignment", "developer_open.md",
+                 "--model", MODEL, "--provider", "codex"]) == 0, capsys.readouterr().err
+    assert seen == [True, False] and started[0]["features"] == started[1]["features"] != {}
+    assert all(run["measured_with"]["settings"].items() >= {"strategy_signals": "strength", "backtest_details": True}.items() for run in started)
+    assert "at least 0.25 t a year" in json.dumps(model.requests[0])
 
 
 def test_a_run_on_own_data_about_a_named_signal(tmp_path, scripted, capsys):

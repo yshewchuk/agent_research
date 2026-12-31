@@ -244,3 +244,5 @@ their own, with the range and the rules of `research agent fresh-eyes` ([fresh-e
   strategy did afterwards: no result after its cap, no final test and no paper result.
 - **Both**: how many of the sessions with web access searched at all, and how many searches and different pages one had on average. This says whether the access is used
   and not what came of it, so it is shown from the first session on.
+- **Other features**: where developers draw [other features](simulator.md#features-for-a-share-of-the-sessions) as well, a last line counts the sessions with and without each. The draws are
+  made apart from each other, so but for chance the two sides of one are alike in the others.

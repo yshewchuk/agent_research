@@ -7,14 +7,13 @@ record. `report` sets the two side by side (drawn.py).
 """
 from __future__ import annotations
 
-import random
 from collections.abc import Iterator
 
 from ..config import Instance
 from ..ledger import Ledger
 from ..own_work import sees_record
 from . import AgentError
-from .drawn import DRAWN, SET, Sides, compared, drawn_sessions
+from .drawn import SET, Sides, by_share, compared, drawn_sessions
 from .launcher import NEEDS_RECORD, resolve_assignment, without_marks
 from .settings import load_agents_config
 
@@ -43,7 +42,7 @@ def choose(inst: Instance, role: str, store: str, assignment, wanted: bool | Non
         return {"sees_record": not wanted, "chosen": SET}
     if needs_record or nothing:
         return {"sees_record": True, "chosen": ASSIGNMENT if needs_record else NOTHING_EARLIER}
-    return {"sees_record": random.SystemRandom().random() >= share, "chosen": DRAWN, "share": share}
+    return by_share("sees_record", share, (False, True))
 
 
 def report(inst: Instance, early: bool = False) -> Iterator[str]:

@@ -62,6 +62,7 @@ from ..runs import ROLES, end_run, start_run
 from ..sources import TRANSCRIPT_FILE, WEB_TOOLS, engine_web, has_web
 from ..storage import open_storage
 from . import SERVER_NAME, SUMMARY_FILE, AgentError, agent_tool_names, strength_texts, text_prefix, web_access
+from .features import had
 from .settings import (AgentsConfig, BenchAPI, Budget, check_outside, instance_text, load_agents_config, load_budget,
                        model_for, require_claude, session_effort)
 
@@ -523,12 +524,12 @@ def run_agent(inst: Instance, role: str, store: str, assignment: str | Path, var
               model: str | None = None, max_turns: int | None = None, cancel: threading.Event | None = None,
               say=None, *, effort: str | None = None, strategy_id: str | None = None,
               signal_id: str | None = None, bench_api: BenchAPI | None = None, fresh_eyes: dict | None = None,
-              web: dict | None = None) -> dict:
+              web: dict | None = None, features: dict | None = None) -> dict:
     """Run one agent for one new run and return its summary (also written beside the
     transcript). Raises AgentError when the run could not be set up at all. A session that
     started and then failed, the gate included, is reported in the summary's `ended`.
-    `fresh_eyes` and `web`: what `choose` in fresh_eyes.py and web_access.py said of this session. Trials and benchmarks
-    never ask them."""
+    `fresh_eyes`, `web` and `features`: what `choose` in fresh_eyes.py, web_access.py and features.py said of this session.
+    Trials and benchmarks never ask them."""
     say = say or (lambda text: print(text, file=sys.stderr, flush=True))
     if role not in ROLES:
         raise AgentError(f"role must be one of: {', '.join(ROLES)}")
@@ -559,7 +560,7 @@ def run_agent(inst: Instance, role: str, store: str, assignment: str | Path, var
     env = _base_environment() if bench_api else agent_environment(inst, config)
     executable = None if bench_api else _executable(config, env)
     role_source, role_text = instance_text(inst, "roles", f"{prefix}.md")
-    role_text, assignment_text = strength_texts.filled(inst, role, role_text, f"roles/{role_source.name}", assignment_text)
+    role_text, assignment_text = strength_texts.filled(inst, role, role_text, f"roles/{role_source.name}", assignment_text, features)
     if strategy_id is not None:
         if role != "evaluator" or "{strategy_id}" not in assignment_text:
             raise AgentError("a named strategy needs an evaluator assignment containing {strategy_id}")
@@ -576,7 +577,7 @@ def run_agent(inst: Instance, role: str, store: str, assignment: str | Path, var
                          "an option on its command line; begin it with a word")
     if variant:
         method_source, method = instance_text(inst, "assignments", f"{prefix}_method_{variant}.md")
-        method, _ = strength_texts.filled(inst, role, method, f"assignments/{method_source.name}")
+        method, _ = strength_texts.filled(inst, role, method, f"assignments/{method_source.name}", features=features)
         prompt = prompt + "\n" + method.strip() + "\n"
 
     private = Path(tempfile.mkdtemp(prefix="research-agent-"))
@@ -594,7 +595,8 @@ def run_agent(inst: Instance, role: str, store: str, assignment: str | Path, var
         prompt_file = private / (assignment_source.stem + (f"+{variant}" if variant else "") + assignment_source.suffix)
         prompt_file.write_text(prompt, encoding="utf-8")
         record = start_run(inst, open_storage(inst), role, store, prompt_file, strategy_id=strategy_id, max_turns=turns,
-                           model=model, effort=effort, signal_id=signal_id, fresh_eyes=fresh_eyes, web=web, drawn=drawn)
+                           model=model, effort=effort, signal_id=signal_id, fresh_eyes=fresh_eyes, web=web, drawn=drawn,
+                           features=features)
         run_id = record["id"]
         out_dir = inst.reports_dir / "runs" / run_id
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -602,7 +604,8 @@ def run_agent(inst: Instance, role: str, store: str, assignment: str | Path, var
         servers = mcp_configuration(inst, run_id, env)
         how = " ".join([*([f"via {provider}"] if bench_api else []), *([f"at {effort} effort"] if effort else []),
                         *([f"{'with' if fresh_eyes['sees_record'] else 'without'} earlier work ({fresh_eyes['chosen']})"] if fresh_eyes else []),
-                        *([f"{'with' if on_web else 'without'} web access ({web['chosen']})"] if web else [])])
+                        *([f"{'with' if on_web else 'without'} web access ({web['chosen']})"] if web else []),
+                        *(f"{'with' if has else 'without'} {name} (drawn)" for name, has in had(features or {}).items())])
         say(f"{run_id}: starting the {role} on the {store} store with {model} {how}")
         codex = bench_api is not None and bench_api.provider == "codex"
         if codex:
@@ -648,7 +651,7 @@ def run_agent(inst: Instance, role: str, store: str, assignment: str | Path, var
             "wall_seconds": round(time.monotonic() - clock, 1), "max_turns": turns, "exit_status": exit_code,
             "pictures_seen": len(pictures), **({"fresh_eyes": fresh_eyes} if fresh_eyes else {}),
             **({"web": {**web, **(web_access.log(out_dir / TRANSCRIPT_FILE, config.blocked_domains) if on_web and out_dir else {})}}
-               if web else {}),
+               if web else {}), **({"features": features} if features else {}),
         }, budget)
     if interrupted is not None and not isinstance(interrupted, Exception):
         raise interrupted                       # Ctrl-C and the like: cleaned up, now pass it on

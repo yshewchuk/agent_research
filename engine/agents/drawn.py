@@ -1,8 +1,10 @@
 """Sessions that were drawn at random to work with or without something, set side by side: finders with the record of
-earlier work (fresh_eyes.py), finders and developers with web access (web_access.py)."""
+earlier work (fresh_eyes.py), finders and developers with web access (web_access.py). And the draw itself, which
+features.py makes too."""
 from __future__ import annotations
 
 import json
+import random
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterator
 from typing import NamedTuple
@@ -23,6 +25,12 @@ ROWS = ("signals registered", "of them held up on their unseen years", "of those
         "of those unlike any earlier one, whatever it predicts", "held up, unknown if new: some earlier one did not run")
 # a developer's: what the session left on record, and never how a strategy did afterwards
 DEVELOPER_ROWS = ("strategies handed in", "declines", "sessions with neither")
+
+
+def by_share(key: str, share: float, values: tuple = (True, False)) -> dict:
+    """What a session's record keeps of a draw made as it starts: under `key` the first of `values` for this share of the
+    sessions, and the second for the others."""
+    return {key: values[random.SystemRandom().random() >= share], "chosen": DRAWN, "share": share}
 
 
 def _signals(cards: list[dict], key: str) -> list[int]:

@@ -33,14 +33,14 @@ The same settings, data, number and seed always give the same round. Every facto
 
 ### The list
 
-One line for each session, in the order to run: `order`, `file`, `role`, `store`, `set`, `seed`, `sha256` (the checksum of the text), then a column for each factor of the set with the block that was fixed, empty where the factor was not. So the choices behind a text can be found again from its file name or its checksum. Keep the lists. (With `strategy_signals: strength`, developer texts are reworded as a session starts, so the checksum in a run's summary is another one. Go by the file name there.)
+One line for each session, in the order to run: `order`, `file`, `role`, `store`, `set`, `seed`, `sha256` (the checksum of the text), then a column for each factor of the set with the block that was fixed, empty where the factor was not. So the choices behind a text can be found again from its file name or its checksum. Keep the lists. (Where signals are chosen by strength, developer texts are reworded as a session starts, so the checksum in a run's summary is another one. Go by the file name there.)
 
 ### What is kept of each session
 
 So that models, assignments and ways of searching can be compared once there are enough sessions, the run's record in the ledger (`runs/<run>.json`) says where every result comes from. Signals, strategies, declines and reports each name their run.
 
 - `round`: for a drawn text, its `set`, `list` and `seed`, and under `factors` every factor of the set with the block that was fixed, or `null`. A factor that the store could not offer, such as the funds on a made-up market, is not in it. A text that was changed after the draw has none. A list of your own in the same form counts too.
-- `model`, `effort`, `web`, `fresh_eyes` and the `assignment` with its whole text.
+- `model`, `effort`, `web`, `fresh_eyes`, `features` (what a developer session [drew](simulator.md#features-for-a-share-of-the-sessions)) and the `assignment` with its whole text.
 - `measured_with`: the commit of the engine (`engine_commit`) and whether its files were changed (`engine_modified`). Both are `null` without git.
 - `session`, written as the run closes: how it `ended` (`finished`, a limit, or `error`), whether it was lost to the provider (`null` where that is not known), its list price or plan credits, turns, minutes and the role text's checksum.
 - `totals`: tool calls and tests. `assignment_closed`: a decline or a report that nothing was found.

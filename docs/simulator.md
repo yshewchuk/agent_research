@@ -421,8 +421,8 @@ card, which other agents read, does not show the sweep. Five-minute backtests do
 
 ### The time shift
 
-With `backtest_time_shift: true` in `config/research.yaml` (off when the line is absent; a run keeps what it started with) the backtest takes one more
-input, `time_shift`. Set to true, the reply says how much of the edge is left without the timing of all its signals, and, with two to four of them, without
+Where the run's own setting `backtest_time_shift` is true (the line in `config/research.yaml`, off when absent, or what the session
+[drew](#features-for-a-share-of-the-sessions) in its place; a run keeps what it started with) the backtest takes one more input, `time_shift`. Set to true, the reply says how much of the edge is left without the timing of all its signals, and, with two to four of them, without
 that of each one ([the time shift](ranking-strategies.md#the-time-shift)). These are statistics for the developer to read, and no verdict on a signal.
 
 - `answer` comes first, a sentence for each. `what_it_does_not_say` follows: first of all, that it cannot tell a lucky signal from a real one. `delayed` then has a row for each view: the share left and its
@@ -435,8 +435,8 @@ that of each one ([the time shift](ranking-strategies.md#the-time-shift)). These
 
 ### What it did
 
-With `backtest_details: true` in `config/research.yaml` (off when the line is absent; a run keeps what it started with) the
-reply has `what_it_did` (`engine/tools/what_it_did.py`), after the full-period statistics, on daily and five-minute bars. It
+Where the run's own setting `backtest_details` is true (the line in `config/research.yaml`, off when absent, or what the session
+[drew](#features-for-a-share-of-the-sessions) in its place; a run keeps what it started with) the reply has `what_it_did` (`engine/tools/what_it_did.py`), after the full-period statistics, on daily and five-minute bars. It
 is read from the full-period simulation and the outlook's mix, so it runs nothing and counts no trial.
 
 - **One row for each fund ever held**, by its average weight: orders, share of days held, average weight while held, the number of
@@ -460,6 +460,31 @@ is read from the full-period simulation and the outlook's mix, so it runs nothin
 gave a fund a weight above 0, with a `warning` when no order was filled.
 
 Both are in the trial's record too. `search_ledger` leaves `what_it_did` out of a strategy's card, as it does the outlook.
+
+### Features for a share of the sessions
+
+The lines `backtest_details`, `backtest_time_shift` and [`strategy_signals`](ranking.md#choosing-signals-by-strength) of `config/research.yaml` hold for every
+developer run or for none. `developer_features` in `config/agents.yaml` gives each to a share of the sessions instead, so that sessions with and
+without it can be compared later:
+
+    developer_features:
+      backtest_details: 0.5
+      backtest_time_shift: 0.5
+      strategy_signals: 0.5          # the share that chooses signals by strength
+
+- `research agent run` draws for each developer session as it starts, each feature by itself, from 0 (none) to 1 (all). A feature that is named goes by its share,
+  whatever `research.yaml` says; one that is not named stays as that file says. `least_strength` always comes from there.
+- **On the instance's own store only** (`curated` or `intraday` of a `research` instance). Trials, benchmarks, made-up markets and `research run start` go by
+  `research.yaml` alone. `backtest_time_shift` is not drawn on five-minute bars, which do not have it.
+- What was drawn takes the place of the file's line in the settings that the run keeps. So texts, tools and replies are those of a run started with that line.
+- **The record.** The run record, the session's summary and the strategies it hands in have `features`: for each feature its `setting` (the line as it held
+  for the session), `chosen: drawn` and the `share`. No tool shows it, and the session is not told. The handoff page names it, and `research agent web-access` counts the
+  sessions on each side on its last line. Nothing compares their results yet.
+- **Afterwards.** A strategy is judged by what its own session was allowed, which stands in its `spec.json` ([ranking.md](ranking.md#choosing-signals-by-strength)):
+  one on an unconfirmed signal is checked, ranked, followed on paper and compared like any other where `research.yaml` says `confirmed`. A later
+  session goes by its own settings. One that reads confirmed signals only sees such a strategy on the record and cannot read its unconfirmed signal itself.
+- An assignment that names a signal (`--signal`) is refused before the session starts when the session's own rule does not allow that signal. With a share, a strong
+  unconfirmed one is therefore refused in the sessions that did not draw the choice by strength. The handoff page of a finder run offers only signals that every session may read.
 
 ### The outlook
 
