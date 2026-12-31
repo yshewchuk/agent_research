@@ -1,5 +1,5 @@
-"""What a developer is told of earlier work with a signal: search_ledger's `versions_of` and `not_used_in`, on made-up
-ledgers written straight into the instance. Nothing is measured, so no sandbox is needed."""
+"""What a developer is told of earlier work with a signal: search_ledger's `versions_of` and `not_used_in`, the declines
+that considered it and what was registered `since` an item, on made-up ledgers written straight into the instance. Nothing is measured, so no sandbox is needed."""
 from __future__ import annotations
 
 import json
@@ -9,7 +9,7 @@ import pytest
 from engine.agents.toolserver import tool_definitions
 from engine.tools.records import MAX_TRIED, POSITION_DETAILS, TRIED_COLUMNS
 from tests.agentkit import ledger_rows
-from tests.test_ledger_search import CAP, FINDER_CAP, MadeUp, ask, inst  # noqa: F401 - fixtures
+from tests.test_ledger_search import CAP, FINDER_CAP, MadeUp, ask, inst, pages  # noqa: F401 - fixtures
 
 PLANTED = 0.9182736                  # stands for any figure of an evaluation, a holdout or a paper account
 
@@ -111,6 +111,7 @@ def test_pages(inst, ask):                                              # noqa: 
     ({"versions_of": "sig-0099"}, "sig-0099"), ({"versions_of": "str-0001"}, "str-0001"),
     ({"versions_of": "sig-0001", "after": "nowhere-t0001"}, "nowhere-t0001"),
     ({"versions_of": "sig-0001", "id": "sig-0001"}, "not both"), ({"not_used_in": "declines"}, "must be one of"),
+    ({"since": "sig-0099"}, "nothing in this store's ledger has the id 'sig-0099'; send no since"),
 ])
 def test_what_cannot_be_asked(inst, ask, args, words):                  # noqa: F811
     made = MadeUp(inst)
@@ -147,19 +148,67 @@ def test_the_filter_is_kept_from_page_to_page(inst, ask):               # noqa: 
     assert second["counts"]["signals"] == 399 and second["left"] < first["left"]
 
 
+# ---------- declines, and what is new since an item ----------
+
+def test_the_declines_that_considered_a_signal(inst, ask):              # noqa: F811
+    made = MadeUp(inst)
+    made.add(*(made.confirmed(i) for i in range(4)), made.decline(signals=["sig-0001", "sig-0002"]), made.decline(signals=["sig-0002"]),
+             made.decline(signals=["sig-0003"], seen_through=CAP + 1), made.decline(signals=["sig-0003"], store="curated"),
+             made.strategy(signals=["sig-0003"]))
+    rows = ledger_rows(ask("developer"), "signals")
+    assert {sid: row["declines"] for sid, row in rows.items()} == {
+        "sig-0001": ["dc-0001"], "sig-0002": ["dc-0001", "dc-0002"], "sig-0003": [], "sig-0004": []}
+    assert rows["sig-0003"]["strategies"] == ["str-0001"] and rows["sig-0001"]["strategies"] == []
+    # one is still no use of the signal
+    assert "sig-0001" in ledger_rows(ask("developer", not_used_in="strategies"), "signals")
+    # a long list has the column too
+    made.add(*(made.confirmed(i) for i in range(400)))
+    (last,) = [p for p in pages(ask, "developer", group="signals") if "sig-0002" in ledger_rows(p, "signals")]
+    assert "strategies" not in last["signals"]["columns"] and ledger_rows(last, "signals")["sig-0002"]["declines"] == ["dc-0001", "dc-0002"]
+
+
+def test_the_signals_registered_since_an_item(inst, ask):               # noqa: F811
+    made = MadeUp(inst)
+    made.add(made.confirmed(0), made.confirmed(1), made.decline(signals=["sig-0001"]), made.confirmed(2), made.strategy(signals=["sig-0003"]),
+             made.confirmed(3, held=False), made.nothing())
+    for item, newer in (("sig-0001", {2, 3, 4}), ("dc-0001", {3, 4}), ("str-0001", {4}), ("nf-0001", set())):
+        found = ask("developer", since=item)
+        assert ledger_rows(found, "signals").keys() == {f"sig-{n:04d}" for n in newer}
+        assert found["counts"] == {"signals": len(newer), "nothing_found": 0, "strategies": 0, "declines": 0}
+    # together with the other filters, and from page to page
+    assert ledger_rows(ask("developer", since="dc-0001", confirmation="confirmed"), "signals").keys() == {"sig-0003"}
+    assert ledger_rows(ask("developer", since="dc-0001", not_used_in="strategies"), "signals").keys() == set()
+    made.add(*(made.confirmed(i) for i in range(400)))
+    found = pages(ask, "developer", since="nf-0001")
+    assert len(found) > 1 and found[0]["next"]["since"] == "nf-0001"
+    assert sorted(sid for page in found for sid in ledger_rows(page, "signals")) == [f"sig-{n:04d}" for n in range(5, 405)]
+
+
+def test_a_signal_of_the_same_second_counts_as_newer(inst, ask):        # noqa: F811
+    """Records hold whole seconds, so which of the two came first is not known. Better one too many than one missed."""
+    made = MadeUp(inst)
+    made.add(made.confirmed(0), *(made.decline(signals=["sig-0001"]) for _ in range(3)))
+    made.minute -= 1                                    # the next record gets the last decline's time, and a lower number
+    made.add(made.confirmed(1))
+    assert ledger_rows(ask("developer", since="dc-0003"), "signals").keys() == {"sig-0002"}
+    assert ledger_rows(ask("developer", since="sig-0002"), "signals").keys() == set()
+
+
 # ---------- who may see what ----------
 
 def test_only_a_developer_is_offered_it(inst, ask):                     # noqa: F811
     made = MadeUp(inst)
     made.add(made.confirmed())
     backtested(made.ledger, code())
-    for args in ({"versions_of": "sig-0001"}, {"not_used_in": "strategies"}):
+    made.add(made.decline(signals=["sig-0001"], seen_through=FINDER_CAP))           # one a finder may see
+    for args in ({"versions_of": "sig-0001"}, {"not_used_in": "strategies"}, {"since": "sig-0001"}):
         doc = ask("finder", whole=True, **args)
         assert doc["status"] == "rejected" and "unknown input field" in doc["rejection"]["message"]
+    assert "declines" in ask("developer")["signals"]["columns"] and "declines" not in ask("finder")["signals"]["columns"]
     for role, store, offered in (("developer", "disguised", True), ("developer", "intraday", True), ("finder", "disguised", False)):
         (tool,) = [t for t in tool_definitions(role, store) if t.name == "search_ledger"]
-        assert ({"versions_of", "not_used_in"} <= set(tool.input_schema["properties"])) == offered
-        assert ("versions_of" in tool.description) == offered
+        for field in ("versions_of", "not_used_in", "since"):
+            assert (field in tool.input_schema["properties"]) == (f"`{field}`" in tool.description) == offered
 
 
 def test_work_on_later_data_stays_out(inst, ask):                       # noqa: F811
@@ -181,7 +230,7 @@ def test_no_figure_of_an_evaluation_a_holdout_or_a_paper_account(inst, ask):    
 
     def replies() -> str:
         return json.dumps([ask("developer", **args) for args in (
-            {"versions_of": "sig-0001"}, {"not_used_in": "strategies"}, {"not_used_in": "backtests"})])
+            {"versions_of": "sig-0001"}, {"not_used_in": "strategies"}, {"not_used_in": "backtests"}, {"since": "sig-0001"})])
 
     before = replies()
     made.ledger.record_holdout_release({"strategy_id": "str-0001", "checksum": "c" * 64, "signals": ["sig-0001"]})

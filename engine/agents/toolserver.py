@@ -487,9 +487,10 @@ TOOL_SPECS.update({
             "`expected_result`: weak at the screen, unlikely to show in the holdout, no test left in the family, or on to "
             "the holdout, if the other checks find nothing. Only a fault keeps a strategy out. A part that cannot be worked out says "
             "why.\n\n"
-            "`overlap` says how closely the strategy's daily results follow those of the recorded strategies, over the days "
-            "they share: the correlation of the daily edge over each one's own fixed mix, and of the daily returns, for "
-            "the closest few. Strategies that hold different funds can still be near copies in their results.\n\n"
+            "`overlap` sets the strategy beside the recorded ones, over the days they share: for the closest few the "
+            "correlation of the daily edge over each one's own fixed mix, that of the daily returns, and how much of what they hold is "
+            "the same. `left` is its yearly edge, with the t, before and after the edges of the closest are taken out. "
+            "Strategies that hold different funds can still be near copies in their results.\n\n"
             "Counts 1 trial for each distinct parameter setting asked for: 1 with no grid, or the number of "
             "grid points. A strategy that breaks an account rule with its declared values is rejected with "
             "check `constraints`. " + _BUILDS_ON + " A strategy that holds such a fund in any of the backtest's "
@@ -737,7 +738,7 @@ _TRIED = (" Send `versions_of` with a signal's id for the versions of a strategy
           "funds held, the parameters with the values tried, the other signals read, the development figures and whether it was "
           "submitted. That is a record of what was run: a version rules out only itself. `not_used_in` lists the confirmed signals "
           "that no recorded strategy reads (`strategies`) or that no backtest has read (`backtests`); a decline does not count "
-          "as use.")
+          "as use. `declines` names those that considered a signal. `since` with any item's id lists the signals registered after it.")
 
 DEVELOPER_INTRADAY = {
     "list_universe": "Begin here. Read the five-minute bars, blocks, placement delay, costs, order limit, "
@@ -833,7 +834,7 @@ def tool_definitions(role: str, store: str | None = None, record: dict | None = 
             description += _TRIED
             schema = deepcopy(schema)
             schema["properties"].update(versions_of=_text("A signal's id: what was backtested with it.", 40),
-                                        not_used_in={"type": "string", "enum": list(UNUSED)})
+                                        not_used_in={"type": "string", "enum": list(UNUSED)}, since={"type": "string"})
             if store != TRACK:                       # that track lists only what a strategy may read
                 schema["properties"]["confirmation"] = {"type": "string", "enum": [CONFIRMED, UNCONFIRMED]}
             if rule:

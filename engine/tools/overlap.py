@@ -4,12 +4,14 @@ run_research_backtest's reply, on daily bars.
 Two strategies that hold different funds can still earn and lose on the same days, so what they hold does not say
 whether they are near copies. This compares results: the daily returns, and the daily edge, which is each strategy's
 return less that of the fixed mix at its own average weights (engine/gates/edge.py). The second is the telling one,
-because two strategies that are both mostly invested share the market's own days.
+because two strategies that are both mostly invested share the market's own days. Beside them stands how much of what
+they hold is the same (`holdings_overlap` in engine/similar.py), and what is left of the new strategy's yearly edge once
+the edges of the closest are taken out (`_left`).
 
 Each recorded strategy is run once, as it was recorded, on this run's own capped data and account from its own first
 measured day (`replay` in engine/similar.py). Nothing else is read of it: not its recorded results, and nothing of an
-evaluation, a holdout or a paper account. The runs count no trial and write nothing to the ledger. Their daily returns
-and edges are kept in the instance's cache, in a folder named by everything they rest on: the data the run was given,
+evaluation, a holdout or a paper account. The runs count no trial and write nothing to the ledger. Their daily returns,
+edges and holdings are kept in the instance's cache, in a folder named by everything they rest on: the data the run was given,
 its cap, the account's settings, the way the edge is measured and the engine's version. That a strategy cannot be run
 on this data is kept for a day, so that it is not tried again at every backtest.
 """
@@ -25,12 +27,14 @@ import time
 import uuid
 import zipfile
 from collections.abc import Iterator, Mapping
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 
 from .. import __version__
-from ..gates.edge import daily_returns
+from ..gates.edge import daily_returns, t_statistic
 from ..gates.outlook import development_edge
 from ..runner import RunnerError
 from ..runs import RunContext
@@ -45,13 +49,27 @@ LEAST_DAYS = 250             # daily returns two strategies need in common: abou
 FILL_SECONDS = 60.0          # no recorded strategy is started for the first time later than this in one backtest
 RETRY_SECONDS = 86_400       # how long a strategy that could not be run is left alone: it may have met a busy machine
 FLAT = 1e-9                  # a daily spread below this is an account, or an edge, that does not move
-COLUMNS = ["strategy_id", "title", "signals", "edge_correlation", "return_correlation", "shared_days"]
+MOST_DAYS = 0.5              # the share of the new strategy's days a listed one must cover for its edge to be taken out
+COLUMNS = ["strategy_id", "title", "signals", "edge_correlation", "return_correlation", "holdings_overlap", "shared_days"]
 NOTE = ("How alike this strategy's daily results are to those of the recorded strategies, on the days of this run's data "
         "both were measured on. edge_correlation is that of the daily edge, each strategy's return less that of the fixed "
         "mix at its own average weights; return_correlation is that of the daily returns, which any two strategies that "
         "are mostly invested share. The closest by edge are listed, of the number under compared. Near 1 the two "
-        "are nearly one strategy in their results, whatever they hold. Every strategy was run again here for this, and "
-        "it counts no trial.")
+        "are nearly one strategy in their results, whatever they hold. holdings_overlap is the weight the two hold in "
+        "common over the larger weight, 1 for the same holdings every day. left is this strategy's yearly edge on "
+        "shared_days days, before and after the daily edges of those in taken_out are taken out by least squares. Every "
+        "strategy was run again here for this, and it counts no trial.")
+
+
+@dataclass(frozen=True)
+class Days:
+    """One strategy's daily results, up to the last day of the run's data. All empty when it could not be run here."""
+    returns: np.ndarray
+    edge: np.ndarray
+    held: pd.DataFrame           # the closing weights: a row a day, a column for each fund it ever held
+
+
+NOTHING = Days(np.empty(0), np.empty(0), pd.DataFrame())
 
 
 def overlap(ctx: RunContext, run: Simulation, inputs: Inputs, local: Mapping, measures: Measures | None) -> tuple[dict, int]:
@@ -68,28 +86,35 @@ def overlap(ctx: RunContext, run: Simulation, inputs: Inputs, local: Mapping, me
 
 
 def _overlap(ctx, run, inputs, local, measures, ran: list[str]) -> dict:
-    mine = daily_returns(run), measures.dev.edge.returns
+    from ..similar import held
+    edge = measures.dev.edge
+    mine = Days(daily_returns(run), edge.returns, held(ctx, run))
     specs = [s for s in ctx.ledger.strategies()
              if s.get("store") == ctx.store and no_later(s.get("seen_through"), ctx.cap)]
     days = _days_of(ctx, specs, inputs, local, measures.settings, ran)
     rows, short = [], 0
     for spec in specs:
         theirs = days.get(spec["strategy_id"])
-        if theirs is None or not len(theirs[0]):
+        if theirs is None or not len(theirs.returns):
             continue
-        shared = min(len(mine[0]), len(theirs[0]))                      # both end on the run's last day
+        shared = min(len(mine.returns), len(theirs.returns))            # both end on the run's last day
         if shared < LEAST_DAYS:
             short += 1
             continue
-        returns, edge = (_correlation(a[-shared:], b[-shared:]) for a, b in zip(mine, theirs))
-        rows.append([spec["strategy_id"], spec.get("title"), spec.get("signals"), edge, returns, shared])
-    rows.sort(key=lambda row: tuple(-2.0 if value is None else value for value in row[3:5]), reverse=True)
-    closest = [[*row[:3], *(value if value is None else round(value, 2) + 0.0 for value in row[3:5]), row[5]] for row in rows[:CLOSEST]]
-    left_out = {"could not be run on this data": sum(d is not None and not len(d[0]) for d in days.values()),
+        edges, returns = (_correlation(a[-shared:], b[-shared:]) for a, b in ((mine.edge, theirs.edge), (mine.returns, theirs.returns)))
+        rows.append((spec, edges, returns, shared, theirs))
+    rows.sort(key=lambda row: tuple(-2.0 if value is None else value for value in row[1:3]), reverse=True)
+    closest = [[spec["strategy_id"], spec.get("title"), spec.get("signals"),
+                *(value if value is None else round(value, 2) + 0.0 for value in (edges, returns, _held_alike(mine, theirs, shared))),
+                shared] for spec, edges, returns, shared, theirs in rows[:CLOSEST]]
+    beside = {spec["strategy_id"]: theirs.edge for spec, edges, _, shared, theirs in rows[:CLOSEST]
+              if edges is not None and shared >= MOST_DAYS * len(mine.edge)}
+    left_out = {"could not be run on this data": sum(d is not None and not len(d.returns) for d in days.values()),
                 f"share fewer than {LEAST_DAYS} days": short,
                 "not run yet, and added by a later backtest": sum(d is None for d in days.values())}
     left_out = {why: n for why, n in left_out.items() if n}
     return {"compared": len(rows), "columns": COLUMNS, "rows": closest,
+            **({"left": _left(mine.edge, beside, edge.block, edge.bars_per_year)} if beside else {}),
             **({"left_out": left_out} if left_out else {}), "note": NOTE}
 
 
@@ -99,11 +124,30 @@ def _correlation(a: np.ndarray, b: np.ndarray) -> float | None:
     return float(np.corrcoef(a, b)[0, 1])
 
 
+def _held_alike(mine: Days, theirs: Days, shared: int) -> float | None:
+    """How much of what the two hold is the same over their shared days: 0 when they never hold the same fund on the
+    same day, None when neither holds anything."""
+    from ..similar import holdings_overlap
+    return holdings_overlap(*(d.held.iloc[-shared:].reset_index(drop=True) for d in (mine, theirs)))
+
+
+def _left(edge: np.ndarray, beside: Mapping[str, np.ndarray], block: int, bars_per_year: int) -> dict:
+    """The yearly edge and its t before and after the daily edges of these strategies are taken out by least squares,
+    on the days that all of them were measured. The t is the evaluation's, with the block of the strategy's own holding
+    period; None when nothing is left that moves."""
+    shared = min(len(edge), *map(len, beside.values()))
+    mine, theirs = edge[-shared:], np.column_stack([e[-shared:] for e in beside.values()])
+    follows = np.linalg.lstsq(theirs - theirs.mean(axis=0), mine - mine.mean(), rcond=None)[0]
+    figures = [(float(x.mean()) * bars_per_year, t_statistic(x, block)) for x in (mine, mine - theirs @ follows)]
+    (before, t), (left, left_t) = ((round(a, 4) + 0.0, b if b is None else round(b, 2) + 0.0) for a, b in figures)
+    return {"taken_out": list(beside), "shared_days": shared, "annual_edge": before, "t": t, "annual_edge_left": left, "t_left": left_t}
+
+
 # ---------- the recorded strategies' days ----------
 
-def _days_of(ctx, specs, inputs, local, settings, ran: list[str]) -> dict[str, tuple | None]:
-    """{strategy: (daily returns, daily edge)}. The arrays are empty for a strategy that cannot be run here, and it is
-    None for one left for a later backtest. `ran` gets the ids of those run now."""
+def _days_of(ctx, specs, inputs, local, settings, ran: list[str]) -> dict[str, Days | None]:
+    """Each strategy's days: empty for one that cannot be run here, and None for one left for a later backtest. `ran`
+    gets the ids of those run now."""
     folder = _folder(ctx, settings)
     found = {s["strategy_id"]: _read(folder / f"{s['checksum']}.npz") for s in specs}
     until = time.monotonic() + FILL_SECONDS
@@ -122,16 +166,16 @@ def _days_of(ctx, specs, inputs, local, settings, ran: list[str]) -> dict[str, t
     return found
 
 
-def _run(ctx, sid: str, inputs, local, settings) -> tuple[np.ndarray, np.ndarray]:
-    from ..similar import replay       # here: engine.similar imports the tools
+def _run(ctx, sid: str, inputs, local, settings) -> Days:
+    from ..similar import held, replay       # here: engine.similar imports the tools
     try:
         run = replay(ctx, sid)
         edge = development_edge(run, inputs, starting_cash=local["starting_cash"], settings=settings).edge
-        return daily_returns(run), edge.returns
+        return Days(daily_returns(run), edge.returns, held(ctx, run))
     except RunnerError:                # the sandbox did not start, which says nothing about the strategy
         raise
     except Exception:  # noqa: BLE001 - one odd record must not cost the comparison with the others
-        return np.empty(0), np.empty(0)
+        return NOTHING
 
 
 def _folder(ctx: RunContext, settings: Mapping) -> Path:
@@ -158,19 +202,20 @@ def _folder(ctx: RunContext, settings: Mapping) -> Path:
     return folder
 
 
-def _read(file: Path) -> tuple[np.ndarray, np.ndarray] | None:
+def _read(file: Path) -> Days | None:
     try:
         with np.load(file, allow_pickle=False) as kept:
-            days = kept["returns"], kept["edge"]
-        return days if len(days[0]) or time.time() - file.stat().st_mtime < RETRY_SECONDS else None
+            days = Days(kept["returns"], kept["edge"], pd.DataFrame(kept["held"], columns=kept["funds"].tolist()))
+        return days if len(days.returns) or time.time() - file.stat().st_mtime < RETRY_SECONDS else None
     except (OSError, ValueError, KeyError, EOFError, zipfile.BadZipFile):
         return None
 
 
-def _write(file: Path, days: tuple[np.ndarray, np.ndarray]) -> None:
+def _write(file: Path, days: Days) -> None:
     part = file.with_name(f"{uuid.uuid4().hex}.part")
     with open(part, "wb") as fh:
-        np.savez(fh, returns=days[0], edge=days[1])
+        np.savez(fh, returns=days.returns, edge=days.edge, held=days.held.to_numpy(np.float64),
+                 funds=np.array(list(days.held.columns), dtype=str))
     os.replace(part, file)
 
 

@@ -254,7 +254,8 @@ def test_a_short_list_shows_what_todays_entries_show(inst, ask):
     assert signals["sig-0001"] == {
         "id": "sig-0001", "predicts": "AAA 5 payoff", "title": signals["sig-0001"]["title"],
         "rank_correlation": 0.031, "partial_rank_correlation": -0.021, "confirmation": "unconfirmed (measurement unavailable)",
-        "usable_bars": 299, "mean_difference": 0.001235, "status": "registered", "duplicate_of": None, "strategies": ["str-0001"]}
+        "usable_bars": 299, "mean_difference": 0.001235, "status": "registered", "duplicate_of": None, "strategies": ["str-0001"],
+        "declines": []}
     assert signals["sig-0002"]["confirmation"] == "unconfirmed (range includes zero)"
     assert (signals["sig-0002"]["status"], signals["sig-0002"]["duplicate_of"]) == ("duplicate", "sig-0001")
     assert signals["sig-0003"]["confirmation"] == f"unconfirmed ({LATER_CAP})"
@@ -263,9 +264,9 @@ def test_a_short_list_shows_what_todays_entries_show(inst, ask):
         "sharpe": 0.812, "walk_forward_sharpe": 0.543, "evaluations": ["ev-0001 rejected (stress)", "ev-0002 tested"],
         "claim": "return", "annualised_return": 0.071, "max_drawdown": -0.153}
     assert listed["declines"] == {"columns": ["id", "signals"], "rows": [["dc-0001", ["sig-0002", "sig-0003"]]]}
-    # the finder's columns are the same without the developer's two
+    # the finder's columns are the same without the developer's three
     finder = ask("finder")
-    assert finder["signals"]["columns"] == [c for c in listed["signals"]["columns"] if c not in ("confirmation", "strategies")]
+    assert finder["signals"]["columns"] == [c for c in listed["signals"]["columns"] if c not in ("confirmation", "strategies", "declines")]
 
 
 def test_the_counts_say_where_work_has_been_done(inst, ask):
@@ -411,7 +412,7 @@ def test_a_finder_is_not_offered_the_developers_filter(inst, ask):
     for (role, store), tool in offered.items():
         assert ("confirmation" in tool.input_schema["properties"]) == (role == "developer" and store != "intraday")
         assert role == "developer" or "confirm" not in tool.description + json.dumps(tool.input_schema)
-        developers = {"versions_of", "not_used_in"} if role == "developer" else set()
+        developers = {"versions_of", "not_used_in", "since"} if role == "developer" else set()
         assert set(tool.input_schema["properties"]) - {"confirmation"} == developers | set(takes.removeprefix("this tool takes: ").split(", "))
 
 
