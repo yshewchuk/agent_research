@@ -422,10 +422,10 @@ card, which other agents read, does not show the sweep. Five-minute backtests do
 ### The time shift
 
 With `backtest_time_shift: true` in `config/research.yaml` (off when the line is absent; a run keeps what it started with) the backtest takes one more
-input, `time_shift`. Set to true, the reply says which of the strategy's signals earns its place ([the time shift](ranking-strategies.md#the-time-shift)): how much of
-the edge is left without the timing of all its signals, and, with two to four of them, without that of each one.
+input, `time_shift`. Set to true, the reply says how much of the edge is left without the timing of all its signals, and, with two to four of them, without
+that of each one ([the time shift](ranking-strategies.md#the-time-shift)). These are statistics for the developer to read, and no verdict on a signal.
 
-- `answer` comes first, a sentence for each. `what_it_does_not_say` follows. `delayed` then has a row for each view: the share left and its
+- `answer` comes first, a sentence for each. `what_it_does_not_say` follows: first of all, that it cannot tell a lucky signal from a real one. `delayed` then has a row for each view: the share left and its
   90% range, the result behind it, how much was invested and the orders a year.
 - It takes 20 simulations for each view and one for the strategy's own result: 21 with one signal, 61 with two, 101 with four. They go through the pool of the nearby
   values and count no trial, since nothing is chosen among them. The trial log records `time_shift_seconds`.

@@ -343,7 +343,7 @@ def build_parser() -> argparse.ArgumentParser:
             r.add_argument("--check", type=Path, metavar="FOLDER",
                            help="instead of the list, test its order on a finished developer benchmark, where what came later is known")
             r.set_defaults(func=cmd_rank_strategies)
-            r = of_kind.add_parser("shift", help="run a strategy again with its signals late, together and one by one: which of them earns its place? For the owner")
+            r = of_kind.add_parser("shift", help="run a strategy again with its signals late, together and one by one: how much of the edge is left? For the owner")
             _add_instance(r)
             r.add_argument("--strategy", required=True, metavar="ID")
             r.set_defaults(func=cmd_shift_strategy)

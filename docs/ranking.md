@@ -201,7 +201,7 @@ that says nothing, signals given 91% came true 84% to 87% of the time. With 0.5 
 
 `--cards-only` has no values to shuffle. It ranks without it and says so.
 
-A finished strategy can be asked a question like it: [which of its signals earns its place](ranking-strategies.md#the-time-shift)? It reads partly the same
+A finished strategy can be asked a question like it: [how much of its edge is left when its signals are read late](ranking-strategies.md#the-time-shift)? It reads partly the same
 thing, so the two are not to be added up as two findings.
 
 ## Near-copies

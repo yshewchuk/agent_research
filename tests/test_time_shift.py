@@ -305,9 +305,24 @@ def test_the_reply_leads_with_the_answer_and_never_speaks_of_strength(pattern):
     inputs, signals = pattern
     given = module.section(measured(votes(signals, "x", "idle"), inputs, signals=("x", "idle")))
     assert list(given)[:2] == ["answer", "what_it_does_not_say"] and len(given["answer"]) == 3
-    assert "says nothing about whether the edge will last" in module.CAVEATS and "never drop both on this evidence" in module.CAVEATS and module.CAVEATS.count(". ") == 1
-    assert not re.search("strength|standard dev|t-stat|threshold", json.dumps(given) + module.OFFERED + json.dumps(module.FIELD)) and module.CAVEATS in module.OFFERED
+    assert given["what_it_does_not_say"] == module.CAVEATS
+    assert not re.search("strength|standard dev|t-stat|threshold", json.dumps(given) + module.OFFERED + json.dumps(module.FIELD))
     assert [row["late"] for row in given["delayed"]] == ["all signals", "x", "idle"] and "each" not in given["delayed"][0] and len(json.dumps(given)) < 3_000
+
+
+def test_the_disclaimer_stands_wherever_it_is_read_and_no_signal_gets_a_verdict(pattern):
+    inputs, signals = pattern
+    found = measured(votes(signals, "x", "idle"), inputs, signals=("x", "idle"))
+    record = {"store": "curated", "measured_with": {"settings": {module.SETTING: True}}}
+    (tool,) = [t for t in tool_definitions("developer", "curated", record) if t.name == "run_research_backtest"]
+    reply, owners = json.dumps(module.section(found), ensure_ascii=False), "\n".join(strategy_shift.report({"strategy_id": "str-0001", **found}))
+    for text in (reply, tool.description, owners):
+        assert module.CAVEATS in text
+    said = [module.CAVEATS.index(part) for part in ("cannot tell a lucky signal from a real one", "two lucky ones look like two real ones", "whether the edge will last",
+                                                    "not how sure the answer is", "the other steps in", "run the strategy without it and compare")]
+    assert said == sorted(said)
+    for text in (reply, module.OFFERED, json.dumps(module.FIELD), owners):
+        assert not re.search("dispensable|need|necessary|useless|earns? its place|redundant", text)
 
 
 # ---------- the developer's option ----------
@@ -408,7 +423,7 @@ def test_the_owner_gets_a_report_and_the_ledger_a_line(owner, capsys):
     assert {k: v for k, v in one.items() if k not in ("seconds", "written")} == {k: v for k, v in two.items() if k not in ("seconds", "written")}
     assert [len(v["each"]) for v in one["views"]] == [8] and one["measured_to"] == SEEN.isoformat() and one["checksum"] == owner.ledger.read_strategy(sid)["checksum"]
     out = capsys.readouterr().out
-    assert f"{sid}: which of its signals earns its place?" in out and module.CAVEATS in out and "all signals late: " in out
+    assert f"{sid}: how much is left when its signals are read late." in out and "all signals late: " in out
     assert not list(owner.inst.cache_dir.glob("workingcopy-*")) and owner.ledger.time_shifts("str-0099") == []
 
 

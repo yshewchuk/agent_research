@@ -491,7 +491,7 @@ def run_research_backtest(ctx: RunContext, args: dict) -> Reply:
     how the evaluator will measure the full-period run at its screen and evidence check, and the
     family's tests left (engine/tools/outlook.py), which runs no code and counts no trial; and, on daily bars,
     `overlap`: how closely its daily results follow those of the recorded strategies (engine/tools/overlap.py); and
-    where it was asked for, `time_shift`: which signal earns its place, from the declared setting run again with its signals late
+    where it was asked for, `time_shift`: how much of the edge is left with its signals late, from the declared setting run again
     (engine/tools/time_shift.py), which counts no trial, since nothing is chosen among those runs.
     """
     offers_shift = ctx.interval != "5m" and ctx.settings.get(SHIFT, False)
