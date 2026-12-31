@@ -6,23 +6,23 @@ An assignment decides where an agent looks. Given one open text, agents crowd to
 - **The factors** are the points an assignment can fix, such as which funds, how long to hold, or where to begin. Each has its **blocks**: a few choices, in words.
 - **An assignment fixes only a few of the factors**, and they take turns. It says nothing of the others, so the agent keeps room of its own.
 
-The draw uses the set, the number of sessions and a seed. It reads no ledger: no signal, strategy or result shapes a round.
+The draw uses the sets, the number of sessions and a seed. It reads no ledger: no signal, strategy or result shapes a round.
 
 ## Making a round
 
 1. **Look at a round** without writing anything:
    ```sh
-   uv run research draw-assignments --set developers_daily --sessions 24 --dry-run
+   uv run research draw-assignments --role developer --sessions 24 --dry-run
    ```
-   This prints the list of the round, how often each block comes up, how many pairs of blocks never meet and how many sessions would be enough for all of them (a few seconds of work), and the first text.
+   This prints the list of the round and the first text and, for each [set](#the-sets-that-come-with-the-engine) in it, how often each block comes up, how many pairs of blocks never meet and how many sessions would be enough for all of them (a few seconds of work).
 2. **Write it**: the same command with the seed that was shown and without `--dry-run`.
    ```sh
-   uv run research draw-assignments --set developers_daily --sessions 24 --seed 4711
+   uv run research draw-assignments --role developer --sessions 24 --seed 4711
    ```
-   The texts go into the instance's `assignments/` as `developers_daily_4711_01.md` and so on, beside [the list](#the-list) `developers_daily_4711.csv`. No file is ever overwritten.
+   The texts go into the instance's `assignments/` as `round_developer_4711_01.md` and so on, beside [the list](#the-list) `round_developer_4711.csv`. No file is ever overwritten.
 3. **Run it**, one session after the other:
    ```sh
-   tail -n +2 "$RESEARCH_INSTANCE/assignments/developers_daily_4711.csv" |
+   tail -n +2 "$RESEARCH_INSTANCE/assignments/round_developer_4711.csv" |
    while IFS=, read -r order file role store rest; do
      uv run research agent run --role "$role" --store "$store" --assignment "$file" </dev/null
    done
@@ -31,9 +31,15 @@ The draw uses the set, the number of sessions and a seed. It reads no ledger: no
 
 The same settings, data, number and seed always give the same round. Every factor is fixed about equally often, and every block of a factor comes up about equally often. Every pair of blocks of two factors meets at least once if the round is large enough. A smaller round is still spread widely, and the next one, with another seed, brings other pairs.
 
+### Daily and five-minute bars
+
+A round for a role draws by itself which sessions work on daily and which on five-minute bars. The shares are under `rounds` in `config/assignment_sets.yaml`, a quarter on five-minute bars unless you change them. They hold for the round to within one session, and both kinds are spread over the whole of it. Everything else about a session comes from its own set.
+
+The shares of a role add up to 1, and a share of 0 leaves a set out. Without five-minute bars, or for a made-up market, the round is on daily bars only. In the same way a set is left out where every one of its assignments needs data that the instance lacks. The other sets then share the round, and the command says so. `--set developers_daily` in place of `--role developer` draws from that set alone, and its files begin with the name of the set.
+
 ### The list
 
-One line for each session, in the order to run: `order`, `file`, `role`, `store`, `set`, `seed`, `sha256` (the checksum of the text), then a column for each factor of the set with the block that was fixed, empty where the factor was not. So the choices behind a text can be found again from its file name or its checksum. Keep the lists. (Where signals are chosen by strength, developer texts are reworded as a session starts, so the checksum in a run's summary is another one. Go by the file name there.)
+One line for each session, in the order to run: `order`, `file`, `role`, `store`, `set`, `seed`, `sha256` (the checksum of the text), then a column for each factor with the block that was fixed, empty where the factor was not, and `n/a` where the session's set has no such factor. So the choices behind a text can be found again from its file name or its checksum. Keep the lists. (Where signals are chosen by strength, developer texts are reworded as a session starts, so the checksum in a run's summary is another one. Go by the file name there.)
 
 ### What is kept of each session
 
@@ -64,7 +70,7 @@ Developers need confirmed signals to build on, so begin with finder rounds. The 
 
 ## Your own words, and what a block needs
 
-The sets are in `config/assignment_sets.yaml`, which explains each setting. An instance made before that file uses the template's. `research upgrade-instance --apply` copies it in, and leaves the sets of an instance that has the file alone. So a block that is new in the template, such as `published`, has to be copied in by hand.
+The sets and the shares are in `config/assignment_sets.yaml`, which explains each setting. An instance made before that file uses the template's. `research upgrade-instance --apply` copies it in, and leaves the sets of an instance that has the file alone. So a block that is new in the template, such as `published`, or a new set has to be copied in by hand. The shares are added where a file has none yet.
 
 - **Funds by their kind.** The blocks of `funds` say "international shares" and never name a fund, so the same words fit another universe. If yours holds none of a kind, such as no bonds, take that block out.
 - **Blocks that do not go together** are listed under `leave_out`, such as a ranking and a kind with few funds. These rules fit the template's funds. Look at them when your universe is another one.
