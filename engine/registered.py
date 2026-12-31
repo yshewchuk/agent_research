@@ -52,7 +52,6 @@ from .ranking.strategies import expect, strategy_list
 from .ranking.strategy_model import RANGE
 from .runner import NotReady
 from .runs import engine_commit
-from .util import parse_date
 
 SETTING = "strength_at_registration"         # in config/data.yaml
 FOLDER = SETTING                             # under reports/: the log of the steps, and the tries
@@ -78,9 +77,12 @@ def settings_of(inst: Instance) -> Settings | None:
     known = [f.name for f in dataclasses.fields(Settings)]
     if not isinstance(raw, dict) or set(raw) - set(known) or raw.get("since") is None:
         raise ConfigError(f"{SETTING} in config/data.yaml takes {', '.join(known)}, and since must be given")
+    since = raw["since"]
     try:
-        found = {"since": parse_date(raw["since"])}
-    except ValueError:
+        found = {"since": since if type(since) is date else date.fromisoformat(since)}
+        if str(found["since"]) != str(since):            # a date in another form
+            raise ValueError
+    except (TypeError, ValueError):                      # a time of day is refused too: a datetime is a date to Python
         raise ConfigError(f"since under {SETTING} in config/data.yaml must be a day, YYYY-MM-DD") from None
     for name in known[1:]:
         value = raw.get(name, getattr(Settings, name))

@@ -453,14 +453,21 @@ def test_what_sessions_registered_is_checked_last_and_blocks_no_other_update(wor
     assert daily() == 0 and "Strength at registration" not in world.latest.read_text()          # off without the line
     set_config(world.inst, "data", strength_at_registration={"since": str(SEEN)})
 
-    def step(inst):
-        copies = ledger_copies.own_good(inst, open_storage(inst))
-        with inst.alone():                                       # raises where the update still held the lock
-            return SimpleNamespace(wait=lambda: 0 if copies else 9)
+    order, copy_ledger = [], Daily.copy_ledger
 
+    def copy(self, clock):
+        copy_ledger(self, clock)
+        order.append("copied")                                   # this update's own copy is done
+
+    def step(inst):
+        with inst.alone():                                       # raises where the update still held the lock
+            order.append("checks started")
+        return SimpleNamespace(wait=lambda: 0)
+
+    monkeypatch.setattr(Daily, "copy_ledger", copy)
     monkeypatch.setattr(registered, "start", step)
     assert daily("--dry-run") == 1 and "then check the new strategies that wait" in capsys.readouterr().out
-    assert daily() == 0
+    assert not order and daily() == 0 and order == ["copied", "checks started"]
     assert "Strength at registration**  0 strategies checked and 0 signals scored in the last 24 hours, 1 and 0 waiting" in world.latest.read_text()
     monkeypatch.setattr(registered, "start", lambda inst: 1 / 0)
     assert daily() == 1 and "Needs attention**  Strength at registration failed" in world.latest.read_text()

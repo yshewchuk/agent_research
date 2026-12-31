@@ -5,7 +5,7 @@ import json
 import re
 import sys
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -80,6 +80,20 @@ def test_it_is_off_without_the_line_and_never_on_in_a_copy_or_on_a_made_up_marke
     for changed in ({"trial_copy_of": "/somewhere"}, {"kind": "calibration"}):
         set_config(inst, "instance", **{"kind": "research", "trial_copy_of": None, **changed})
         assert settings_of(inst) is None
+
+
+@pytest.mark.parametrize("since", ["2026-12-01", date(2026, 12, 1)])
+def test_since_is_a_day(world, since):  # noqa: F811
+    set_config(world.inst, "data", **{registered.SETTING: {"since": since}})
+    assert settings_of(world.inst) == Settings(since=date(2026, 12, 1)) and str(settings_of(world.inst).since) == "2026-12-01"
+
+
+@pytest.mark.parametrize("since", [datetime(2026, 12, 1, tzinfo=timezone.utc), datetime(2026, 12, 1), "2026-12-01T00:00:00Z", "2026-12-01 00:00", "20261201",
+                                   20261201, True, ["2026-12-01"]])
+def test_anything_but_a_plain_day_is_refused(world, since):  # noqa: F811
+    set_config(world.inst, "data", **{registered.SETTING: {"since": since}})
+    with pytest.raises(ConfigError, match="must be a day, YYYY-MM-DD"):
+        settings_of(world.inst)
 
 
 @pytest.mark.parametrize("raw", [True, {}, {"since": "soon"}, {"since": SINCE, "sinse": 1}, {"since": SINCE, "tries": 0}, {"since": SINCE, "tries": 1.5},
