@@ -233,7 +233,7 @@ strategies with two signals, 300 of each kind, with a rule that holds a part for
 | one useful, one that was **lucky** | 43% / 48% | the useless one is named in **53%** (48% to 57%), a coin toss; only the useful one looks dispensable in 13% (10% to 16%) |
 | both useful, and different | 47% / 44% | a useful signal looks dispensable in 16% (14% to 18%), and in 14% (11% to 16%) of those that truly carry a fifth of the strategy or more |
 | two near-copies of a useful one | 43% / 50% | both look dispensable in 5% (3% to 8%), neither in 71% (67% to 75%) |
-| both lucky | 48% / 44% | both look dispensable in 3% (2% to 5%), neither in 66% (61% to 70%) |
+| both lucky | 48% / 44% | both look dispensable in 3% (2% to 5%), neither in 66% (62% to 70%) |
 
 - **Signals in a ledger have passed a finder's bar**, so a useless one among them is likely to be of the lucky kind, on which the check says nothing. How many are of either kind is not known. What
   it finds is a signal that did nothing for this rule in the tested years.
@@ -255,24 +255,24 @@ Rank correlations, 90% ranges in brackets:
 
 | Strategies | Without | With | Difference | |
 |---|---|---|---|---|
-| real and lucky | 0.373 | 0.374 | +0.000 (-0.008 to +0.009) | adds nothing measurable |
-| all four kinds | 0.445 | 0.447 | +0.002 (-0.002 to +0.006) | adds nothing measurable |
-| real, lucky and *there* | 0.376 | 0.384 | +0.008 (-0.001 to +0.016) | adds nothing measurable |
-| real, lucky and *luck* | 0.543 | 0.541 | -0.002 (-0.003 to -0.001) | a hair worse |
+| real and lucky | 0.375 | 0.374 | -0.000 (-0.008 to +0.008) | adds nothing measurable |
+| all four kinds | 0.445 | 0.448 | +0.002 (-0.002 to +0.006) | adds nothing measurable |
+| real, lucky and *there* | 0.378 | 0.385 | +0.007 (-0.001 to +0.016) | adds nothing measurable |
+| real, lucky and *luck* | 0.545 | 0.542 | -0.002 (-0.003 to -0.001) | a hair worse |
 
 - **It does not tell real from lucky.** The average strength is 2.9 for real signals and 2.7 for lucky ones, and 85% and 79% of them reach 2. So a strength of 2 is
   no sign that an edge is real. A real one has the higher strength in 55% of pairs (52% to 58%). The t does better, with 62%.
 - **It does tell where the money comes from**, which is why it is kept. The moved versions of a rule that goes by its signal keep nothing of its result, those of a rule that goes by prices three quarters of
   it, and their strengths are 2.8 and 0.9 on average. But that is no verdict: among these rules half of those *there* were worth something.
-- **14 comparisons were made**, with those inside each kind and with the mean of the moved versions as one more figure. Ten added nothing measurable, two too little to be of use. Two, inside the
-  kinds that live by prices, added something: +0.035 (+0.020 to +0.051) for *there* and +0.017 (+0.000 to +0.033) for *luck*. There a **higher** strength goes with a **worse** truth, the
+- **14 comparisons were made**, with those inside each kind and with the mean of the moved versions as one more figure. Ten added nothing measurable, two too little to be of use. One added something, inside the
+  rules that live by prices *there*: +0.036 (+0.021 to +0.052). For *luck* there are too few cases to say: +0.016 (-0.000 to +0.033). In both a **higher** strength goes with a **worse** truth, the
   opposite of the real ones. The list does not know a strategy's kind, and over all kinds nothing of it is left. So the strength must not move a place in it by itself.
 - **It is not a second finding beside what is counted.** Over all kinds it goes with the development t by a rank correlation of 0.72, inside the kinds that go by their signal by 0.58. With the
   shuffle of the signal by itself it goes by 0.21 where the rule follows its signal (0.28 for real ones, 0.10 for lucky ones) and by about nothing over all kinds. Both reward the same luck of the same
   years, so the two are never to be added up.
 
 **On the real simulator** there are too few cases to say. 112 `return` strategies of simulated developers on 43 markets, judged by 5,000 later days, luck
-included: 0.711 without the shift and 0.731 with it, +0.020 (-0.027 to +0.076). The list's own figure alone had 0.742. The shift went with the t by 0.85. This
+included: 0.715 without the shift and 0.734 with it, +0.019 (-0.020 to +0.068). The list's own figure alone had 0.742. The shift went with the t by 0.85. This
 does not confirm the first part and does not contradict it. What the strength of a `lower_risk` strategy adds was not tested at all.
 
 *Looked at after the first reading, and so no part of the plan:* the price rules of this study have a much lower t (1.8) than the others (3.1), so the t told them apart as well as the shift did. Among

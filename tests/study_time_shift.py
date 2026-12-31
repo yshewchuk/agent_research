@@ -56,6 +56,9 @@ is told apart. It can contradict the first part, and is too small to confirm it.
 
 ADDED AFTER THE FIRST READING, and so no part of the plan: `looked_at_later`, which `read` prints last under its own heading. The kinds turned
 out to differ much in t, so `real` and `pattern` are compared again at the same t; and which way the shift points inside each kind once t is known.
+
+CORRECTED AFTER THE FIRST READING: the forecasts took the truth's places among all strategies, those they were tried on included, and now among those they are
+fitted on. No difference moved by more than 0.001, and one inside `pattern, luck` went from "adds something" to "too few cases to say".
 """
 from __future__ import annotations
 
@@ -259,14 +262,14 @@ def in_parts(task: Callable, jobs: list[tuple], done: Callable[[tuple], bool], w
 
 def forecast(rows: list[dict], *names: str) -> np.ndarray:
     """The place of the truth as the best mix of the named figures tells it, each strategy by a mix fitted without it."""
-    truth = _even(np.array([r["true"] for r in rows]))
+    truth = np.array([r["true"] for r in rows])
     x = [_even(np.array([r[name] for r in rows], dtype=float)) for name in names]
     x = np.column_stack([np.ones(len(rows)), *x, *(v ** 2 for v in x),
                          *([x[names.index("t")] * x[names.index("signal_strength")]] if "signal_strength" in names else [])])
     fold, out = np.random.default_rng(0).permutation(len(rows)) % FOLDS, np.empty(len(rows))
     for k in range(FOLDS):
         use = fold != k
-        weights = np.linalg.solve(x[use].T @ x[use] + 0.1 * np.eye(x.shape[1]), x[use].T @ truth[use])
+        weights = np.linalg.solve(x[use].T @ x[use] + 0.1 * np.eye(x.shape[1]), x[use].T @ _even(truth[use]))      # places among those it is fitted on
         out[~use] = x[~use] @ weights
     return out
 
@@ -376,10 +379,16 @@ def looked_at_later(by: dict[str, list[dict]]) -> Iterator[str]:
 
 # ---------- on the real simulator ----------
 
+def _engine_file(job: tuple[Path, str, str, int, int]) -> Path:
+    """Named by all that decides what is in it, so that a call with other settings does not take it for its own."""
+    out, name, situation, seed, sessions = job
+    return out / f"{name}-{situation}-{seed}-{sessions}.json"
+
+
 def _engine_market(job: tuple[Path, str, str, int, int]) -> str:
     """The return strategies of one market of the developer benchmark, each with its evaluation and its time shift."""
     out, name, situation, seed, sessions = job
-    file = out / f"{name}.json"
+    file = _engine_file(job)
     if file.exists():
         return name
     env, rows = build_env(seed, situation), []
@@ -454,7 +463,7 @@ def main() -> None:
         args.out.mkdir(parents=True, exist_ok=True)
     if args.what == "engine":
         in_parts(_engine_market, [(args.out, name, situation, key, args.sessions) for name, situation, key in market_plan(args.seed, args.markets)],
-                 lambda j: (j[0] / f"{j[1]}.json").exists(), args.workers, args.minutes)
+                 lambda j: _engine_file(j).exists(), args.workers, args.minutes)
     elif args.what == "read-engine":
         print("\n".join(read_engine(args.out)))
     elif args.what == "make":

@@ -173,11 +173,16 @@ def dispensable(view: dict) -> bool:
     return view["left_range_90"][1] >= 1
 
 
-def share(rng, yes) -> tuple[float, float, float]:
-    """(share of yes, the ends of its 90% range)."""
-    yes = np.asarray(yes, dtype=float)
-    low, high = np.quantile(yes[rng.integers(len(yes), size=(DRAWS, len(yes)))].mean(axis=1), (0.05, 0.95)) if len(yes) else (math.nan,) * 2
-    return float(yes.mean()) if len(yes) else math.nan, float(low), float(high)
+def share(rng, yes, counted=None) -> tuple[float, float, float]:
+    """(share of yes, the ends of its 90% range), a row for each strategy, which is drawn again as a whole. `counted`: which entries count."""
+    yes = np.asarray(yes, dtype=float).reshape(len(yes), -1)
+    counted = np.ones(yes.shape) if counted is None else np.asarray(counted, dtype=float).reshape(yes.shape)
+    hits, of = (yes * counted).sum(axis=1), counted.sum(axis=1)
+    if not of.sum():
+        return (math.nan,) * 3
+    drawn = rng.integers(len(yes), size=(DRAWS, len(yes)))
+    low, high = np.nanquantile(hits[drawn].sum(axis=1) / of[drawn].sum(axis=1), (0.05, 0.95))
+    return float(hits.sum() / of.sum()), float(low), float(high)
 
 
 def said(found: tuple[float, float, float]) -> str:
@@ -209,11 +214,11 @@ def read(out: Path) -> Iterator[str]:
             yield (f"  DISPENSABLE: only one {said(share(rng, spare['A'] ^ spare['B']))}, both {said(share(rng, spare['A'] & spare['B']))}, neither "
                    f"{said(share(rng, ~spare['A'] & ~spare['B']))}; all signals together {said(share(rng, spare['both']))}")
         if kind == "b":
-            carried = [(1 - r["truly_left"][x] / r["true"] >= CARRIES, dispensable(r["views"][x])) for r in some if r["true"] > 0 for x in "AB"]
-            yield f"  a useful signal is DISPENSABLE in {said(share(rng, np.concatenate([spare['A'], spare['B']])))} of all"
-            for title, much in (("at least", True), ("less than", False)):
-                these = [d for c, d in carried if c == much]
-                yield f"    of the {len(these)} that truly carry {title} a fifth of the strategy: {said(share(rng, these))}"
+            pairs, worth = np.column_stack([spare["A"], spare["B"]]), np.array([r["true"] > 0 for r in some])
+            carries = np.array([[1 - r["truly_left"][x] / r["true"] >= CARRIES for x in "AB"] if r["true"] > 0 else [False, False] for r in some])
+            yield f"  a useful signal is DISPENSABLE in {said(share(rng, pairs))} of all"
+            for title, which in (("at least", carries), ("less than", ~carries & worth[:, None])):
+                yield f"    of the {which.sum()} that truly carry {title} a fifth of the strategy: {said(share(rng, pairs, which))}"
     whole = [r for r in rows if "every_delay" in r and r["shown"]]
     if whole:
         off = {x: np.array([r["views"][x]["left"] - r["every_delay"][x]["left"] for r in whole]) for x in ("A", "B", "both")}
