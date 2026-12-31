@@ -40,6 +40,7 @@ from ..sim.stats import stats
 from ..sim.walkforward import Pool
 from .beside_mix import short
 
+SETTING = "backtest_time_shift"      # in config/research.yaml: a developer may ask for it
 MOVES = 40
 LEAST_MOVE = 20                  # days, as for the shuffle of a single signal; the ranking is not for tools to read, so it is written out here
 LEAST_RUN = 30                   # versions that must have run through, for a standard deviation

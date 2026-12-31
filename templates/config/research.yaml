@@ -24,6 +24,9 @@ max_strategies_per_signal:     # strategies that may be submitted on one signal;
 # least_strength, in t a year; developers then choose by it (docs/ranking.md, "Choosing signals by strength").
 # strategy_signals: strength
 # least_strength: 0.25
+# What a developer's backtest also says: what the strategy did, fund by fund, with a plain line when it looks like a
+# fault of execution; and check_constraints counts the orders. Off when the line is absent (docs/simulator.md, "What it did").
+# backtest_details: true
 # true: a developer may ask a daily backtest whether the money comes from when the signals speak (docs/ranking-strategies.md, "The
 # time shift"). It takes 41 more runs of the strategy. false, or no line: the option is not there.
 # backtest_time_shift: true

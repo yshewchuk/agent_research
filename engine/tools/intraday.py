@@ -20,6 +20,8 @@ from .beside_mix import CHAINED, by_year, one_block, or_unavailable, row, view
 from .common import Rejected, Reply
 from .strategies import (HEADLINE, MAX_GRID_POINTS, Prepared, _breach, _distinct_points, _factory, _funds_record,
                          _funds_refused, account, execution)
+from .what_it_did import SETTING as DETAILS
+from .what_it_did import what_it_did
 
 # A deterministic bound on exchanges with a locked-down child. The runner's
 # time limits still apply independently to unusually expensive decisions.
@@ -226,7 +228,9 @@ def backtest(ctx, code: str, p: Prepared, grid, apart=None) -> Reply:
         **timing, "bars": len(m), "sessions": len(np.unique(m.clock["session"])),
         "first_day": m.label(0), "last_day": m.label(len(m) - 1), "measured_from": p.measured,
         "parameters": declared, "signals": p.ids, "stand_ins": p.stand_ins, "benchmark_fund": local["benchmark_fund"],
-        "starting_cash": local["starting_cash"], "full_period": stats(full), "manual_orders": _workload(m, full),
+        "starting_cash": local["starting_cash"], "full_period": stats(full),
+        **({"what_it_did": what_it_did(full, inputs, dev)} if ctx.settings.get(DETAILS) else {}),
+        "manual_orders": _workload(m, full),
         "benchmarks": {"buy_and_hold": held, "time_of_day": dev.mix.stats},
         "walk_forward": {"train_sessions": train, "test_sessions": test, "gap_sessions": gap, "grid": grid,
                          "blocks": blocks, "chained": wf.stats,

@@ -117,8 +117,10 @@ DEFAULT_SETTINGS = {
 SIGNAL_RULES = (confirmation.CONFIRMED, confirmation.STRENGTH)
 LEAST_STRENGTH = 0.25
 SIGNAL_RULE_SETTINGS = ("strategy_signals", "least_strength")
-# true: a developer may ask a backtest for the time shift (engine/tools/time_shift.py). Among a run's settings only then
-TIME_SHIFT_SETTING = "backtest_time_shift"
+# off unless the line says true, and only then among a run's settings, so that nothing changes without the line
+# backtest_details: a developer's backtest also says what the strategy did (engine/tools/what_it_did.py)
+# backtest_time_shift: a developer may ask a backtest which signal earns its place (engine/tools/time_shift.py)
+OFF_UNLESS_SET = ("backtest_details", "backtest_time_shift")
 # the settings that are whole numbers, with the range each may take (None: no upper end)
 WHOLE_NUMBER_SETTINGS = {
     "max_horizon": (1, None),
@@ -149,7 +151,7 @@ def check_settings(given, where: str) -> dict:
     if not isinstance(given, dict):
         raise ConfigError(f"{where} must hold settings as `name: value` lines")
     problems = []
-    known = (*DEFAULT_SETTINGS, *SIGNAL_RULE_SETTINGS, TIME_SHIFT_SETTING)
+    known = (*DEFAULT_SETTINGS, *SIGNAL_RULE_SETTINGS, *OFF_UNLESS_SET)
     unknown = sorted(str(k) for k in given if k not in known)
     if unknown:
         problems.append(f"unknown setting{'s' if len(unknown) > 1 else ''} {', '.join(unknown)} "
@@ -169,10 +171,11 @@ def check_settings(given, where: str) -> dict:
             problems.append(f"{key} must be {allowed}, not {value}")
         else:
             out[key] = value
-    for key in BOOLEAN_SETTINGS:
+    for key in (*BOOLEAN_SETTINGS, *OFF_UNLESS_SET):
         if key in given:
             if isinstance(given[key], bool):
-                out[key] = given[key]
+                if given[key] or key in BOOLEAN_SETTINGS:
+                    out[key] = given[key]
             else:
                 problems.append(f"{key} must be true or false, not {given[key]!r}")
     if "duplicate_threshold" in given:
@@ -189,11 +192,6 @@ def check_settings(given, where: str) -> dict:
         problems.append(f"least_strength must be a number, 0 or more, not {least!r}")
     elif rule == confirmation.STRENGTH:
         out.update(strategy_signals=rule, least_strength=float(least))
-    shift = given.get(TIME_SHIFT_SETTING, False)
-    if not isinstance(shift, bool):
-        problems.append(f"{TIME_SHIFT_SETTING} must be true or false, not {shift!r}")
-    elif shift:
-        out[TIME_SHIFT_SETTING] = True
     if not problems and out["walk_forward_gap"] >= out["walk_forward_train_bars"]:
         problems.append("walk_forward_gap must be smaller than walk_forward_train_bars")
     if problems:

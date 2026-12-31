@@ -135,45 +135,60 @@ def _average_sizes(run: Simulation, prices: Mapping, held: list[str], slots: np.
     return Sizes(inside, carried)
 
 
+def _slots(inputs: Inputs, run: Simulation) -> tuple[slice, np.ndarray, np.ndarray, np.ndarray]:
+    """The run's bars, the bars since each one's open, its slot, and the first bar of each session."""
+    m = inputs.market
+    span = slice(run.start, run.start + len(run.equity))
+    since = m.clock["since_open"][span]
+    slots = (since + m.clock["to_close"][span]) * _WIDTH + since
+    return span, since, slots, np.r_[0, np.flatnonzero(np.diff(m.clock["session"][span])) + 1]
+
+
+def _prices(inputs: Inputs, span: slice, funds) -> dict[str, tuple[np.ndarray, np.ndarray]]:
+    prices = {}
+    for fund in funds:
+        # Missing quotes retain the same mark as the account. Events are already
+        # placed at the first observed price, even if the session opens with a gap.
+        close = pd.Series(inputs.market.column(fund, "raw_close")).ffill().to_numpy()[span]
+        opening = inputs.market.column(fund, "raw_open")[span]
+        prices[fund] = np.where(np.isfinite(opening), opening, close), close
+    return prices
+
+
+def _moves(inputs: Inputs, span: slice, prices: Mapping, sizes: Sizes, slots: np.ndarray, cash: np.ndarray):
+    """For each fund of the mix: its size inside each bar and the move from open to close, and, for every bar but the
+    first, its size over the gap before it and what that gap paid beyond cash."""
+    for fund, (opening, close) in prices.items():
+        profile = np.r_[0.0, sizes.inside[fund][slots[1:]]]
+        prior = sizes.carried[fund][slots[:-1]]
+        paid = np.nan_to_num(inputs.market.column(fund, "dividend")[span][1:])
+        proceeds = opening[1:] + paid
+        for bar, splits in inputs.splits.items():
+            if span.start < bar < span.stop and fund in splits:
+                proceeds[bar - span.start - 1] *= float(splits[fund])
+        yield fund, profile, np.nan_to_num(close / opening - 1), prior, np.nan_to_num(proceeds / close[:-1] - 1 - cash[1:])
+
+
 def time_of_day(inputs: Inputs, run: Simulation, sizes: Sizes | None = None) -> Comparison:
     """The mix that holds the run's own average weight in each fund at each time of day, or `sizes` when
     they were fixed before. Full and short sessions have separate averages. Use the previous close's slot
     for a gap, so an overnight weight belongs to the session the position was carried out of. No gap
     precedes the measured start.
     """
-    m = inputs.market
-    start = run.start
-    span = slice(start, start + len(run.equity))
-    since = m.clock["since_open"][span]
-    slots = (since + m.clock["to_close"][span]) * _WIDTH + since
-    starts = np.r_[0, np.flatnonzero(np.diff(m.clock["session"][span])) + 1]
+    span, since, slots, starts = _slots(inputs, run)
     sessions = np.cumsum(since == 1)
     cash = run.cash_returns.to_numpy()
     gap = cash.copy()
     inside = np.zeros(len(slots))
     invested = np.zeros(len(slots))
     held = [fund for fund in run.shares if run.shares[fund].to_numpy().any()]
-    prices = {}
-    for fund in held if sizes is None else sizes.inside:
-        # Missing quotes retain the same mark as the account. Events are already
-        # placed at the first observed price, even if the session opens with a gap.
-        close = pd.Series(m.column(fund, "raw_close")).ffill().to_numpy()[span]
-        opening = m.column(fund, "raw_open")[span]
-        prices[fund] = np.where(np.isfinite(opening), opening, close), close
+    prices = _prices(inputs, span, held if sizes is None else sizes.inside)
     sizes = sizes or _average_sizes(run, prices, held, slots)
 
-    for fund, (opening, close) in prices.items():
-        profile = np.r_[0.0, sizes.inside[fund][slots[1:]]]
+    for _fund, profile, move, prior, beyond in _moves(inputs, span, prices, sizes, slots, cash):
         invested += profile
-        inside += profile * np.nan_to_num(close / opening - 1)
-
-        prior = sizes.carried[fund][slots[:-1]]
-        paid = np.nan_to_num(m.column(fund, "dividend")[span][1:])
-        proceeds = opening[1:] + paid
-        for bar, splits in inputs.splits.items():
-            if start < bar < span.stop and fund in splits:
-                proceeds[bar - start - 1] *= float(splits[fund])
-        gap[1:] += prior * np.nan_to_num(proceeds / close[:-1] - 1 - cash[1:])
+        inside += profile * move
+        gap[1:] += prior * beyond
 
     returns = np.multiply.reduceat((1 + gap) * (1 + inside), starts) - 1
     frame = performance_frame(run)
@@ -186,6 +201,27 @@ def time_of_day(inputs: Inputs, run: Simulation, sizes: Sizes | None = None) -> 
              "max_drawdown", "average_invested", "sessions")
     holding = max((_longest_holding(run.shares[fund].to_numpy(), sessions) for fund in held), default=0)
     return Comparison(returns, {**{k: figures[k] for k in shown}, "cost": 0.0}, holding, frame, sizes)
+
+
+def parts_of_mix(inputs: Inputs, run: Simulation, mix: Comparison) -> tuple[dict[str, np.ndarray], np.ndarray]:
+    """Each fund's part of the session returns of `mix`, the comparison of `run`, and the part of its idle cash. They add up
+    to `mix.returns`: a gap or a bar counts for what the mix had grown to by then since the session before."""
+    span, _since, slots, starts = _slots(inputs, run)
+    cash = run.cash_returns.to_numpy()
+    moves = list(_moves(inputs, span, _prices(inputs, span, mix.sizes.inside), mix.sizes, slots, cash))
+    gap, inside, idle = cash.copy(), np.zeros(len(slots)), cash.copy()
+    for _fund, profile, move, prior, beyond in moves:
+        inside += profile * move
+        gap[1:] += prior * beyond
+        idle[1:] -= prior * cash[1:]
+    before = np.r_[1.0, np.cumprod((1 + gap) * (1 + inside))[:-1]]
+    before /= np.repeat(before[starts], np.diff(np.r_[starts, len(slots)]))
+    parts = {}
+    for fund, profile, move, prior, beyond in moves:
+        earned = before * (1 + gap) * profile * move
+        earned[1:] += before[1:] * prior * (beyond + cash[1:])
+        parts[fund] = np.add.reduceat(earned, starts)
+    return parts, np.add.reduceat(before * idle, starts)
 
 
 def buy_hold(inputs, fund, start, **options):

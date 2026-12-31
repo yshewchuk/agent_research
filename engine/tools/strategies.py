@@ -46,11 +46,11 @@ from itertools import product
 import numpy as np
 
 from .. import confirmation
-from ..gates.claims import CLAIMS, RETURN, claim_of
+from ..gates.claims import CLAIMS, FALLING, RETURN, claim_of
 from ..gates.costs import break_even_cost
 from ..gates.risk import checked as checked_risk
 from ..ledger import AssignmentClosed, LedgerError
-from ..runs import TIME_SHIFT_SETTING, RunContext
+from ..runs import RunContext
 from ..sim.accounting import Inputs as SimInputs
 from ..sim.accounting import RuleBreach, build_inputs, inputs_from_market, simulate
 from ..sim.benchmarks import compare_with_benchmarks
@@ -71,8 +71,11 @@ from .overlap import overlap
 from .records import _confirmation, may_read, signal_rule
 from .signals import ORIGIN_FIELDS, ask_about_pages, declared_origin, values_of
 from .sweep import whole_sweep
+from .time_shift import SETTING as SHIFT
 from .time_shift import NotMeasured, longest_horizon, section, time_shift
 from .universe import store_names
+from .what_it_did import SETTING as DETAILS
+from .what_it_did import Decisions, did, what_it_did
 
 MAX_GRID_POINTS = 20
 MAX_GRID_VALUES = 10
@@ -386,7 +389,8 @@ def check_constraints(ctx: RunContext, args: dict) -> Reply:
     Runs the strategy with its declared parameters over the run's data, from its first measured
     bar, and says whether every decision is permitted in the account. Output: {"permitted",
     "breach" (the first one: {"day", "rule", "detail"}, or null), "bars", "first_day",
-    "last_day", "measured_from" ({"day", "bar", "bars", "last_to_start", "note"})}.
+    "last_day", "measured_from" ({"day", "bar", "bars", "last_to_start", "note"})}, and for a permitted strategy, where the
+    run's settings have `backtest_details`, "did" (engine/tools/what_it_did.py).
     """
     inp = Inputs(args, "code")
     code = inp.code("decide", "(data, state, params)")
@@ -396,8 +400,9 @@ def check_constraints(ctx: RunContext, args: dict) -> Reply:
     timing = execution(ctx, p.schedule)
     make_source, declared = _factory(ctx, code, inputs, p.signals, p.funds)
     source = make_source(declared)
+    asked = Decisions(source)
     try:
-        result = run_constraint_check(inputs, source, local["constraints"], starting_cash=local["starting_cash"],
+        result = run_constraint_check(inputs, asked, local["constraints"], starting_cash=local["starting_cash"],
                                       start=p.start, schedule=p.schedule, placement_bars=timing.get("placement_bars"))
     finally:
         source.close()
@@ -407,9 +412,10 @@ def check_constraints(ctx: RunContext, args: dict) -> Reply:
                                             "detail": (detail or "")[:600]}
     if timing:
         timing["sessions"] = len(np.unique(m.clock["session"]))
-    return Reply(result={**timing, "permitted": result.permitted, "breach": breach, "bars": len(m), "first_day": m.label(0),
+    details = {"did": did(result.run, inputs, asked)} if ctx.settings.get(DETAILS) and result.permitted else {}
+    return Reply(result={**timing, "permitted": result.permitted, "breach": breach, **details, "bars": len(m), "first_day": m.label(0),
                          "last_day": m.label(len(m) - 1), "measured_from": p.measured},
-                 trials=1, record={**timing, "permitted": result.permitted, "breach": breach, "declared": declared,
+                 trials=1, record={**timing, "permitted": result.permitted, "breach": breach, **details, "declared": declared,
                                    "signals": p.ids, "stand_ins": p.stand_ins, "funds": _funds_record(p.funds),
                                    "measured_from": p.measured})
 
@@ -474,7 +480,8 @@ def run_research_backtest(ctx: RunContext, args: dict) -> Reply:
 
     Output: the first measured day (`measured_from`: {"day", "bar", "bars", "last_to_start",
     "note"}); with a grid of several settings on daily bars, `sweep`: what they did together and each on its
-    own, before any single one (engine/tools/sweep.py); the full-period statistics from that day and by year; the four benchmarks from the
+    own, before any single one (engine/tools/sweep.py); the full-period statistics from that day and by year; where the run's
+    settings have `backtest_details`, `what_it_did`, fund by fund (engine/tools/what_it_did.py); the four benchmarks from the
     same day; walk-forward results (per test block: its days, the parameters chosen on the
     training window before it, their training Sharpe ratio and the test statistics; and the
     tests chained, and `beside_fixed_mix`, each block and the chain beside the fixed mix over the same
@@ -487,7 +494,7 @@ def run_research_backtest(ctx: RunContext, args: dict) -> Reply:
     where it was asked for, `time_shift`: the declared setting run again with its signals moved in time
     (engine/tools/time_shift.py), which counts no trial, since nothing is chosen among the moves.
     """
-    offers_shift = ctx.interval != "5m" and ctx.settings.get(TIME_SHIFT_SETTING, False)
+    offers_shift = ctx.interval != "5m" and ctx.settings.get(SHIFT, False)
     inp = Inputs(args, "code", "grid", "claim", "max_risk", "tries", *(("time_shift",) if offers_shift else ()))
     code = inp.code("decide", "(data, state, params)")
     claim, max_risk, tries = take_claim(ctx, inp), take_max_risk(ctx, inp), inp.text("tries", MAX_TRIES, required=False)
@@ -582,6 +589,7 @@ def _backtest(ctx: RunContext, code: str, p: Prepared, grid: dict | None, claim:
         "starting_cash": local["starting_cash"],
         **({"sweep": None} if points > 1 else {}),         # filled in below, and shown before any single setting
         "full_period": report["strategy"],
+        **({"what_it_did": None} if ctx.settings.get(DETAILS) else {}),        # filled in once the outlook's mix is there
         "benchmarks": benchmarks,
         "walk_forward": {"train_bars": train, "test_bars": test, "gap": gap, "grid": grid, "blocks": blocks,
                          "chained": wf.stats},
@@ -628,6 +636,9 @@ def _backtest(ctx: RunContext, code: str, p: Prepared, grid: dict | None, claim:
         clock = time.perf_counter()
         result["time_shift"] = _time_shift(ctx, p, inputs, make_source, claim, measures, options, parallel, apart)
         record["time_shift_seconds"] = round(time.perf_counter() - clock, 3)
+    if "what_it_did" in result:
+        result["what_it_did"] = what_it_did(full, inputs, None if measures is None else measures.dev,
+                                            measures.judge if measures is not None and claim == FALLING else None)
     result["outlook"] = outlook
     record["backtest"] = result
     return Reply(result=result, trials=trials, record=record)

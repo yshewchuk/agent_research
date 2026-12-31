@@ -273,6 +273,13 @@ def test_hand_worked_overnight_weekend_hold_and_interest_over_weekend():
     exact(run.session_equity, [10_000.0, 10_205.0, 10_510.005])
     exact(run.session_cash_returns, [0.0, 0.001, 0.001])
     assert list(run.sessions_with_holdings) == [pd.Timestamp("2024-01-04"), pd.Timestamp("2024-01-05")]
+    assert run.sessions_with_holdings.dtype == run.session_equity.index.dtype
+    assert list(performance_frame(run).ended_with_holdings) == [1, 1, 0]
+    rep = stats(run)
+    assert rep["sessions_with_holdings"] == rep["by_year"][2024]["sessions_with_holdings"] == 2
+    # days are compared as days, whatever unit an index counts them in
+    run.sessions_with_holdings = run.sessions_with_holdings.as_unit("s")
+    assert stats(run)["sessions_with_holdings"] == 2
     assert run.flat_breaches == []
 
     # Same run declared flat=True keeps the REAL P&L and records both flat-close breaches!
