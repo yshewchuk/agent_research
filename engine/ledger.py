@@ -27,6 +27,8 @@ record of what was tried has a history that cannot be quietly rewritten.
                                    no agent tool reads it (engine/paper.py)
     new_days/<number>.jsonl        registered signals measured on days after them, one line per signal,
                                    for the owner only: no agent tool reads it (engine/ranking/new_days.py)
+    time_shifts/<strategy id>.jsonl  a strategy run again with its signals moved in time, one line each time,
+                                   for the owner only: no agent tool reads it (engine/ranking/strategy_shift.py)
     index.jsonl                    generated: one line per signal, then one per strategy
 
 Counting trials: a successful `test_signal` call counts 1 plus one per free-form value, and
@@ -797,6 +799,20 @@ class Ledger:
         with self._reading():
             return [json.loads(line) for f in sorted((self.path / "new_days").glob("*.jsonl"), key=lambda f: int(f.stem))
                     for line in f.read_text().splitlines()]
+
+    def add_time_shift(self, row: dict) -> None:
+        """Keep one time shift of a strategy beside the earlier ones."""
+        with self._writing(f"time shift: {row['strategy_id']}"):
+            base = self.path / "time_shifts"
+            base.mkdir(exist_ok=True)
+            with (base / f"{_check_id(row['strategy_id'])}.jsonl").open("a") as file:
+                file.write(json.dumps(dict(row, written=now_utc()), sort_keys=True, allow_nan=False) + "\n")
+
+    def time_shifts(self, strategy_id: str) -> list[dict]:
+        """Every row kept by `add_time_shift` for a strategy, the oldest first."""
+        with self._reading():
+            file = self.path / "time_shifts" / f"{_check_id(strategy_id)}.jsonl"
+            return [json.loads(line) for line in file.read_text().splitlines()] if file.exists() else []
 
     def nothing_found(self) -> list[dict]:
         with self._reading():

@@ -54,7 +54,13 @@ NOTE = ("Does the money come from when the signals speak? The strategy was run a
         "from measured_from on, each against its own fixed mix. strength = (own - moved_mean) / moved_spread, on the scale "
         "of a t-statistic. A moved_mean near own means that the money comes from how the rule holds, or from prices it reads "
         "itself, and not from what the signals knew. A high strength does not prove the edge: the signals and the rule were chosen on "
-        "these same years, and a lucky fit beats its moved versions too. It counts no trial.")
+        "these same years, and a lucky fit beats its moved versions too. It adds no trial: nothing is chosen among the moves.")
+# the option of run_research_backtest, offered only where `backtest_time_shift` is on
+OFFERED = ("\n\n`time_shift`: true asks whether the money comes from when the signals speak. The strategy is run 41 more times with its "
+           "declared values, 40 of them with all its signals' values 20 days to a quarter of the years late, and the reply's `time_shift` "
+           "sets its own result against theirs. It takes about as long as the rest of the backtest or longer, and adds no trial, so ask for it once "
+           "you have a version that you would hand in.")
+FIELD = {"type": "boolean", "description": "Optional: true to run it again with its signals moved in time."}
 
 
 class NotMeasured(ValueError):
@@ -67,13 +73,16 @@ class Late:
     first: int
     days: int
 
-    def __call__(self, signals: Mapping[str, np.ndarray]) -> dict[str, np.ndarray]:
+    def __call__(self, signals: Mapping) -> dict:
         if not 0 <= self.days <= self.first:
             raise ValueError("a signal can only speak later than it did, by no more days than are left out")
-        out = {}
-        for name, values in signals.items():
-            out[name] = np.full(len(values), np.nan)
-            out[name][self.first:] = values[self.first - self.days:len(values) - self.days]
+        return {name: self._moved(values) for name, values in signals.items()}
+
+    def _moved(self, values: np.ndarray | Mapping[str, np.ndarray]):
+        if isinstance(values, Mapping):                          # one that ranks a group: a column for each fund
+            return self(values)
+        out = np.full(len(values), np.nan)
+        out[self.first:] = values[self.first - self.days:len(values) - self.days]
         return out
 
 
@@ -125,14 +134,17 @@ def time_shift(inputs: Inputs, make_source: Callable, params: Mapping, *, claim:
                options: Mapping, parallel: int = 1, apart: Callable | None = None, count: int = MOVES, seed: int = SEED) -> dict:
     """The strength and what it rests on; `versions` holds every moved one. `start` is the strategy's first measured bar,
     `horizon` the longest of its signals', and `make_source(params, change)` gives the strategy with its signals changed.
-    Raises NotMeasured where there is none, and what the strategy's own run raises."""
+    Raises NotMeasured where there is none, and what the strategy's code raises in its own run."""
     if claim not in MEASURED:
         raise NotMeasured(f"the claim {claim} rests on a few long stretches of the years, too few to compare moved versions by")
     left_out, days = moves(len(inputs.market) - start, horizon, count, seed)
     first = start + left_out
     with Pool(inputs, make_source, parallel, apart) as pool:
         waiting = [pool.submit(_version, dict(options), dict(params), Late(first, k), claim, settings) for k in (0, *days)]
-        own, versions, failed = waiting[0].result(), [], 0
+        try:
+            own, versions, failed = waiting[0].result(), [], 0
+        except RuleBreach as exc:
+            raise NotMeasured(f"started on that later day, the strategy itself breaks a rule of the account: {exc.rule}") from None
         for k, one in zip(days, waiting[1:]):
             try:
                 found = one.result()

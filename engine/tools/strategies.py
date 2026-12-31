@@ -50,7 +50,7 @@ from ..gates.claims import CLAIMS, RETURN, claim_of
 from ..gates.costs import break_even_cost
 from ..gates.risk import checked as checked_risk
 from ..ledger import AssignmentClosed, LedgerError
-from ..runs import RunContext
+from ..runs import TIME_SHIFT_SETTING, RunContext
 from ..sim.accounting import Inputs as SimInputs
 from ..sim.accounting import RuleBreach, build_inputs, inputs_from_market, simulate
 from ..sim.benchmarks import compare_with_benchmarks
@@ -58,7 +58,7 @@ from ..sim.constraints import check_constraints as run_constraint_check
 from ..sim.declared import DeclarationError, read_declarations, read_stand_ins, undeclared_numbers
 from ..sim.funds import FUND_RULE, FundRecord, allowed_funds, inverse_in_store
 from ..sim.measured import described, may_hold, measured_start, without_value
-from ..sim.processes import Processes, Work
+from ..sim.processes import Processes, Work, changeable
 from ..sim.sandboxed import sandbox_factory
 from ..sim.schedule import Schedule, ScheduleError, read_schedule
 from ..sim.stats import stats as _stats_of
@@ -71,6 +71,7 @@ from .overlap import overlap
 from .records import _confirmation, may_read, signal_rule
 from .signals import ORIGIN_FIELDS, ask_about_pages, declared_origin, values_of
 from .sweep import whole_sweep
+from .time_shift import NotMeasured, longest_horizon, section, time_shift
 from .universe import store_names
 
 MAX_GRID_POINTS = 20
@@ -322,7 +323,8 @@ def _started(ctx: RunContext):
 
 
 def _factory(ctx: RunContext, code: str, inputs: SimInputs, signals: dict, funds: FundRecord | None):
-    make, declared = sandbox_factory(ctx.runner, code, inputs.market, signals, tag=ctx.run_id, on_start=_started(ctx))
+    make, declared = changeable(lambda signals: sandbox_factory(ctx.runner, code, inputs.market, signals, tag=ctx.run_id,
+                                                                on_start=_started(ctx)), signals)
     if funds is None:
         return make, declared
     return (lambda *given: funds.guard(make(*given))), declared
@@ -467,7 +469,8 @@ def run_research_backtest(ctx: RunContext, args: dict) -> Reply:
     """Input: {"code": strategy text, "grid": optional {parameter: [values]}, "claim": optional,
     one of CLAIMS, `return` when left out: which claim the outlook measures, "max_risk": optional, the most
     the strategy will risk, a share of the account, "tries": optional, a line in the developer's own words on what
-    this version tries, kept in the trial log for search_ledger's `versions_of`}.
+    this version tries, kept in the trial log for search_ledger's `versions_of`, and where the instance's setting
+    `backtest_time_shift` is on "time_shift": optional, true for the section below}.
 
     Output: the first measured day (`measured_from`: {"day", "bar", "bars", "last_to_start",
     "note"}); with a grid of several settings on daily bars, `sweep`: what they did together and each on its
@@ -480,11 +483,15 @@ def run_research_backtest(ctx: RunContext, args: dict) -> Reply:
     multiple at which the return edge disappears; and the outlook:
     how the evaluator will measure the full-period run at its screen and evidence check, and the
     family's tests left (engine/tools/outlook.py), which runs no code and counts no trial; and, on daily bars,
-    `overlap`: how closely its daily results follow those of the recorded strategies (engine/tools/overlap.py).
+    `overlap`: how closely its daily results follow those of the recorded strategies (engine/tools/overlap.py); and
+    where it was asked for, `time_shift`: the declared setting run again with its signals moved in time
+    (engine/tools/time_shift.py), which counts no trial, since nothing is chosen among the moves.
     """
-    inp = Inputs(args, "code", "grid", "claim", "max_risk", "tries")
+    offers_shift = ctx.interval != "5m" and ctx.settings.get(TIME_SHIFT_SETTING, False)
+    inp = Inputs(args, "code", "grid", "claim", "max_risk", "tries", *(("time_shift",) if offers_shift else ()))
     code = inp.code("decide", "(data, state, params)")
     claim, max_risk, tries = take_claim(ctx, inp), take_max_risk(ctx, inp), inp.text("tries", MAX_TRIES, required=False)
+    shift = inp.flag("time_shift")
     inp.check()
     static_check(ctx, code)
     grid = _grid(args.get("grid"), _declarations(code)[0])         # what is wrong with the call itself comes first
@@ -503,7 +510,7 @@ def run_research_backtest(ctx: RunContext, args: dict) -> Reply:
     if train >= len(m) - start:
         raise Rejected("walk_forward", _too_short(m, p, train))
     with _apart(ctx, code, inputs, p.signals, funds) as apart:
-        return _with_tries(_backtest(ctx, code, p, grid, claim, max_risk, inputs, local, (train, test, gap), apart), tries)
+        return _with_tries(_backtest(ctx, code, p, grid, claim, max_risk, inputs, local, (train, test, gap), apart, shift), tries)
 
 
 def _with_tries(reply: Reply, tries: str | None) -> Reply:
@@ -512,7 +519,7 @@ def _with_tries(reply: Reply, tries: str | None) -> Reply:
 
 
 def _backtest(ctx: RunContext, code: str, p: Prepared, grid: dict | None, claim: str, max_risk: float | None,
-              inputs: SimInputs, local: dict, windows: tuple[int, int, int], apart) -> Reply:
+              inputs: SimInputs, local: dict, windows: tuple[int, int, int], apart, shift: bool = False) -> Reply:
     """The simulations of run_research_backtest on daily bars, and its reply."""
     ids, funds, start, m, (train, test, gap) = p.ids, p.funds, p.start, inputs.market, windows
     make_source, declared = _factory(ctx, code, inputs, p.signals, funds)
@@ -617,9 +624,26 @@ def _backtest(ctx: RunContext, code: str, p: Prepared, grid: dict | None, claim:
             inputs, make_source, declared, grid, full, wf, result["walk_forward"]["beside_fixed_mix"], measures,
             options=options, parallel=parallel, apart=apart)
         record["sweep_seconds"] = round(time.perf_counter() - clock, 3)
+    if shift:
+        clock = time.perf_counter()
+        result["time_shift"] = _time_shift(ctx, p, inputs, make_source, claim, measures, options, parallel, apart)
+        record["time_shift_seconds"] = round(time.perf_counter() - clock, 3)
     result["outlook"] = outlook
     record["backtest"] = result
     return Reply(result=result, trials=trials, record=record)
+
+
+def _time_shift(ctx: RunContext, p: Prepared, inputs: SimInputs, make_source, claim: str, measures, options: dict, parallel: int, apart) -> dict:
+    """The section, or why there is none: it must never make a backtest fail."""
+    if measures is None:
+        return {"unavailable": "it is measured as the outlook is, and the outlook is unavailable"}
+    try:
+        return section(time_shift(inputs, make_source, p.declared, claim=claim, start=p.start, horizon=longest_horizon(map(ctx.ledger.read_signal, p.ids)),
+                                  settings=measures.settings, options=options, parallel=parallel, apart=apart))
+    except NotMeasured as exc:
+        return {"unavailable": str(exc)}
+    except Exception as exc:  # noqa: BLE001
+        return {"unavailable": f"the time shift could not be worked out ({type(exc).__name__})"}
 
 
 # ---------- submit_strategy ----------

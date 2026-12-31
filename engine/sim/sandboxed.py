@@ -210,25 +210,21 @@ def sandbox_factory(runner: Runner, code: str, market: MarketData,
     """(make_source, declared) for untrusted text. The declarations are read statically; each
     source made has its own child. `signals` must hold exactly the ids the text declares; one that
     ranks a group is {fund: values}, and the child is given each fund's values as a signal of
-    its own, named "sig-0001:AAA" (engine/groups.py).
-
-    make_source(params, change) gives the source change(signals) in place of the signals: other values under the same
-    names, for the runs that ask what the signals are worth (engine/tools/time_shift.py)."""
+    its own, named "sig-0001:AAA" (engine/groups.py)."""
     declared, wanted = read_declarations(code)
     if list(signals or {}) != wanted:
         raise ValueError(f"the strategy declares the signals {wanted} but was given {list(signals or {})}")
     signals = check_signals(market, columns(signals))
     lock = threading.Lock()
 
-    def make_source(params: Params, change: Callable[[Mapping], Mapping] | None = None) -> SandboxedSource:
+    def make_source(params: Params) -> SandboxedSource:
         if unknown := set(params) - set(declared):
             raise ValueError(f"undeclared parameters: {sorted(unknown)}")
         values = {**declared, **params}
         for name, value in values.items():
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
                 raise ValueError(f"parameter {name!r} must be a finite number")
-        return SandboxedSource(runner, code, market, values, change(signals) if change else signals, tag=tag, limits=limits,
-                               on_start=started)
+        return SandboxedSource(runner, code, market, values, signals, tag=tag, limits=limits, on_start=started)
 
     def started() -> None:
         if on_start is not None:

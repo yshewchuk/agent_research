@@ -24,6 +24,9 @@ max_strategies_per_signal:     # strategies that may be submitted on one signal;
 # least_strength, in t a year; developers then choose by it (docs/ranking.md, "Choosing signals by strength").
 # strategy_signals: strength
 # least_strength: 0.25
+# true: a developer may ask a daily backtest whether the money comes from when the signals speak (docs/ranking-strategies.md, "The
+# time shift"). It takes 41 more runs of the strategy. false, or no line: the option is not there.
+# backtest_time_shift: true
 # A strategy may hold only the funds named in the outcomes of the signals it reads, their inverse
 # funds (inverse_of in config/universe.yaml) and cash; anything else is refused at backtest and at
 # submission and rejected in evaluation. true when the line is absent.

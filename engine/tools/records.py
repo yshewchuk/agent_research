@@ -200,7 +200,7 @@ def _full(ctx: RunContext, kind: str, ident: str, rec: dict) -> dict:
         # record for the owner, not part of this card
         development = rec.get("development")
         if isinstance(development, dict):
-            development = {k: v for k, v in development.items() if k not in ("outlook", "overlap", "sweep")}
+            development = {k: v for k, v in development.items() if k not in ("outlook", "overlap", "sweep", "time_shift")}
             if isinstance(development.get("walk_forward"), dict):
                 development["walk_forward"] = {k: v for k, v in development["walk_forward"].items()
                                                if k != "beside_fixed_mix"}

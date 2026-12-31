@@ -342,6 +342,10 @@ def build_parser() -> argparse.ArgumentParser:
             r.add_argument("--check", type=Path, metavar="FOLDER",
                            help="instead of the list, test its order on a finished developer benchmark, where what came later is known")
             r.set_defaults(func=cmd_rank_strategies)
+            r = of_kind.add_parser("shift", help="run a strategy again with its signals moved in time: does its money come from when they speak? For the owner")
+            _add_instance(r)
+            r.add_argument("--strategy", required=True, metavar="ID")
+            r.set_defaults(func=cmd_shift_strategy)
         if kind == "signals":
             r = of_kind.add_parser("rank", help="list signals by the strength expected of them, with the chance that each is real, for the owner")
             _add_instance(r)
@@ -890,6 +894,19 @@ def cmd_rank_strategies(args) -> int:
     else:
         lines = report(strategy_list(inst, args.store, args.cards_only, args.parallel))
     for line in lines:
+        print(line)
+    return 0
+
+
+def cmd_shift_strategy(args) -> int:
+    from .ranking.strategy_shift import Refused, report, shift
+
+    try:
+        found = shift(resolve_instance(args.instance), args.strategy)
+    except Refused as e:
+        print(f"Not measured: {e}.")
+        return 1
+    for line in report(found):
         print(line)
     return 0
 

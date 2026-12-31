@@ -412,6 +412,15 @@ that ran, which can flatter the sweep: the rows of the settings together are lab
 note says it. If the figures cannot be worked out, `sweep_simulations` still counts the runs that were made. A submitted strategy's
 card, which other agents read, does not show the sweep. Five-minute backtests do not have it.
 
+### The time shift
+
+With `backtest_time_shift: true` in config/research.yaml the backtest takes one more input, `time_shift`. Set to true, the reply says whether
+the money comes from when the strategy's signals speak ([the time shift](ranking-strategies.md#the-time-shift)): the declared values are run 41
+more times, 40 of them with all signals some days late. It is on daily bars only, for the claims `return` and `lower_risk`. The runs go through the pool of the
+nearby values and count no trial, since nothing is chosen among them; the trial log records `time_shift_seconds`. A part that cannot be
+worked out is `{"unavailable": reason}` and never fails the backtest. `search_ledger` leaves it out of a strategy's card. Without the setting
+neither the tool's description nor its inputs name it, and sending it is refused as any unknown input is.
+
 ### The outlook
 
 The backtest's reply ends with `outlook` (`engine/tools/outlook.py`): how the evaluator will
