@@ -204,8 +204,7 @@ one's timing was worth, in the tested years, to this rule. Where the own result 
 | `lower_risk` | by how much its falling days are smaller than its own fixed mix's |
 
 `steady_growth` and `falling_markets` are refused: they rest on a few long stretches and declines, too few to compare delayed versions by. So are
-five-minute strategies, whose signals would have to move by whole sessions, and strategies with fewer than 756 measured days or without a signal. With more than four signals
-they are only late all together.
+strategies with fewer than 756 measured days or without a signal. With more than four signals they are only late all together.
 
 **What it does not say.** The reply, the option's description and the command's output all say this too:
 
@@ -228,6 +227,34 @@ round they earn by looking ahead, moved late they earn nothing.
 every view. On 148 made-up strategies the share left was off by 4 to 6 points from that of every delay there is. That makes 21 simulations with one signal, 61 with two, 81 with three
 and 101 with four. In the sandbox one took about 2.3 seconds on 2,500 days, on a busy machine and with a small strategy: for two signals about two and a half minutes one after
 another, or 50 seconds with three side by side.
+
+**On five-minute bars** the signals speak late by whole sessions, at the same time of day: what a strategy reads at 10:00 is a value of 10:00 of an earlier session. Moved by bars, the
+check would mix what a signal says with the time of day at which it says it. The other rules hold with sessions for days: the delays, the first quarter left out and the
+756 that are needed. The mix is the one [by time of day](intraday-simulator.md#comparisons-and-stress).
+
+- **Half days.** Where the earlier session closed at 13:00, the afternoon has the value of the last session before it that was open at that time. So a value is sometimes
+  older than the delay, never newer, and never from another time of day. A strategy that decides some bars before the close reads on a half day what the signal said
+  at that hour of the clock on a full day.
+- **Missing bars.** Every scheduled bar has its place, traded or not. Where the signal gave no value it gives none when it is late, and nothing is put there. So a delayed version has about as many
+  gaps as the strategy itself.
+- **A late start.** The measured sessions begin with the first one that is measured from its open.
+- **The horizon** counts in sessions and is never more than one, so the delays always begin at 20.
+- **Rules of the account.** Each version keeps those of the backtest: the limit on orders, the time an order takes to place, and the promise to end each session flat where the strategy makes
+  one. A strategy that makes it and sells by a signal can break it when that signal is late. Such versions are left out and counted under `failed`, and with fewer than 15 of the 20 left there is no share.
+
+In the sandbox a simulation took about 5.4 seconds on 1,500 sessions with two decisions each, on a busy machine: about 2 minutes with one signal and 9 with four, one after another.
+A quarter of that starts the locked-down process and half goes into asking the strategy at each decision. Both are each version's own, so the versions share nothing.
+
+A small trial (`tests/study_time_shift_sessions.py`, with its plan written before the first run) looked whether it shows the signal that did nothing. 20 made-up markets for each of three pairs: a
+signal that says nothing, beside a useful one that has a new value on every bar, or one value for the whole day, or a level that falls over the day.
+
+- **The signal that did nothing had the larger share left in all 60**, 20 of 20 for each pair (so in at least 86% of such cases). On average 96% to 100% of the edge was left without its
+  timing, and the useful signal never looked like it. Nothing was chosen on these years, neither signals nor settings, which makes this easier than a real strategy.
+- With the useful signals and the idle one all in one strategy, the effects had been set too weak: 13 of 20 strategies had too small a result of their own for a share. In the other 7 it was the
+  idle one each time.
+- **Late signals cost money.** The plan expected that about nothing is left with all signals late. It was -75% to -95% on average: these strategies trade about 570 times a year whatever their
+  signals say, and pay for it. Without costs, tried on one market, the late versions earned nothing and lost nothing. So a share far below zero is what a strategy that trades often gets once its signals
+  say nothing. It does not mean that a signal is worth more than all of the edge, or that it should be used the other way round.
 
 ### What it can and cannot tell
 

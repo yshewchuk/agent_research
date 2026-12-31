@@ -22,24 +22,32 @@ steers its part of the rule, only badly: it is not the strategy built without th
 would do; or, where either is enough for the rule, the other steps in. What the code takes from prices, from the calendar or from other series by
 itself does not move.
 
-Daily bars, and the claims `return` and `lower_risk`. The figure is the one each is judged by (engine/gates): the yearly
+ON FIVE-MINUTE BARS the signals speak whole sessions late: the value of 10:00 is one of 10:00 of an earlier session (`sessions_before`). Moved by
+bars instead, the check would mix what the signal says with the time of day at which it says it. Where that session closed before this time of day, the value
+comes from the last one before it that reached it: never from another time, and never from later. A value that the signal itself did not give, as where a bar is
+missing, is none when it is late too. Measured days, delays and the days left out are whole sessions, and the mix is the one by time of day
+(engine/sim/time_of_day.py).
+
+The claims `return` and `lower_risk`; five-minute strategies have the first alone. The figure is the one each is judged by (engine/gates): the yearly
 edge over the fixed mix, and by how much the falling days are smaller than the mix's. The other two claims rest on a few long
 stretches and declines, too few to compare delayed versions by.
 """
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from functools import partial
 
 import numpy as np
 
 from ..gates.claims import LOWER_RISK, RETURN, compare
 from ..gates.outlook import development_edge
+from ..outcomes import INTRADAY_MAX_HORIZON
 from ..runner import StrategyError
-from ..sim.accounting import Inputs, RuleBreach, simulate
-from ..sim.decisions import close_source
+from ..sim.accounting import Inputs, RuleBreach
 from ..sim.stats import stats
-from ..sim.walkforward import Pool
+from ..sim.walkforward import Pool, _run
 from .beside_mix import short
 
 SETTING = "backtest_time_shift"  # in config/research.yaml: a developer may ask for it
@@ -67,6 +75,13 @@ NOTE = ("The declared values were run again {count} times for each row with the 
 OFFERED = ("\n\n`time_shift`: true measures how much of the edge is left when all signals are read late, by 20 days to a quarter of the years, and, "
            f"with 2 to {MAX_ALONE} signals, when each one alone is. It takes {MOVES} simulations for each of these views, often longer than the rest of the backtest, "
            "and adds no trial. " + CAVEATS)
+# the same two on five-minute bars, where a delay is so many whole sessions
+SESSIONS_NOTE = ("The declared values were run again {count} times for each row with the signals named in `late` {low} to {high} sessions late, each value from "
+                 "the same time of day, and nothing else changed. All rows and `own` are measured on the same sessions, each version against its own mix by "
+                 "time of day. Late versions still pay their costs, so `left`, `result` as a share of `own`, can be well below zero; `range_90` holds 90% of the versions. It adds no trial: nothing is chosen among them.")
+SESSIONS_OFFERED = ("\n\n`time_shift`: true measures how much of the edge is left when all signals are read late, by 20 sessions to a quarter of the years, always at "
+                    f"the same time of day, and, with 2 to {MAX_ALONE} signals, when each one alone is. It takes {MOVES} simulations for each of these views, about 2 "
+                    "minutes with one signal and 9 with four, and adds no trial. " + CAVEATS)
 FIELD = {"type": "boolean", "description": "Optional: true to run it again with its signals late, together and one by one."}
 
 
@@ -74,47 +89,61 @@ class NotMeasured(ValueError):
     """Why there is no answer for a strategy."""
 
 
+def sessions_before(clock: Mapping[str, np.ndarray], days: int) -> np.ndarray:
+    """For each bar of a five-minute market the one whose value it reads when the signals are `days` sessions late: that of the same time of day in
+    the session so many before its own, or in the last one before that which was still open then. -1 where there is none."""
+    session, place = np.unique(clock["session"], return_inverse=True)[1], clock["since_open"]
+    last = np.full((session[-1] + 1, place.max() + 1), -1)
+    last[session, place] = np.arange(len(session))
+    last = np.maximum.accumulate(last)                           # the last bar at each time of day up to the end of each session
+    return np.where(session >= days, last[session - days, place], -1)
+
+
 @dataclass(frozen=True)
 class Late:
-    """The signals' values `days` bars late, and none before bar `first`. With 0 days they are the strategy's own. `only`: the one signal
-    that is late, while the others speak on time; None for all of them."""
+    """The signals' values `days` days late, and none before bar `first`. With 0 days they are the strategy's own. `only`: the one signal
+    that is late, while the others speak on time; None for all of them. A five-minute market gives its `clock`, and the days are its sessions."""
     first: int
     days: int
     only: str | None = None
 
-    def __call__(self, signals: Mapping) -> dict:
-        if not 0 <= self.days <= self.first:
+    def __call__(self, signals: Mapping, clock: Mapping[str, np.ndarray] | None = None) -> dict:
+        before = self.first if clock is None else len(np.unique(clock["session"][:self.first]))
+        if not 0 <= self.days <= before:
             raise ValueError("a signal can only speak later than it did, by no more days than are left out")
         if self.only is not None and self.only not in signals:
             raise ValueError(f"no signal {self.only}")
-        return {name: self._moved(values, self.days if self.only in (None, name) else 0) for name, values in signals.items()}
+        source = None if clock is None else sessions_before(clock, self.days)[self.first:]
+        return {name: self._moved(values, self.days if self.only in (None, name) else 0, source) for name, values in signals.items()}
 
-    def _moved(self, values: np.ndarray | Mapping[str, np.ndarray], days: int):
+    def _moved(self, values: np.ndarray | Mapping[str, np.ndarray], days: int, source: np.ndarray | None):
         if isinstance(values, Mapping):                          # one that ranks a group: a column for each fund
-            return {fund: self._moved(column, days) for fund, column in values.items()}
+            return {fund: self._moved(column, days, source) for fund, column in values.items()}
         out = np.full(len(values), np.nan)
-        out[self.first:] = values[self.first - days:len(values) - days]
+        if source is None or not days:
+            out[self.first:] = values[self.first - days:len(values) - days]
+        else:
+            out[self.first:] = np.where(source < 0, np.nan, values[source])
         return out
 
 
-def moves(measured: int, horizon: int = 0, count: int = MOVES, seed: int = SEED) -> tuple[int, list[int]]:
+def moves(measured: int, horizon: int = 0, count: int = MOVES, seed: int = SEED, unit: str = "days") -> tuple[int, list[int]]:
     """(how many of the measured days are left out at the start, the delays in days). One delay is drawn from each of `count`
     equal stretches, so they are spread out and no two are the same."""
     left_out, least = measured // SHARE, max(LEAST_MOVE, horizon)
     if measured < LEAST_DAYS or left_out - least < count:
-        raise NotMeasured(f"it has {measured} measured days, too few to move its signals over a quarter of them; "
+        raise NotMeasured(f"it has {measured} measured {unit}, too few to move its signals over a quarter of them; "
                           f"{max(LEAST_DAYS, SHARE * (least + count))} are needed")
     ends = np.linspace(least, left_out + 1, count + 1).astype(int)
     return left_out, np.random.default_rng(seed).integers(ends[:-1], ends[1:]).tolist()
 
 
 def _version(inputs: Inputs, make_source, options: Mapping, params: Mapping, late: Late, claim: str, settings: Mapping) -> dict:
-    """A task (engine/sim/walkforward.py): the strategy from bar `late.first` on, with its signals that late."""
-    source = make_source(dict(params), late)
-    try:
-        run = simulate(inputs, source, start=late.first, **options)
-    finally:
-        close_source(source)
+    """A task (engine/sim/walkforward.py): the strategy from bar `late.first` on, with its signals that late. It is run as the
+    backtest runs the strategy itself, so the same rules hold for it, the promise to end each session flat among them."""
+    clock = inputs.market.clock
+    change = late if clock is None else partial(late, clock=clock)
+    run = _run(inputs, lambda declared: make_source(declared, change), options, params, late.first)
     dev = development_edge(run, inputs, starting_cash=options["starting_cash"], settings=settings)
     result, t = dev.edge.annual_mean, dev.edge.t
     if claim == LOWER_RISK:
@@ -140,29 +169,38 @@ def beside(own: float, t: float | None, delayed: np.ndarray) -> dict:
             "spread": spread, "strength": (own - mean) / spread if spread > FLAT else None, "share_better": float((delayed > own + FLAT).mean())}
 
 
-def longest_horizon(cards: Iterable[Mapping]) -> int:
-    """The longest horizon among the signals of a strategy. No move is shorter."""
-    found = [(card.get("outcome") or {}).get("horizon") or 0 for card in cards]
+def longest_horizon(cards: Iterable[Mapping], interval: str = "1d") -> int:
+    """The longest horizon among the signals of a strategy, in days. No move is shorter. A card counts it in bars."""
+    a_day = INTRADAY_MAX_HORIZON if interval == "5m" else 1
+    found = [math.ceil(((card.get("outcome") or {}).get("horizon") or 0) / a_day) for card in cards]
     if not found:
         raise NotMeasured("it reads no signal, so there is nothing to move")
     return max(found)
 
 
+def alone(signals: Sequence[str]) -> list[str]:
+    """The signals that are late by themselves too."""
+    return list(signals) if 2 <= len(signals) <= MAX_ALONE else []
+
+
 def time_shift(inputs: Inputs, make_source: Callable, params: Mapping, *, signals: Sequence[str], claim: str, start: int, horizon: int,
                settings: Mapping, options: Mapping, parallel: int = 1, apart: Callable | None = None, count: int = MOVES, seed: int = SEED) -> dict:
     """The strategy's own result and a view for all signals late and for each one late by itself, with every version. `start` is the strategy's
-    first measured bar, `horizon` the longest of its signals', and `make_source(params, change)` gives the strategy with its signals changed.
+    first measured bar, `horizon` the longest of its signals' in days, and `make_source(params, change)` gives the strategy with its signals changed.
     Raises NotMeasured where there is no answer, and what the strategy's code raises in its own run."""
     if claim not in MEASURED:
         raise NotMeasured(f"the claim {claim} rests on a few long stretches of the years, too few to compare delayed versions by")
-    left_out, days = moves(len(inputs.market) - start, horizon, count, seed)
-    first = start + left_out
-    alone = list(signals) if 2 <= len(signals) <= MAX_ALONE else []
+    market, five = inputs.market, inputs.market.clock is not None
+    begins = np.arange(start, len(market))                       # the first bar of each measured day: on five-minute bars, of each whole session
+    if five:
+        begins = begins[market.clock["since_open"][start:] == 1]
+    left_out, days = moves(len(begins), horizon, count, seed, "sessions" if five else "days")
+    first = int(begins[left_out])
     with Pool(inputs, make_source, parallel, apart) as pool:
         def run(late: Late):
             return pool.submit(_version, dict(options), dict(params), late, claim, settings)
 
-        ours, waiting = run(Late(first, 0)), {name: [run(Late(first, k, name)) for k in days] for name in (None, *alone)}
+        ours, waiting = run(Late(first, 0)), {name: [run(Late(first, k, name)) for k in days] for name in (None, *alone(signals))}
         try:
             own = ours.result()
         except RuleBreach as exc:
@@ -170,10 +208,11 @@ def time_shift(inputs: Inputs, make_source: Callable, params: Mapping, *, signal
         if own["result"] is None:
             raise NotMeasured("its fixed mix has no falling day to compare with")
         views = [_view(name, own, zip(days, waiting[name]), min(LEAST_RUN, count)) for name in waiting]
-    label = inputs.market.label
+    label = market.session_label if five else market.label
     return {"claim": claim, "measure": MEASURED[claim], "own": own["result"], "own_t": own["t"], "annual_edge": own["annual_edge"],
-            "average_invested": own["invested"], "orders_a_year": own["orders"], "measured_from": label(first), "measured_to": label(len(inputs.market) - 1),
-            "bars": len(inputs.market) - first, "delays": days, "seed": seed, "signals": list(signals), "views": views}
+            "average_invested": own["invested"], "orders_a_year": own["orders"], "measured_from": label(first), "measured_to": label(len(market) - 1),
+            **({"interval": "5m", "sessions": len(begins) - left_out} if five else {"bars": len(market) - first}),
+            "delays": days, "seed": seed, "signals": list(signals), "views": views}
 
 
 def _view(name: str | None, own: Mapping, waiting: Iterable, least: int) -> dict:
@@ -226,7 +265,8 @@ def section(found: Mapping) -> dict:
         return {k: [short(x) for x in y] if isinstance(y, list) else y if isinstance(y, (str, int)) or y is None else
                 round(y, 2) if k == "orders_a_year" else short(y) for k, y in kept.items()}
 
-    return {"answer": answers(found), "what_it_does_not_say": CAVEATS, "note": NOTE.format(count=len(found["delays"]), low=min(found["delays"]), high=max(found["delays"])),
+    note, counted = (SESSIONS_NOTE, "sessions") if found.get("interval") == "5m" else (NOTE, "bars")
+    return {"answer": answers(found), "what_it_does_not_say": CAVEATS, "note": note.format(count=len(found["delays"]), low=min(found["delays"]), high=max(found["delays"])),
             "measure": found["measure"], "own": short(found["own"]), "average_invested": short(found["average_invested"]),
             "orders_a_year": round(found["orders_a_year"], 2), "measured_from": found["measured_from"], "measured_to": found["measured_to"],
-            "bars": found["bars"], "delayed": [row(v) for v in found["views"]]}
+            counted: found[counted], "delayed": [row(v) for v in found["views"]]}

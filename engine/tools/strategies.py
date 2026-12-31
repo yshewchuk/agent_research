@@ -494,8 +494,7 @@ def run_research_backtest(ctx: RunContext, args: dict) -> Reply:
     where it was asked for, `time_shift`: how much of the edge is left with its signals late, from the declared setting run again
     (engine/tools/time_shift.py), which counts no trial, since nothing is chosen among those runs.
     """
-    offers_shift = ctx.interval != "5m" and ctx.settings.get(SHIFT, False)
-    inp = Inputs(args, "code", "grid", "claim", "max_risk", "tries", *(("time_shift",) if offers_shift else ()))
+    inp = Inputs(args, "code", "grid", "claim", "max_risk", "tries", *(("time_shift",) if ctx.settings.get(SHIFT, False) else ()))
     code = inp.code("decide", "(data, state, params)")
     claim, max_risk, tries = take_claim(ctx, inp), take_max_risk(ctx, inp), inp.text("tries", MAX_TRIES, required=False)
     shift = inp.flag("time_shift")
@@ -507,7 +506,7 @@ def run_research_backtest(ctx: RunContext, args: dict) -> Reply:
     if p.schedule is not None:
         from .intraday import backtest
         with _apart(ctx, code, inputs, p.signals, p.funds) as apart:
-            return _with_tries(backtest(ctx, code, p, grid, apart), tries)
+            return _with_tries(backtest(ctx, code, p, grid, apart, shift), tries)
     m, funds, start = inputs.market, p.funds, p.start
     s = ctx.settings
     train, test, gap = s["walk_forward_train_bars"], s["walk_forward_test_bars"], s["walk_forward_gap"]
@@ -634,7 +633,7 @@ def _backtest(ctx: RunContext, code: str, p: Prepared, grid: dict | None, claim:
         record["sweep_seconds"] = round(time.perf_counter() - clock, 3)
     if shift:
         clock = time.perf_counter()
-        result["time_shift"] = _time_shift(ctx, p, inputs, make_source, claim, measures, options, parallel, apart)
+        result["time_shift"] = _time_shift(ctx, p, inputs, make_source, claim, None if measures is None else measures.settings, options, parallel, apart)
         record["time_shift_seconds"] = round(time.perf_counter() - clock, 3)
     if "what_it_did" in result:
         result["what_it_did"] = what_it_did(full, inputs, None if measures is None else measures.dev,
@@ -644,13 +643,14 @@ def _backtest(ctx: RunContext, code: str, p: Prepared, grid: dict | None, claim:
     return Reply(result=result, trials=trials, record=record)
 
 
-def _time_shift(ctx: RunContext, p: Prepared, inputs: SimInputs, make_source, claim: str, measures, options: dict, parallel: int, apart) -> dict:
+def _time_shift(ctx: RunContext, p: Prepared, inputs: SimInputs, make_source, claim: str, settings: Mapping | None, options: dict, parallel: int, apart) -> dict:
     """The section, or why there is none: it must never make a backtest fail."""
-    if measures is None:
+    if settings is None:
         return {"unavailable": "it is measured as the outlook is, and the outlook is unavailable"}
     try:
-        return section(time_shift(inputs, make_source, p.declared, signals=p.ids, claim=claim, start=p.start, horizon=longest_horizon(map(ctx.ledger.read_signal, p.ids)),
-                                  settings=measures.settings, options=options, parallel=parallel, apart=apart))
+        return section(time_shift(inputs, make_source, p.declared, signals=p.ids, claim=claim, start=p.start,
+                                  horizon=longest_horizon(map(ctx.ledger.read_signal, p.ids), ctx.interval), settings=settings, options=options,
+                                  parallel=parallel, apart=apart))
     except NotMeasured as exc:
         return {"unavailable": str(exc)}
     except Exception as exc:  # noqa: BLE001

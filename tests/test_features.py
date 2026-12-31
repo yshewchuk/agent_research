@@ -73,12 +73,10 @@ def test_each_feature_is_drawn_by_itself(tmp_path):
     assert choose(inst, "developer", "curated") == {STRENGTH: {"setting": "confirmed", "chosen": "drawn", "share": 0.0}}
 
 
-def test_the_time_shift_is_not_drawn_on_five_minute_bars(tmp_path):
+def test_every_feature_is_drawn_on_five_minute_bars_too(tmp_path):
     inst = own(tmp_path)
-    shares(inst, backtest_time_shift=1)
-    assert choose(inst, "developer", "intraday") is None
     shares(inst, **dict.fromkeys(FEATURES, 1))
-    assert set(choose(inst, "developer", "intraday")) == {DETAILS, STRENGTH}
+    assert choose(inst, "developer", "intraday") == choose(inst, "developer", "curated") and set(choose(inst, "developer", "intraday")) == set(FEATURES)
 
 
 @pytest.mark.parametrize("kind, role, store", [
