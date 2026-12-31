@@ -5,6 +5,7 @@ import itertools
 from datetime import date
 
 import pytest
+import yaml
 
 from engine import cli, runs, tools
 from engine.agents import AgentError, features, launcher, strength_texts, web_access
@@ -195,7 +196,8 @@ def test_the_finders_page_offers_what_every_session_may_read(tmp_path, monkeypat
     made = MadeUp(inst, "curated", early="2020-01-01", late="2020-06-01")
     finder = start_run(inst, open_storage(inst), "finder", "curated")["id"]
     end_run(inst, finder)
-    weak, held = made.add(made.confirmed(0, held=False, run=finder), made.confirmed(1, run=finder))
+    kind, card = signal(made, 2, 4.4, 1.5)                       # unconfirmed, and strong enough
+    weak, held, strong = made.add(made.confirmed(0, held=False, run=finder), made.confirmed(1, run=finder), (kind, {**card, "run": finder}))
     more = "A session that draws `strategy_signals` may read others too, for their expected strength."
 
     def page() -> str:
@@ -205,7 +207,7 @@ def test_the_finders_page_offers_what_every_session_may_read(tmp_path, monkeypat
     for module in (cli, runs):                                   # with the shares set, the page still needs no data
         monkeypatch.setattr(module, "open_storage", lambda *_: pytest.fail("the page reached the data"))
     before = page()
-    assert f"--signal {held}" in before and f"--signal {weak}" not in before and more not in before
+    assert f"--signal {held}" in before and not any(f"--signal {sid}" in before for sid in (weak, strong)) and more not in before
     for line in ("confirmed", "strength"):                       # a part of the sessions: only what the others may read as well
         set_config(inst, "research", strategy_signals=line, least_strength=0)
         shares(inst, strategy_signals=0.5)
@@ -214,16 +216,27 @@ def test_the_finders_page_offers_what_every_session_may_read(tmp_path, monkeypat
         assert page() == before
     set_config(inst, "agents", developer_features=None)
     by_file = page()
-    assert "at least 0 t a year" in by_file and more not in by_file
+    assert "at least 0 t a year" in by_file and f"--signal {strong}" in by_file and more not in by_file
     set_config(inst, "research", strategy_signals="confirmed")
     shares(inst, strategy_signals=1)
     assert page() == by_file
     assert for_every_session(inst, "disguised") == {} and not features.may_draw_strength(inst, "disguised")
-    # a mistake in agents.yaml, which the start of a session reports, leaves the page as research.yaml has it
-    set_config(inst, "agents", work_dir="not/absolute")
-    assert page() == before
-    (inst.config_dir / "agents.yaml").write_text("developer_features: [")
-    assert page() == before
+    # with a mistake in agents.yaml, which the start of a session reports, only what a session without any feature may read
+    shares(inst, strategy_signals=0.5)
+    good = (inst.config_dir / "agents.yaml").read_text()
+    for error, bad in ((AgentError, {"provider": "nobody"}), (ConfigError, {"work_dir": "not/absolute"}), (ValueError, {"web_pages": float("nan")}),
+                       (yaml.YAMLError, None)):
+        if bad:
+            set_config(inst, "agents", **bad)
+        else:
+            (inst.config_dir / "agents.yaml").write_text("developer_features: [")
+        with pytest.raises(error):
+            choose(inst, "developer", "curated")
+        for line in ("confirmed", "strength"):
+            set_config(inst, "research", strategy_signals=line)
+            assert page() == before
+        assert for_every_session(inst, "disguised") == {}                          # there research.yaml alone decides
+        (inst.config_dir / "agents.yaml").write_text(good)
 
 
 def test_the_web_command_counts_the_sessions_of_each_draw(tmp_path, capsys):

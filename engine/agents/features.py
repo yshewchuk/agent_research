@@ -9,7 +9,6 @@ handed in, under `features`. It is for the owner: no tool shows it, and the sess
 """
 from __future__ import annotations
 
-import contextlib
 from collections import Counter
 
 import yaml
@@ -18,6 +17,7 @@ from ..config import ConfigError, Instance
 from ..intraday import TRACK
 from ..ledger import Ledger
 from ..sources import real_store
+from . import AgentError
 from .drawn import by_share
 from .settings import FEATURES, load_agents_config
 
@@ -32,10 +32,12 @@ def _shares(inst: Instance, role: str, store: str) -> dict[str, float]:
 
 
 def _on_a_page(inst: Instance, store: str) -> dict[str, float]:
-    """`_shares` for an owner's page. A mistake in agents.yaml is left for the start of a session to report."""
-    with contextlib.suppress(ConfigError, yaml.YAMLError):
+    """`_shares` for an owner's page. A mistake in agents.yaml is left for the start of a session to report. The page cannot
+    tell the shares until then, so it goes by what a session has that draws none of the features."""
+    try:
         return _shares(inst, "developer", store)
-    return {}
+    except (AgentError, ConfigError, ValueError, yaml.YAMLError):
+        return dict.fromkeys(FEATURES, 0.0) if real_store(inst, store) else {}
 
 
 def choose(inst: Instance, role: str, store: str) -> dict | None:

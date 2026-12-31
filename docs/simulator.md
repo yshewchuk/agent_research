@@ -421,8 +421,8 @@ card, which other agents read, does not show the sweep. Five-minute backtests do
 
 ### The time shift
 
-With `backtest_time_shift: true` in `config/research.yaml` (off when the line is absent; a run keeps what it started with; it can be
-[drawn for a share of the sessions](#features-for-a-share-of-the-sessions)) the backtest takes one more input, `time_shift`. Set to true, the reply says how much of the edge is left without the timing of all its signals, and, with two to four of them, without
+Where the run's own setting `backtest_time_shift` is true (the line in `config/research.yaml`, off when absent, or what the session
+[drew](#features-for-a-share-of-the-sessions) in its place; a run keeps what it started with) the backtest takes one more input, `time_shift`. Set to true, the reply says how much of the edge is left without the timing of all its signals, and, with two to four of them, without
 that of each one ([the time shift](ranking-strategies.md#the-time-shift)). These are statistics for the developer to read, and no verdict on a signal.
 
 - `answer` comes first, a sentence for each. `what_it_does_not_say` follows: first of all, that it cannot tell a lucky signal from a real one. `delayed` then has a row for each view: the share left and its
@@ -435,8 +435,8 @@ that of each one ([the time shift](ranking-strategies.md#the-time-shift)). These
 
 ### What it did
 
-With `backtest_details: true` in `config/research.yaml` (off when the line is absent; a run keeps what it started with; it can be
-[drawn for a share of the sessions](#features-for-a-share-of-the-sessions)) the reply has `what_it_did` (`engine/tools/what_it_did.py`), after the full-period statistics, on daily and five-minute bars. It
+Where the run's own setting `backtest_details` is true (the line in `config/research.yaml`, off when absent, or what the session
+[drew](#features-for-a-share-of-the-sessions) in its place; a run keeps what it started with) the reply has `what_it_did` (`engine/tools/what_it_did.py`), after the full-period statistics, on daily and five-minute bars. It
 is read from the full-period simulation and the outlook's mix, so it runs nothing and counts no trial.
 
 - **One row for each fund ever held**, by its average weight: orders, share of days held, average weight while held, the number of
