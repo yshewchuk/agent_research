@@ -25,8 +25,8 @@ class ChecksumMismatch(StorageError):
 
 
 class Unreachable(StorageError):
-    """The line to the storage was down, or broke off, for longer than a reader waits. The text says what went wrong and
-    names no bucket, key or address: agents' tools are told of it, and it goes into the trial log."""
+    """The line to the storage was down, or kept breaking off, for longer than a reader waits. The trial log keeps the text,
+    so it names the kind of error and no bucket, key or address."""
 
 
 def normalize_key(key: str, allow_empty: bool = False) -> str:
