@@ -3,6 +3,7 @@ import json
 
 import numpy as np
 import pytest
+import yaml
 
 from engine import lookahead, tools
 from engine import stock_ranking
@@ -10,7 +11,7 @@ from engine.agents import agent_tool_names
 from engine.agents.launcher import _ledger_view, signals_registered
 from engine.agents.settings import Budget
 from engine.agents.toolserver import ToolSession, tool_definitions
-from engine.assignments import NotOffered, for_instance, load_sets
+from engine.assignments import NotOffered, draw_for, drawn_from, for_instance, load_sets, write_sessions
 from engine.config import ConfigError, Instance
 from engine.curated import load_index
 from engine.handoff import handoff
@@ -78,6 +79,17 @@ def test_the_set_can_be_drawn_where_there_is_a_stock_table_with_dividends(tmp_pa
     assert for_instance(inst, s) == (s, [])
     storage = open_storage(inst)
     assert available(storage, load_index(storage), "2022-01-01") and not available(storage, load_index(storage), "2020-01-01")
+    f = inst.config_dir / "assignment_sets.yaml"
+    sets = yaml.safe_load(f.read_text())
+    sets["rounds"]["finder"] = {"finders_daily": 0.5, "finders_stocks": 0.5}
+    f.write_text(yaml.safe_dump(sets, sort_keys=False))
+    whole = draw_for(inst, "finder", 8, 1)
+    assert [(s.name, len(r.rows)) for s, r in whole.parts] == [("finders_daily", 4), ("finders_stocks", 4)]
+    files = list(write_sessions(inst, whole.name, whole.order, 1).parent.glob("*_1_*.md"))
+    assert len(files) == 8
+    for file in files:
+        found = drawn_from(file, file.read_text())
+        assert ("stock_ranking" in start(inst, drawn=found)) == (found["set"] == "finders_stocks")
     monkeypatch.setattr(stock_ranking, "available", lambda *args: False)
     with pytest.raises(NotOffered, match="stock_ranking"):
         for_instance(inst, s)
