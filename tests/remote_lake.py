@@ -62,7 +62,7 @@ class Remote:
     def put_object(self, Bucket, Key, Body, **_):
         file = self.lake / Key.removeprefix(f"{FOLDER}/")
         file.parent.mkdir(parents=True, exist_ok=True)
-        file.write_bytes(Body)
+        file.write_bytes(Body if isinstance(Body, bytes) else Body.read())
 
     def list_objects_v2(self, Bucket, Prefix, **_):
         self._reach(Prefix)
