@@ -18,9 +18,10 @@ random numbers (`_repeats`): another day may give it other values.
 The daily series of a stock group is kept in the same way, a file each, because every call that reads one would work
 it out from the stock table again. Its name covers what it rests on (`KeptGroups._name`), and before one is used the
 year files behind it are compared with their checksums (`Storage.holds`), as working it out does. The file holds one number a
-day and nothing about a single stock. A series is there only once `compute` in engine/stock_groups.py has worked it out,
-with its look-ahead check. The tool `stock_group` itself never uses one: each of its calls is a trial with a check of
-its own. Nor do evaluations, paper accounts, the owner's re-check and the scoring of a benchmark.
+day and nothing about a single stock. A series is there only once `compute` in engine/stock_groups.py has worked it
+out, with its look-ahead check, or `rank_stocks`, with the same: it keeps the daily returns of the best stocks by its
+score. The tool `stock_group` itself never uses one: each of its calls is a trial with a check of its own. Nor do
+evaluations, paper accounts, the owner's re-check and the scoring of a benchmark.
 
 How a registered score orders the single stocks (`KeptOrders`, in stock_orders/) is kept by the same rules, since every new
 one is compared with it: on every tenth session, the place of each stock in steps of 1/250 and no ID.
@@ -46,6 +47,7 @@ import numpy as np
 import pyarrow as pa
 
 from .. import runtimes
+from .. import stock_ranking as measuring
 from ..cache import dir_size
 from ..curated import load_index_document
 from ..runner import ENGINE_SIDE, SANDBOX_FILES, JobData, RunnerError, _contents
@@ -70,7 +72,7 @@ SERIES = ("series", "series_names")     # of JobData: each signal is given its o
 SEAL = 32                 # bytes of the checksum a file begins with
 VARIES = {"now", "today", "utcnow", "random", "sample", "samples"}     # how allowed code reaches the clock or chance
 # the engine's code between the tables and the sandbox, by content. Read once, like the rest of the code
-ENGINE = [ENGINE_SIDE, SANDBOX_FILES, _contents(Path(__file__), Path(__file__).parent.parent / "stock_groups.py")]
+ENGINE = [ENGINE_SIDE, SANDBOX_FILES, _contents(Path(__file__), Path(__file__).parent.parent / "stock_groups.py", Path(measuring.__file__))]
 # and for a stock group: what draws the cut-offs of its look-ahead check, and what reads the table and fills the panels
 GROUPS_ENGINE = [_contents(Path(__file__).parent.parent / "lookahead.py"), f"numpy {np.__version__}", f"pyarrow {pa.__version__}"]
 

@@ -230,6 +230,95 @@ def test_only_stocks_that_cost_and_trade_enough_take_part(lake):
     assert part[38, 3] and not part[39, 3]                                    # ten of the last twenty sessions are no more than half
 
 
+# ---------- the daily return of the best stocks ----------
+
+ANY = {**RULES, "least_close": 0.0, "least_traded_value": 0.0, "least_stocks": 30}
+
+
+def daily_returns(storage, scores, *held):
+    daily = ranking.DailyReturns(len(scores.keys), held, ANY)
+    labels = [str(d) for d in scores.keys.astype("datetime64[D]")]
+    ranking.measure(storage, load_index_document(storage)[1], scores, [f"return_{max(held)}"], ANY, labels, daily=daily, samples=20)
+    return {h: daily.table(h) for h in held}
+
+
+def broken(rows, there):
+    """Dividends, doubtful returns, missing sessions, and stocks that fall and are gone, or come back."""
+    rng = np.random.default_rng(1)
+    rows["dividend"] = np.where(rng.random(rows.shape) < 0.01, 0.02, 0)
+    rows["reason"][1:][rng.random((len(rows) - 1, rows.shape[1])) < 0.01] = stock_table.REASONS.index("suspected_split")
+    there &= rng.random(there.shape) > 0.02
+    rows["close_return"][240:260, :6] = np.expm1(-0.05)
+    there[260:, :3] = False
+    there[260:263, 3:6] = False
+
+
+def test_one_days_picks_earn_what_the_measurement_says_they_do(lake):
+    days = sessions(1)[:120]
+    truth = made_up(lake, days, 45, 4, change=lambda rows, there: rows["dividend"].__setitem__(slice(None), 0.001))
+    values = np.full((len(days), 45), np.nan)
+    values[60] = np.random.default_rng(3).normal(size=45)
+    scores = scored(lake, days, truth, values)
+    b = block(lake, days, truth, 20)
+    order = np.argsort(truth["ids"])
+    for h in (3, 20):
+        table = daily_returns(lake, scores, h)[h]
+        assert np.isfinite(table).all(axis=1).nonzero()[0].tolist() == list(range(61, 60 + h + 2))
+        earned, best = ranking._returns(b, h, 0.30)[0][60], np.argsort(-values[60, order])
+        assert np.nanprod(1 + table, axis=0) - 1 == pytest.approx([*(earned[best[:k]].mean() for k in (5, 10, 20, 30)), earned.mean()])
+
+
+def test_the_daily_returns_are_those_of_the_parts_in_hand_and_never_know_what_comes_later(lake):
+    days = sessions(2)
+    truth = made_up(lake, days, 45, 6, change=broken)
+    values = persistent(np.random.default_rng(2), (len(days), 45), 0.9)
+    values[300] = np.nan                                                      # no picks on this day
+    kept, rows = broken_there(days, truth), truth["rows"]
+    scores = scored(lake, days, truth, np.where(kept, values, np.nan))
+    held = daily_returns(lake, scores, 3, 5)
+
+    # the same by hand, one stock after another
+    sound = kept & (rows["reason"] == 0) & np.isfinite(rows["close_return"])
+    change, day, night, paid = (rows[f].astype(float) for f in ("close_return", "intraday_return", "overnight_return", "dividend"))
+    size = np.cumsum(np.where(sound, np.log1p(np.where(sound, change + paid, 0)), 0), axis=0)
+
+    def worth(t, i, h, d):
+        """One dollar put into stock i at the open after day t, at the close of day d (at the open of the day it is sold)."""
+        out = 1 + day[t + 1, i]
+        for e in range(t + 2, d + 1):
+            if sound[e, i]:
+                out *= 1 + (night if e == t + h + 1 else change)[e, i] + paid[e, i]
+        if not kept[d, i]:
+            last = max(e for e in range(d) if kept[e, i])
+            if size[last, i] - (size[last - 63, i] if last >= 63 else 0) < np.log(0.5):
+                out *= 0.7
+        return out
+
+    order = np.argsort(truth["ids"])                                          # equal scores never happen here
+    for h in (3, 5):
+        for d in (12, 150, 259, 260, 261, 264, 265, 268, 301, 305, 400, len(days) - 1):
+            gains = []
+            for t in range(max(10, d - h - 1), d):
+                stocks = [i for i in order if kept[t, i] and sound[t + 1, i] and np.isfinite(values[t, i])]
+                if len(stocks) < 30:
+                    continue
+                stocks.sort(key=lambda i: -values[t, i])
+                now, before = (np.array([worth(t, i, h, e) if e > t else 1.0 for i in stocks]) for e in (d, d - 1))
+                gains.append([now[:k].mean() / before[:k].mean() - 1 for k in (5, 10, 20, 30, None)])
+            assert held[h][d] == pytest.approx(np.mean(gains, axis=0), abs=1e-6), (h, d)
+
+    for end in (262, 400):                                                    # the same numbers with the later days not there
+        short = ranking.Scores(scores.keys[:end], scores.values[:end], [(a, min(b, end), ids) for a, b, ids in scores.blocks if a < end])
+        for h, table in daily_returns(lake, short, 3, 5).items():
+            assert np.allclose(table, held[h][:end], rtol=0, atol=1e-12, equal_nan=True)
+
+
+def broken_there(days, truth):
+    there = np.arange(len(days))[:, None] < truth["last"]
+    broken(truth["rows"].copy(), there)
+    return there
+
+
 # ---------- the order, and how sure it is ----------
 
 def test_gaps_keep_their_place_in_the_range_and_without_one_nothing_changes():
@@ -291,7 +380,8 @@ def test_two_scores_are_alike_by_the_order_they_give(lake):
 
 
 def test_the_rules_are_checked():
-    assert ranking.check_rules(None) == RULES and ranking.check_rules({"least_close": 3}) == {**RULES, "least_close": 3.0}
+    assert ranking.check_rules(None) == ranking.check_rules(False) == {}
+    assert ranking.check_rules(True) == ranking.check_rules({}) == RULES and ranking.check_rules({"least_close": 3}) == {**RULES, "least_close": 3.0}
     for bad in (3, {"least": 3}, {"least_stocks": 20}, {"least_stocks": 50.0}, {"vanished_loss": 1.5}, {"least_close": True}):
         with pytest.raises(ValueError):
             ranking.check_rules(bad)

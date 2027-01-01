@@ -11,6 +11,9 @@ stocks that take part, and its mean over the days that count.
 
 One calendar year of days is measured at a time, with the year before for what a stock usually does and
 the sessions after for what it did next.
+
+The best stocks by a score, and all that took part, can also be read as a series of one daily return (`DailyReturns`).
+Such a series is defined like that of a stock group and worked out again in the same places (engine/stock_groups.py).
 """
 from __future__ import annotations
 
@@ -24,20 +27,21 @@ import pyarrow.parquet as pq
 
 from .curated import load_index_document
 from .groups import _mean, daily_correlations, daily_terms, date_range
-from .lookahead import choose_cutoffs
+from .lookahead import choose_cutoffs, test_bands
 from .measure import BOOTSTRAP_SAMPLES, BOOTSTRAP_SEED, MIN_BLOCK, MIN_PERIOD_BARS, _sign, period_labels, windows_apart
 from .sandbox.later import centred_ranks
 from .sandbox.stock_groups import SCORES, Program
 from .stock_groups import GroupError, Panels
 from .stock_table import DATASET
 from .stops import is_limit, stopped
-from .util import sha256_hex
+from .util import canonical_json, sha256_hex
 
 KINDS = ("return", "volatility", "volume")
 HORIZONS = (3, 5, 10, 20, 40, 60)
 OUTCOMES = tuple(f"{kind}_{h}" for kind in KINDS for h in HORIZONS)
 BEST = (5, 10, 20, 30)
 PICKS = BEST[-1]
+SERIES = (*(f"best_{k}" for k in BEST), "all")       # whose daily return can be read
 TOP = 10                                 # the best single picks whose share of the gain is given
 YEAR = 252
 LEVELS = (1, 2, 5, 10, 20, 40, 100, 250) # a stock's own past volatility or volume is taken over each of these
@@ -98,6 +102,7 @@ class Scores:
     keys: np.ndarray
     values: np.ndarray
     blocks: list                          # (first day, day after the last, the ID of each column)
+    last: int | None = None               # the last day with a stock on it
 
     def table(self, days: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """(IDs, the scores of these days with one column for each ID)."""
@@ -129,7 +134,7 @@ def compute_scores(storage, index_sha256, runner, tag, keys, code, edges) -> tup
             holds[start:end, :len(ids)] = True
         if np.isinf(values).any() or np.isfinite(values[~holds]).any():
             raise GroupError()
-        return Scores(keys, values, panels.columns), {"seed": seed, "cutoffs": cuts}
+        return Scores(keys, values, panels.columns, panels.last), {"seed": seed, "cutoffs": cuts}
     except Exception as exc:
         raise GroupError(stopped(exc)) from None
 
@@ -331,6 +336,98 @@ def _beyond_own_past(block: _Block, kind: str, h: int, part):
     return left, {"rows_missing_or_flagged": inside & ~have, "too_short_a_past": have & ~known}
 
 
+# ---------- the daily return of the best stocks ----------
+
+class DailyReturns:
+    """What the stocks at the top earned each day, and all that took part: one number a day for each of SERIES and each
+    number of sessions in `held`, known at that day's close.
+
+    The stocks picked by a day's scores are bought in equal parts at the next open and sold at the open `h` sessions
+    later, as in `_returns`. So the picks of up to `h` days are in hand side by side, and a day's number is the mean of what
+    each of these gained from the close before (the newest from its open, and the oldest up to its last one). A day without
+    picks in hand has none.
+
+    `_returns` may look ahead, and this may not. Only the first day itself leaves a pick out: a stock that does not
+    trade at its open, or whose return that day is doubtful. A doubtful return later counts as no change. A stock that had lost more than
+    half and is not seen on a day is worth `vanished_loss` less from then on, and its last price again if it comes back."""
+
+    def __init__(self, days: int, held, rules: dict):
+        self.held, self.rules = sorted(set(held)), rules
+        self.total, self.parts = {h: np.zeros((days, len(SERIES))) for h in self.held}, {h: np.zeros(days) for h in self.held}
+
+    def table(self, h: int) -> np.ndarray:
+        """Days by SERIES."""
+        with np.errstate(all="ignore"):
+            return np.where(self.parts[h][:, None] > 0, self.total[h] / self.parts[h][:, None], np.nan)
+
+    def add(self, block: _Block, start: int, score, part) -> None:
+        rows, t, size = block.rows, int(block.t[0]), len(block.present)
+        n = min(len(score), size - t - 1)                            # the days with a next one
+        if n <= 0:
+            return
+        opened = block.sound & np.isfinite(rows["intraday_return"])
+        bought = part[:n] & np.isfinite(score[:n]) & opened[t + 1:t + 1 + n]
+        bought &= bought.sum(axis=1, keepdims=True) >= self.rules["least_stocks"]
+        count = bought.sum(axis=1)
+        picks = np.argsort(np.where(bought, -score[:n], np.inf), axis=1, kind="stable")[:, :PICKS]
+
+        with np.errstate(all="ignore"):
+            first = np.where(opened, 1 + rows["intraday_return"], 1.0)
+            last = 1 + rows["overnight_return"] + np.nan_to_num(rows["dividend"])
+        last = np.where(block.sound & np.isfinite(last), last, 1.0)
+        grown, worth_if_gone = np.exp(block.log), self._worth_if_gone(block)
+
+        def value(worth, m):
+            best = np.cumsum(np.take_along_axis(worth, picks[:m], axis=1), axis=1)[:, np.array(BEST) - 1] / BEST
+            return np.column_stack([best, worth.sum(axis=1) / np.maximum(count[:m], 1)])
+
+        worth, before = bought.astype(float), np.ones((n, len(SERIES)))
+        for j in range(1, self.held[-1] + 2):
+            m = min(n, size - t - j)
+            if m <= 0:
+                break
+            now, which = slice(t + j, t + j + m), np.flatnonzero(count[:m])
+            if j - 1 in self.held:                                   # sold at this open
+                sold = value(worth[:m] * last[now] * worth_if_gone[now], m)
+                self._take(j - 1, start + j + which, sold[which] / before[which])
+            worth[:m] *= (first if j == 1 else grown)[now]
+            after = value(worth[:m] * worth_if_gone[now], m)
+            for h in self.held:
+                if j <= h:
+                    self._take(h, start + j + which, after[which] / before[which])
+            before[:m] = after
+
+    def _take(self, h, days, grew):
+        self.total[h][days] += grew - 1
+        self.parts[h][days] += 1
+
+    def _worth_if_gone(self, block):
+        """1, or what is left of the last price on a day that a fallen stock is not seen."""
+        rows = np.arange(len(block.present))
+        fell = block.moved[rows + 1] - block.moved[np.maximum(rows + 1 - FALL, 0)] < np.log(0.5)
+        seen = np.maximum.accumulate(np.where(block.present, rows[:, None], 0), axis=0)
+        return np.where(~block.present & np.take_along_axis(fell, seen, axis=0), 1 - self.rules["vanished_loss"], 1.0)
+
+
+def score_name(code: str, rules: dict) -> str:
+    return "SG." + sha256_hex(canonical_json({"code": code, "rules": rules}))[:20].upper()
+
+
+def series_name(definition: dict) -> str:
+    return f"{score_name(definition['code'], definition['rules'])}.{definition['sessions_held']}.{definition['stocks']}"
+
+
+def daily_return(storage, index_sha256, runner, tag, keys, definition, bands) -> tuple[np.ndarray, int | None, dict]:
+    """(one series worked out again from its definition, the last day with a stock on it, the record of its look-ahead check)."""
+    scores, screen = compute_scores(storage, index_sha256, runner, tag, keys, definition["code"], test_bands(bands))
+    index, h = load_index_document(storage)[0], definition["sessions_held"]
+    daily = DailyReturns(len(keys), [h], definition["rules"])
+    for start, _, _, score, block, part in _blocks(storage, index, scores, definition["rules"], h):
+        daily.add(block, start, score, part)
+        del block                                                    # before the next year is read
+    return daily.table(h)[:, SERIES.index(definition["stocks"])], scores.last, screen
+
+
 # ---------- one day's figures ----------
 
 def _mean_of(x, which):
@@ -403,15 +500,9 @@ class _Days:
 
 # ---------- all of it ----------
 
-def measure(storage, index_sha256, scores: Scores, outcomes, rules, labels, calendar=True, when=None, first=0,
-            seed: int = BOOTSTRAP_SEED, samples: int = BOOTSTRAP_SAMPLES) -> dict[str, dict]:
-    """{outcome: its figures} for the days from `first` on. `when`: one value per session, 1 for the days that count, 0 for
-    the others; a day without a value is in neither."""
-    index, digest = load_index_document(storage)
-    if digest != index_sha256:
-        raise ValueError("the store changed")
-    n, longest = len(scores.keys), max(spec(o)[1] for o in outcomes)
-    days = {o: _Days(n, spec(o)[0] == "return") for o in outcomes}
+def _blocks(storage, index, scores: Scores, rules, longest, first=0):
+    """Each year of days that ends after `first`: (its first day, the day after its last, the IDs, their scores, the
+    stocks' own rows, who takes part). The columns stand in the order of the IDs."""
     years = _Years(storage, index, scores.keys, np.unique(np.concatenate([b[2] for b in scores.blocks])))
     for start, end, ids in scores.blocks:
         if end <= first:
@@ -419,7 +510,22 @@ def measure(storage, index_sha256, scores: Scores, outcomes, rules, labels, cale
         order = np.argsort(ids)
         ids, score = ids[order], scores.values[start:end, order]
         block = _Block(years, start, end, ids, np.isfinite(score), longest)
-        part = block.eligible(rules)
+        yield start, end, ids, score, block, block.eligible(rules)
+        del block
+
+
+def measure(storage, index_sha256, scores: Scores, outcomes, rules, labels, calendar=True, when=None, first=0,
+            seed: int = BOOTSTRAP_SEED, samples: int = BOOTSTRAP_SAMPLES, daily: DailyReturns | None = None) -> dict[str, dict]:
+    """{outcome: its figures} for the days from `first` on. `when`: one value per session, 1 for the days that count, 0 for
+    the others; a day without a value is in neither. `daily` is filled on the way, from the days of the same years."""
+    index, digest = load_index_document(storage)
+    if digest != index_sha256:
+        raise ValueError("the store changed")
+    n, longest = len(scores.keys), max(spec(o)[1] for o in outcomes)
+    days = {o: _Days(n, spec(o)[0] == "return") for o in outcomes}
+    for start, end, ids, score, block, part in _blocks(storage, index, scores, rules, longest, first):
+        if daily:
+            daily.add(block, start, score, part)
         beta, volatility = block.market()
         for outcome in outcomes:
             kind, h = spec(outcome)

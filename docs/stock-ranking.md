@@ -29,7 +29,21 @@ In place of `true` the setting can change who takes part. It is frozen in the ru
 
 **How far a stock moves with the market** is estimated from its last 252 sessions against the plain average of the sample, and pulled towards 1 by as much as the day's estimates differ by chance. The return without that movement is given beside the plain one. In rising years a score that only picks stocks that move a lot looks good in the one and not in the other.
 
-The reply also holds the mean outcome by fifths of the score and for the best 5, 10, 20 and 30 stocks, how much of the best 30 changes, the share of their gain that comes from ten picks, and every year by itself. `list_universe` says in a line what each figure is.
+The reply further holds the mean outcome by fifths of the score and for the best 5, 10, 20 and 30 stocks, how much of the best 30 changes, the share of their gain that comes from ten picks, and every year by itself. `list_universe` says in a line what each figure is.
+
+## The best stocks as a daily series
+
+The reply also holds references, five for each number of sessions that was asked for: the daily return of the best 5, 10, 20 and 30 stocks by this score, and of all that took part. They look like `SG.(20 characters).5.best_10` and are read like the reference of a [stock group](series.md#stock-groups), with `data.ref("ID")` in the code of `explore`, `chart`, `test_signal` and the `when` of a later `rank_stocks`, or as a series of `chart`. `list_universe` lists those of the session.
+
+- **What a day's number is.** Each day's picks are bought in equal parts at the next open and sold at the open that many sessions later, as in the measurement. So with five sessions, the picks of five days are in hand side by side. The number is the mean, over these, of what each has gained since the close before: the newest since its open, the one that is sold up to that last open. Dividends are in it.
+- **Known at that day's close.** The measurement may look ahead to leave a stock out, and this may not. Of the picks, only those are left out which do not trade at the next open, or whose return that day is flagged. The next best take their place. A flagged return later counts as no change. A stock that had lost more than half and is not seen on a day is worth 30% less from then on, and its last price again if it does come back.
+- **Every day.** Picks are made on all days, whatever `when` says. A day on which fewer stocks than `least_stocks` can be bought makes none, and a day without any picks in hand has no number.
+- **On new days** dividends are missing until the table is built again, as in the measurement, and the values then change a little. Paper accounts note that as a revision.
+- **One number a day**, over at least five stocks. Stocks, counts and IDs stay in the engine.
+
+A signal on a fund can read such a series in `test_signal`, and is then an ordinary signal. Its card holds the definition (both formulas, the settings above, the sessions and which stocks), and the series is worked out again from that on the unseen years, for a developer, in an evaluation and on paper, in the same place as stock groups. It keeps to the same look-ahead check.
+
+For ten years with 1,500 members a year, the series add 1.5 to 2.5 seconds to a call. They are kept like those of stock groups, in the same folder and under the same limit: five files of 21 KB for each number of sessions. Reading kept ones takes about a second, and working one out again about 12.
 
 ## From a test to a signal
 

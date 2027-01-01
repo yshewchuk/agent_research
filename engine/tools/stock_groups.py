@@ -8,6 +8,7 @@ import re
 import numpy as np
 
 from .. import stock_groups
+from .. import stock_ranking as measuring
 from ..runner import series_named, text_constants
 from ..sandbox.stock_groups import COMBINE, FIELDS, MAX_CODE, MAX_HISTORY, Program
 from ..series import SAME_DAY
@@ -29,7 +30,7 @@ DESCRIPTION = (
     'explore, chart and test_signal, or plot it in chart with {"series": [{"ref": "ID"}]}. '
     'Each version run counts one trial.'
 )
-REF = re.compile(r"SG\.[0-9A-F]{20}")            # as engine/stock_groups.py's `name_of` writes it
+REF = re.compile(r"SG\.[0-9A-F]{20}(\.\d+\.\w+)?")            # as engine/stock_groups.py's `name_of` writes it
 SCHEMA = {
     "type": "object", "additionalProperties": False, "required": ["code", "combine"],
     "properties": {
@@ -57,16 +58,34 @@ def interface(ctx):
         "missing": ("A day below the minimum contributors is missing. Weighted means also need that many "
                     "effective contributors, computed as (sum of weights)² / sum of squared weights."),
         "known": SAME_DAY,
-        "saved_refs": list(saved(ctx)),
+        "saved_refs": [ref for ref, t in saved(ctx).items() if t["tool"] == "stock_group"],
     }
 
 
 def saved(ctx):
-    """Only successful trials from this finder run can supply a new reference."""
-    if not ctx.record.get("stock_groups"):
+    """{ref: its trial}. Only successful trials from this finder run can supply a new reference: one from stock_group, and from
+    rank_stocks those of the daily returns of the best stocks by its score (`of_a_score`)."""
+    if not (ctx.record.get("stock_groups") or ctx.record.get("stock_ranking")):
         return {}
-    return {t["ref"]: t for t in ctx.ledger.trials(ctx.run_id)
-            if t["tool"] == "stock_group" and t["status"] == "ok"}
+    found = {}
+    for t in ctx.ledger.trials(ctx.run_id):
+        if t["status"] == "ok" and t["tool"] == "stock_group":
+            found[t["ref"]] = t
+        elif t["status"] == "ok" and t["tool"] == "rank_stocks":
+            found.update(dict.fromkeys((ref for refs in of_a_score(t["ref"], t["outcomes"]).values() for ref in refs), t))
+    return found
+
+
+def of_a_score(ref: str, outcomes: list[str]) -> dict[int, list[str]]:
+    """{sessions held: the refs of the best stocks and of all}, for the sessions of these outcomes."""
+    return {h: [f"{ref}.{h}.{which}" for which in measuring.SERIES] for h in sorted({measuring.spec(o)[1] for o in outcomes})}
+
+
+def definition_of(ref: str, trial: dict, code: str) -> dict:
+    if trial["tool"] == "stock_group":
+        return {"code": code, "combine": trial["combine"], "minimum": trial["minimum"]}
+    _, _, held, stocks = ref.split(".")
+    return {"code": code, "rules": trial["rules"], "sessions_held": int(held), "stocks": stocks}
 
 
 def definitions(ctx, code=None, names=()):
@@ -76,11 +95,12 @@ def definitions(ctx, code=None, names=()):
     if code is not None:
         names = series_named(code, trials)
         unknown = sorted(c for c in text_constants(code) if REF.fullmatch(c) and c not in trials)
-        if unknown and ctx.record.get("stock_groups"):
-            raise Rejected("input", f"no stock_group call of this run returned {unknown[0]!r}; list_universe gives the "
-                                    "refs this run can read, under stock_group.saved_refs")
-    return {name: {"code": ctx.ledger.read_code(t["code_sha256"]), "combine": t["combine"],
-                   "minimum": t["minimum"]} for name in names if (t := trials.get(name))}
+        if unknown:
+            tools = [name for name, on in (("stock_group", "stock_groups"), ("rank_stocks", "stock_ranking")) if ctx.record.get(on)]
+            if tools:
+                raise Rejected("input", f"no {' or '.join(tools)} call of this run returned {unknown[0]!r}; list_universe gives the "
+                                        f"refs this run can read, under {' and '.join(f'{t}.saved_refs' for t in tools)}")
+    return {name: definition_of(name, t, ctx.ledger.read_code(t["code_sha256"])) for name in names if (t := trials.get(name))}
 
 
 def stock_group(ctx, args):

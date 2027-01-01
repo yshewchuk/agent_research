@@ -26,8 +26,17 @@ from .util import canonical_json, sha256_hex
 
 
 def name_of(definition: dict) -> str:
-    """Identify the code, combination and floor together, across runs."""
+    """Identify the code, combination and floor together, across runs. A definition that names `stocks` is the daily return
+    of the best ones by a score (engine/stock_ranking.py)."""
+    if "stocks" in definition:
+        return _of_a_score().series_name(definition)
     return "SG." + sha256_hex(canonical_json(definition))[:20].upper()
+
+
+def _of_a_score():
+    from . import stock_ranking              # here: it builds on this module
+
+    return stock_ranking
 
 
 def available(index: dict, cap: str) -> bool:
@@ -143,6 +152,9 @@ class GroupError(ValueError):
 def compute(storage, index_sha256, runner, tag, keys, definition, bands):
     """Return the daily array, masked row count, last observation and private screen record."""
     try:
+        if "stocks" in definition:
+            daily, last, screen = _of_a_score().daily_return(storage, index_sha256, runner, tag, keys, definition, bands)
+            return daily, 0, last, screen
         index, digest = load_index_document(storage)
         if digest != index_sha256:
             raise GroupError()

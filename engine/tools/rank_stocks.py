@@ -24,7 +24,7 @@ from ..stock_groups import GroupError
 from ..storage import open_storage
 from . import stock_groups
 from .common import Inputs, Rejected, Reply, json_safe, no_later, static_check
-from .kept_values import KeptOrders, KeptValues
+from .kept_values import KeptGroups, KeptOrders, KeptValues
 from .signals import (COMPARED_STATUSES, READ_LATER_DATA, READ_LATER_MESSAGE, UNSEEN_BANDS, ask_about_pages, declared_origin,
                       enough_windows, held_back_discount, read_besides_bars, unseen_note)
 
@@ -42,6 +42,9 @@ DESCRIPTION = (
     "outcomes: what each stock does next, over 3, 5, 10, 20, 40 or 60 sessions. A return runs from the open after the day to "
     "the open that many sessions later, with dividends. Volatility and volume are measured against what the stock's own past "
     "leads one to expect, so a score has to say more than that. Each outcome counts one trial.\n"
+    "The reply also gives refs of series: the daily return of the best stocks by your score, and of all that took part. Read one "
+    'with data.ref("ID"), the literal ID written out, in the code of explore, chart, test_signal and when, or plot it in chart with '
+    '{"series": [{"ref": "ID"}]}.\n'
     "list_universe gives the columns, the operations and what each figure is, under rank_stocks."
 )
 SCHEMA = {
@@ -78,6 +81,11 @@ FIGURES = {
                  "vanished_after_a_fall: of these, the ones that had lost more than half and lose a further part",
     "other_days": "with when: the same figures for the days you did not choose",
 }
+DAILY = ("for each number of sessions: refs of five series, of the best 5, 10, 20 and 30 stocks and of all that took part. Each day's picks "
+         "are bought in equal parts at the next open and held that many sessions, so the picks of several days are in hand side by side. "
+         "A day's number is what they return from the close before to that day's close, dividends included, as a fraction. Stocks are "
+         "picked every day, whatever `when` says. saved_refs has the scores of this session with their numbers of sessions: a ref is "
+         f"score.sessions.stocks, where stocks is one of {', '.join(measuring.SERIES)}.")
 
 
 def interface(ctx: RunContext) -> dict:
@@ -97,8 +105,19 @@ def interface(ctx: RunContext) -> dict:
             "volume": "the same for the shares traded"},
         "vanished": (f"A stock that had lost more than half over its last {measuring.FALL} sessions and is not seen again loses another "
                      f"{rules['vanished_loss']:.0%} on top of its last price."),
-        "figures": FIGURES, "known": base["known"],
+        "figures": FIGURES, "daily_returns": DAILY, "known": base["known"],
+        "saved_refs": _saved_refs(ctx),
     }
+
+
+def _saved_refs(ctx: RunContext) -> dict[str, list[int]]:
+    """{what the refs of one score begin with: the numbers of sessions there are refs for}"""
+    found: dict[str, list[int]] = {}
+    for ref, trial in stock_groups.saved(ctx).items():
+        if trial["tool"] == "rank_stocks" and ref.endswith(f".{measuring.SERIES[-1]}"):
+            score, held, _ = ref.rsplit(".", 2)
+            found.setdefault(score, []).append(int(held))
+    return found
 
 
 # ---------- the days that count ----------
@@ -147,11 +166,12 @@ def _index(ctx: RunContext) -> str:
     return ctx.record["measured_with"]["store_index_sha256"]
 
 
-def _measured(ctx: RunContext, market, scores, outcomes, rules, when=None, start=0, first=0) -> dict:
+def _measured(ctx: RunContext, market, scores, outcomes, rules, when=None, start=0, first=0, daily=None) -> dict:
     """`start`: the session of `market` that the scores begin with."""
     labels = [market.label(i) for i in range(start, len(market))]
     return json_safe(measuring.measure(open_storage(ctx.inst), _index(ctx), scores, outcomes, rules, labels, when=when, first=first,
-                                     seed=ctx.settings["bootstrap_seed"], samples=ctx.settings["bootstrap_samples"]))
+                                     seed=ctx.settings["bootstrap_seed"], samples=ctx.settings["bootstrap_samples"],
+                                     daily=daily))
 
 
 # ---------- rank_stocks ----------
@@ -204,9 +224,14 @@ def rank_stocks(ctx: RunContext, args: dict) -> Reply:
         return Reply(status="error", error=e.error, code=code, record=record)
     except GroupError:
         return _not_computed(code, record)
-    figures = _measured(ctx, ctx.market, scores, outcomes, rules, chosen)
+    record["ref"] = measuring.score_name(code, rules)
+    refs = stock_groups.of_a_score(record["ref"], outcomes)
+    daily = measuring.DailyReturns(len(ctx.market), refs, rules)
+    figures = _measured(ctx, ctx.market, scores, outcomes, rules, chosen, daily=daily)
+    _keep(ctx, code, rules, daily)
     record["figures"] = figures
-    result = {"outcomes": shortened(figures), "trials_counted": len(outcomes)}
+    result = {"outcomes": shortened(figures), "daily_returns": {f"held {h} sessions": of for h, of in refs.items()},
+              "trials_counted": len(outcomes)}
     if read:
         result["series_read"] = read
     floor = ctx.settings["min_independent_windows"]
@@ -214,6 +239,14 @@ def rank_stocks(ctx: RunContext, args: dict) -> Reply:
         result["registration"] = {"min_independent_windows": floor,
                                   "enough": {o: m["independent_observations"] >= floor for o, m in figures.items()}}
     return Reply(result=result, trials=len(outcomes), code=code, record=record)
+
+
+def _keep(ctx: RunContext, code: str, rules: dict, daily) -> None:
+    """The daily returns, for the calls that read them: worked out from these scores, which passed their look-ahead check."""
+    kept = KeptGroups(ctx, ctx.market.keys)
+    for h in daily.held:
+        for stocks, values in zip(measuring.SERIES, daily.table(h).T):
+            kept.write({"code": code, "rules": rules, "sessions_held": h, "stocks": stocks}, values)
 
 
 def _not_computed(code: str, record: dict) -> Reply:

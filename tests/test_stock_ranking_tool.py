@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 import yaml
 
-from engine import lookahead, tools
+from engine import evaluation, lookahead, tools
 from engine import stock_ranking
 from engine.agents import agent_tool_names
 from engine.agents.launcher import _ledger_view, signals_registered
@@ -17,9 +17,10 @@ from engine.curated import load_index
 from engine.handoff import handoff
 from engine.instance import init_instance
 from engine.ledger import Ledger, LedgerError
-from engine.runs import check_settings, end_run, start_run
+from engine.runs import check_settings, end_run, open_run, start_run
 from engine.stock_ranking import RULES, available
 from engine.storage import open_storage
+from engine.tools.signals import values_of
 from engine.util import pretty_json
 from tests.stock_panels import made_up
 from tests.stores import set_config, write_store
@@ -189,6 +190,72 @@ def test_from_a_test_to_a_card_that_only_sessions_with_the_tool_meet(tmp_path, m
     handoff(inst, run, None)
     page = "".join(f.read_text() for f in inst.reports_dir.rglob("*") if f.is_file())
     assert "stock_signals/stk-0001/card.json" in page and "def when(data)" in page and "def score(s)" in page
+
+
+@needs_sandbox
+def test_what_the_best_stocks_returned_is_read_by_reference_from_the_first_look_to_a_strategy(tmp_path, monkeypatch):
+    monkeypatch.setattr(lookahead, "MAX_PARALLEL", 2)
+    inst = instance(tmp_path / "inst")
+    ledger, run = Ledger(inst.ledger_dir), start(inst)["id"]
+    ranked = tools.call_tool(inst, run, "rank_stocks", {"code": CODE, "when": WHEN, "outcomes": ["return_5", "volume_5", "return_3"]})
+    refs = ranked["result"]["daily_returns"]
+    assert list(refs) == ["held 3 sessions", "held 5 sessions"] and [len(of) for of in refs.values()] == [5, 5]
+    best, everyone = refs["held 5 sessions"][0], refs["held 5 sessions"][-1]
+    score = best.removesuffix(".5.best_5")
+    assert everyone == f"{score}.5.all" and ledger.find_trial(ranked["trial_id"])["ref"] == score
+    about = tools.list_universe(inst, run)["result"]
+    assert about["rank_stocks"]["saved_refs"] == {score: [3, 5]} and "stock_group" not in about
+
+    def told(name, **args):
+        doc = tools.call_tool(inst, run, name, args)
+        assert doc["status"] == "ok", doc
+        return doc["result"]
+
+    look = f"""def explore(data):
+    best, everyone = data.ref("{best}"), data.ref("{everyone}")
+    return {{"days": int(best.count()), "first": float(best.dropna().iloc[0]), "more": float((best - everyone).mean())}}
+"""
+    table = told("explore", code=look)["table"]
+    shown = {row: cells[0] for row, cells in zip(table["index"], table["rows"])}
+    assert shown["days"] > 300 and shown["more"] > 0.0005                       # `when` leaves no day out
+    assert told("chart", series=[{"ref": best}, {"ref": everyone}])["series"][0]["points"] == shown["days"]
+    files = list((inst.cache_dir / "stock_group_series").iterdir())
+    assert len(files) == 10
+    for f in files:
+        f.unlink()                                                              # and worked out again it is the same
+    again = told("explore", code=look)["table"]["rows"]
+    assert np.allclose([row[0] for row in again], [row[0] for row in table["rows"]], rtol=1e-6)
+
+    # on which days the next order counts
+    strong = f"def when(data):\n    return data.ref('{best}').rolling(20).sum() > data.ref('{everyone}').rolling(20).sum()\n"
+    later = told("rank_stocks", code=CODE, when=strong, outcomes=["return_5"])
+    assert sorted(later["series_read"]) == sorted([best, everyone]) and later["outcomes"]["return_5"]["days_chosen"] > 50
+    trial = ledger.trials(run)[-1]
+    made = told("register_signal", trial_id=trial["id"], **TEXTS)
+    card = ledger.read_stock_signal(made["signal_id"])
+    assert card["stock_groups"][best] == {"code": CODE, "rules": {**RULES, "least_stocks": 40}, "sessions_held": 5, "stocks": "best_5"}
+    assert card["unseen"]["measurements"]["days_chosen"] > 20
+    for wrong in (f"{score}.10.best_5", "SG." + "0" * 20, f"{score}.5.best_7"):
+        doc = tools.call_tool(inst, run, "explore", {"code": f"def explore(data): return {{'n': int(data.ref('{wrong}').count())}}"})
+        assert doc["status"] == "rejected" and "no rank_stocks call of this run returned" in doc["rejection"]["message"], doc
+
+    # a signal on a fund that reads it is an ordinary one, and is worked out again wherever it is used
+    code = f'def signal(data): return data.ref("{best}").rolling(5).sum()'
+    test = tools.call_tool(inst, run, "test_signal", {"code": code, "outcome": {"kind": "forward_return", "symbol": "SPY", "horizon": 3}})
+    assert test["status"] == "ok" and test["result"]["series_read"] == [best], test
+    sid = told("register_signal", trial_id=test["trial_id"], **TEXTS)["signal_id"]
+    assert sid.startswith("sig-") and "unavailable" not in ledger.read_signal(sid)["unseen"]
+    end_run(inst, run)
+
+    dev = open_run(inst, start(inst, "developer")["id"])
+    before = values_of(dev, [sid])[sid]
+    assert len(before) == CAP and np.isfinite(before[60:]).all()
+    storage = open_storage(inst)
+    loaded = evaluation._load(inst, storage, "curated", DAYS[-1])
+    prepared, last = evaluation.signal_data(ledger, {sid: code}, loaded, storage, dev.runner, "later")
+    assert last == prepared.market().keys[-1]
+    after = evaluation._signal_values(dev.runner, {sid: code}, prepared, "later")[sid]
+    assert np.allclose(before, after[:CAP], rtol=0, atol=1e-12, equal_nan=True) and np.isfinite(after[CAP:]).all()
 
 
 @needs_sandbox
