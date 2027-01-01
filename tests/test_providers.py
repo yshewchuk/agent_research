@@ -326,7 +326,7 @@ def test_a_host_that_says_at_once_gets_the_usual_pauses(session, monkeypatch):
 def test_the_time_to_hand_in_comes_after_the_limit(session):
     run, _, _ = session
     begun = time.monotonic()
-    assert run("stall", max_minutes=0.01, minutes_to_hand_in=0.02)[0] == "time_limit" and time.monotonic() - begun >= 1.8
+    assert run("stall", max_minutes=0.01, minutes_to_hand_in=0.01)[0] == "time_limit" and time.monotonic() - begun >= 1.2
 
 
 @pytest.mark.parametrize("before", [[], [reply(("chart", {}))]])
