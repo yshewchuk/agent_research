@@ -1,4 +1,4 @@
-"""rank_stocks, and registration of what it tested. The measurement is in engine/stock_ranking.py.
+"""rank_stocks, and registration of what it tested. The measurement is in the engine's module of the same name.
 
 One call is one line in the trial log, whatever the number of outcomes, and counts a trial for each. Each outcome can
 be registered by itself. Its card lies apart from the other signals (`Ledger.stock_signals`) and keeps both functions,
@@ -11,7 +11,7 @@ from functools import partial
 
 import numpy as np
 
-from .. import stock_ranking as ranking
+from .. import stock_ranking as measuring
 from ..confirmation import confirmation
 from ..ledger import AlreadyRegistered
 from ..lookahead import equal_bands, registration_bands, run_lookahead_test, same_bars, test_bands
@@ -50,11 +50,11 @@ SCHEMA = {
         "code": {"type": "string", "maxLength": MAX_CODE, "description": "select(s) and score(s) as Python expressions."},
         "when": {"type": "string", "description": "Optional. Code with when(data): a pandas Series over data.days, True on the days that count."},
         "outcomes": {"type": "array", "minItems": 1, "maxItems": MAX_OUTCOMES, "uniqueItems": True,
-                     "items": {"type": "string", "enum": list(ranking.OUTCOMES)}},
+                     "items": {"type": "string", "enum": list(measuring.OUTCOMES)}},
         "note": {"type": "string", "description": "Optional. A short note for the trial log."},
     },
 }
-OUTCOME_FIELD = {"type": "string", "enum": list(ranking.OUTCOMES),
+OUTCOME_FIELD = {"type": "string", "enum": list(measuring.OUTCOMES),
                  "description": "Only for a rank_stocks trial with several outcomes: the one to register."}
 REGISTER_NOTE = " A trial of rank_stocks is registered in the same way, one outcome at a time."
 
@@ -89,13 +89,13 @@ def interface(ctx: RunContext) -> dict:
         "sample_part": base["sample_part"], "flag_reason": base["flag_reason"],
         "expressions": base["expressions"] + " rank(x) compares the members of one day, and is missing for other stocks.",
         "takes_part": (f"a member that select lets through, with a score, a close of at least ${rules['least_close']:g} and a traded "
-                       f"value of at least ${rules['least_traded_value']:,.0f} on more than half of the last {ranking.TRADED} sessions. "
+                       f"value of at least ${rules['least_traded_value']:,.0f} on more than half of the last {measuring.TRADED} sessions. "
                        f"A day needs {rules['least_stocks']} such stocks."),
         "outcomes": {
             "return": "from the next open to the open that many sessions later, with dividends",
             "volatility": "how much more or less the returns vary than the stock's own past volatility, over several lengths, leads one to expect",
             "volume": "the same for the shares traded"},
-        "vanished": (f"A stock that had lost more than half over its last {ranking.FALL} sessions and is not seen again loses another "
+        "vanished": (f"A stock that had lost more than half over its last {measuring.FALL} sessions and is not seen again loses another "
                      f"{rules['vanished_loss']:.0%} on top of its last price."),
         "figures": FIGURES, "known": base["known"],
     }
@@ -140,7 +140,7 @@ class _Failed(Exception):
 
 
 def _scores(ctx: RunContext, runner, code: str, keys, edges):
-    return ranking.compute_scores(open_storage(ctx.inst), _index(ctx), runner, ctx.run_id, keys, code, edges)
+    return measuring.compute_scores(open_storage(ctx.inst), _index(ctx), runner, ctx.run_id, keys, code, edges)
 
 
 def _index(ctx: RunContext) -> str:
@@ -150,7 +150,7 @@ def _index(ctx: RunContext) -> str:
 def _measured(ctx: RunContext, market, scores, outcomes, rules, when=None, start=0, first=0) -> dict:
     """`start`: the session of `market` that the scores begin with."""
     labels = [market.label(i) for i in range(start, len(market))]
-    return json_safe(ranking.measure(open_storage(ctx.inst), _index(ctx), scores, outcomes, rules, labels, when=when, first=first,
+    return json_safe(measuring.measure(open_storage(ctx.inst), _index(ctx), scores, outcomes, rules, labels, when=when, first=first,
                                      seed=ctx.settings["bootstrap_seed"], samples=ctx.settings["bootstrap_samples"]))
 
 
@@ -158,8 +158,8 @@ def _measured(ctx: RunContext, market, scores, outcomes, rules, when=None, start
 
 def _outcomes(given) -> list[str]:
     if not isinstance(given, list) or not 1 <= len(given) <= MAX_OUTCOMES or len(set(map(str, given))) < len(given) or any(
-            o not in ranking.OUTCOMES for o in given):
-        raise Rejected("input", f"outcomes must be a list of 1 to {MAX_OUTCOMES} different ones of: {', '.join(ranking.OUTCOMES)}")
+            o not in measuring.OUTCOMES for o in given):
+        raise Rejected("input", f"outcomes must be a list of 1 to {MAX_OUTCOMES} different ones of: {', '.join(measuring.OUTCOMES)}")
     return given
 
 
@@ -226,13 +226,13 @@ def _not_computed(code: str, record: dict) -> Reply:
 
 def _own_order(ctx: RunContext, scores, code: str) -> np.ndarray:
     """This score's order, kept for the sessions that come to compare theirs with it."""
-    mine = ranking.order(scores)
+    mine = measuring.order(scores)
     KeptOrders(ctx, ctx.market.keys, mine.shape).write(_definition(code), mine)
     return mine
 
 
 def _definition(code: str) -> dict:
-    return {"code": code, **ranking.ORDER}
+    return {"code": code, **measuring.ORDER}
 
 
 class _Earlier:
@@ -261,7 +261,7 @@ class _Earlier:
             when = self.values.values(card, None, _as_signal(card["when"]), (len(ctx.market),))
             if when is None:
                 return None
-        return ranking.alike(self.mine, its, self.when, when)
+        return measuring.alike(self.mine, its, self.when, when)
 
     def compared(self, ledger, outcome_key: str, among=lambda card: True) -> dict:
         """What a card says of the signals registered before it, as `compared_with` in signals.py: a copy orders the same
@@ -299,7 +299,7 @@ def _unseen(ctx: RunContext, trial: dict, code: str, when: str | None, outcome: 
         return unavailable("the store's data after this run's cap could not be prepared")
     market, n = data.market(), len(ctx.market)
     year = scores.blocks[-1][0]
-    start = max(0, year - ranking.YEAR)
+    start = max(0, year - measuring.YEAR)
     bands, record = partial(equal_bands, UNSEEN_BANDS), {"lookahead": {}}
 
     def differs(where: str) -> Rejected:
@@ -338,7 +338,7 @@ def register(ctx: RunContext, trial: dict, label: str | None, origin: dict | Non
         label = trial["outcomes"][0]
     if label not in trial["outcomes"]:
         raise Rejected("input", f"outcome must name one of that trial's outcomes: {', '.join(trial['outcomes'])}")
-    kind, horizon = ranking.spec(label)
+    kind, horizon = measuring.spec(label)
     outcome = {"kind": f"stock_{kind}", "horizon": horizon}
     outcome_key = json.dumps([outcome["kind"], horizon])
     already = [c["signal_id"] for c in ctx.ledger.stock_signals() if c.get("trial_id") == trial["id"] and c["outcome_key"] == outcome_key]

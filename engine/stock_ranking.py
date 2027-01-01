@@ -4,7 +4,7 @@ A finder's select(s) and score(s) give one number per day and member of the year
 sees shuffled columns without names (engine/sandbox/stock_groups.py). Here, in the engine, the columns
 get their IDs back and each score is set against what the stock did later. Nothing below returns a
 stock, and no array with one column per stock leaves the engine's memory except the small copy that
-tells two signals apart (`fingerprint`).
+tells two signals apart (`order`).
 
 A day is one observation, as for a group of funds (engine/groups.py): the rank correlation across the
 stocks that take part, and its mean over the days that count.

@@ -778,8 +778,8 @@ def register_signal(ctx: RunContext, args: dict) -> Reply:
         raise Rejected("trial", f"that trial did not pass (its status is '{trial['status']}'); only a passing "
                                 "test_signal trial can be registered")
     if ranks_stocks:
-        from . import stock_ranking                  # here, since that module uses this one
-        return stock_ranking.register(ctx, trial, label, origin, {
+        from .stock_ranking import register as register_order        # here, since that module uses this one
+        return register_order(ctx, trial, label, origin, {
             "title": title, "predicts": predicts, "reason": reason, "sources": sources, "notes": notes})
     if label:
         raise Rejected("input", "outcome names one of the outcomes of a rank_stocks trial; a test_signal trial has one already")
