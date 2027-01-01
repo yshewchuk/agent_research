@@ -33,8 +33,10 @@ limits:
   open_files: 64
   output_total_mb: 256   # everything a job writes to its output folder, together; the parent stops the job beyond it
   output_files: 64       # files a job may create in its output folder
+  # The next two count the processor time of a strategy's own process, so a busy machine does not use them up.
+  # A strategy that neither computes nor answers is stopped by the clock, after 12 times as long.
   decision_seconds: 10   # a strategy's answer for one bar, run bar by bar
-  simulation_seconds: 300  # a strategy's answers for one whole simulation (wall clock, and its processor time)
+  simulation_seconds: 300  # a strategy's answers for one whole simulation
 
 # How many strategy simulations one tool call runs at once. Each has its own locked-down process and, unless
 # this is 1, an engine process beside it. Together the two use about one processor. As many registered signals are

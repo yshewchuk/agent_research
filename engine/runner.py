@@ -25,6 +25,7 @@ Landlock, no seccomp) it raises RunnerError and no submitted code runs.
 from __future__ import annotations
 
 import contextlib
+import ctypes
 import grp
 import hashlib
 import io
@@ -101,6 +102,11 @@ OUTPUT_POLL_SECONDS = 0.2            # how often the parent looks at a running j
 # holds a few hundred MB. One look-ahead test has all of its jobs at once (lookahead.py, MAX_PARALLEL).
 FIVE_MINUTE_JOBS = threading.BoundedSemaphore(7)
 STARTUP_SECONDS = 60.0               # for the child to start, load the data and lock down, before any code runs
+# A strategy's two limits count the processor time of its process. Code that neither computes nor answers uses none, so the
+# clock on the wall ends it, at this many times each limit: 120 seconds for a bar and an hour for a simulation at the defaults.
+# That has to be longer than a busy machine holds up a process that is fine: a start took 69 seconds once (docs/evaluation.md).
+CLOCK_TIMES = 12
+FIRST_LOOK_SECONDS = 0.1             # a bar answered within this costs no reading of the processor time
 
 BAR_COLUMNS = ("open", "high", "low", "close", "volume", "vwap")
 
@@ -135,8 +141,8 @@ class Limits:
     open_files: int = 64
     output_total_mb: int = 256           # everything in the job's output folder together (checked by the parent)
     output_files: int = 64               # entries in the job's output folder (checked by the parent)
-    decision_seconds: float = 10.0       # a strategy's answer for one bar (wall clock)
-    simulation_seconds: float = 300.0    # a strategy's answers for one whole simulation (wall clock, and processor time)
+    decision_seconds: float = 10.0       # a strategy's answer for one bar (processor time, see CLOCK_TIMES)
+    simulation_seconds: float = 300.0    # a strategy's answers for one whole simulation (the same)
 
     @classmethod
     def from_mapping(cls, m: dict | None) -> "Limits":
@@ -1007,6 +1013,16 @@ def _strict_json(raw: bytes):
     return _STRICT.decode(raw.decode("utf-8"))
 
 
+def _processor_clock(pid: int) -> int:
+    """The clock on which the kernel counts the processor time of child process `pid`, all its threads together, for
+    `time.clock_gettime`. The parent asks the kernel and the child has no part in it. It stays the child's until the
+    child is reaped."""
+    clock = ctypes.c_int()
+    if error := ctypes.CDLL(None).clock_getcpuclockid(ctypes.c_int(pid), ctypes.byref(clock)):
+        raise RunnerError(f"the processor time of the sandbox cannot be read: {os.strerror(error)}")
+    return clock.value
+
+
 class StrategyProcess:
     """One locked-down child that answers for one simulation, bar by bar.
 
@@ -1015,13 +1031,21 @@ class StrategyProcess:
     Nothing is sent before the child has answered for the bar before, so it never holds a
     later bar. Every failure raises StrategyError and stops the child; `close` kills the
     whole process group and removes the job directory, and may be called any number of times.
+
+    The time limits count the processor time the child uses. A child that waits for its turn on a
+    busy machine uses none, and is not stopped for it (`_time_left`).
     """
 
     def __init__(self, proc: subprocess.Popen, job: Path, request_fd: int, reply_fd: int, limits: Limits,
                  status: dict):
+        self._clock = _processor_clock(proc.pid)
         self.proc, self.job, self.limits, self.status = proc, job, limits, status
         self._request, self._reply = request_fd, reply_fd
-        self._deadline = time.monotonic() + limits.simulation_seconds
+        self._started, self._used = time.monotonic(), time.clock_gettime(self._clock)
+        # when to look whether the whole simulation's time is used up. Code with several threads may be done with it
+        # sooner: then the kernel ends it, with the limit that the child set for itself when it locked down
+        self._look_at = self._started + limits.simulation_seconds
+        self._asked, self._bar_used = self._started, None                # the bar under way, see `exchange`
         self._closed = False
         self._buf = bytearray()
         self.decisions = 0
@@ -1045,19 +1069,43 @@ class StrategyProcess:
     def _cpu_seconds(self) -> int:
         return int(math.ceil(self.limits.simulation_seconds))
 
-    def _wait(self, fd: int, write: bool, until: float, what: str) -> None:
-        remaining = until - time.monotonic()
-        ready = remaining > 0 and select.select([] if write else [fd], [fd] if write else [], [], remaining)
-        if not ready or not (ready[1] if write else ready[0]):
-            if until >= self._deadline:
-                self._fail("TimeLimit", f"the strategy ran past the time limit of {self.limits.simulation_seconds:g} "
-                                        "seconds for one simulation and was stopped")
-            self._fail("TimeLimit", f"the strategy took more than {self.limits.decision_seconds:g} seconds {what} "
+    def _time_left(self, what: str = "to decide on one bar") -> float:
+        """Stop the child if its time is up. If not, in how many seconds to look again."""
+        limits, now, used = self.limits, time.monotonic(), time.clock_gettime(self._clock)
+        if self._bar_used is None:
+            self._bar_used = used
+        in_all, for_bar = used - self._used, used - self._bar_used
+        if in_all >= limits.simulation_seconds:
+            self._fail("TimeLimit", f"the strategy ran past the time limit of {limits.simulation_seconds:g} "
+                                    "seconds for one simulation and was stopped")
+        if for_bar >= limits.decision_seconds:
+            self._fail("TimeLimit", f"the strategy took more than {limits.decision_seconds:g} seconds {what} "
                                     "and was stopped")
+        again = "seconds of processor time: the machine may have been busy, and the same call can be tried again"
+        clock_all, clock_bar = CLOCK_TIMES * limits.simulation_seconds, CLOCK_TIMES * limits.decision_seconds
+        if now - self._started >= clock_all:
+            self._fail("TimeLimit", f"one simulation was not done after {clock_all:g} seconds and was stopped. The "
+                                    f"strategy had used only {in_all:.1f} {again}")
+        if now - self._asked >= clock_bar:
+            self._fail("TimeLimit", f"the strategy gave no answer for one bar in {clock_bar:g} seconds and was stopped. "
+                                    f"It had used only {for_bar:.1f} {again}")
+        left = min(limits.simulation_seconds - in_all, self._started + clock_all - now)
+        self._look_at = now + max(left, 0.01)
+        # at least once a second: several threads use up processor time faster than the clock runs
+        return max(min(left, limits.decision_seconds - for_bar, self._asked + clock_bar - now, 1.0), 0.01)
 
-    def _read(self, count: int, until: float) -> bytes:
+    def _wait(self, fd: int, write: bool, what: str) -> None:
+        """Until the child has taken or sent something. Its time is not looked at before FIRST_LOOK_SECONDS, and what
+        it used up to then is not counted for the bar."""
+        ready = False
+        while not ready:
+            left = self._asked + FIRST_LOOK_SECONDS - time.monotonic()
+            ready = any(select.select([] if write else [fd], [fd] if write else [], [],
+                                      left if left > 0 else self._time_left(what)))
+
+    def _read(self, count: int) -> bytes:
         while len(self._buf) < count:
-            self._wait(self._reply, False, until, "to decide on one bar")
+            self._wait(self._reply, False, "to decide on one bar")
             chunk = os.read(self._reply, max(1 << 16, count - len(self._buf)))
             if not chunk:
                 self._died()
@@ -1069,7 +1117,9 @@ class StrategyProcess:
     def exchange(self, request: dict, payload: bytes = b"") -> dict:
         if self._closed:
             raise StrategyError({"type": "Stopped", "line": None, "message": "the strategy's process has stopped"})
-        until = min(time.monotonic() + self.limits.decision_seconds, self._deadline)
+        self._asked, self._bar_used = time.monotonic(), None
+        if self._asked >= self._look_at:
+            self._time_left()
         body = json.dumps(request).encode("utf-8")
         frame = HEADER.pack(len(body)) + body
         view = memoryview(frame + payload if payload else frame)
@@ -1077,13 +1127,13 @@ class StrategyProcess:
             try:
                 view = view[os.write(self._request, view):]
             except BlockingIOError:
-                self._wait(self._request, True, until, "to take the next bar")
+                self._wait(self._request, True, "to take the next bar")
             except BrokenPipeError:
                 self._died()
-        (size,) = HEADER.unpack(self._read(HEADER.size, until))
+        (size,) = HEADER.unpack(self._read(HEADER.size))
         if size > MAX_REPLY_BYTES:
             self._fail("BadOutput", f"the strategy's answer is larger than {MAX_REPLY_BYTES} bytes")
-        raw = self._read(size, until)
+        raw = self._read(size)
         try:
             reply = _strict_json(raw)
         except (ValueError, UnicodeDecodeError, RecursionError):

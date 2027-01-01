@@ -1169,10 +1169,11 @@ records and release rules. The reasons for each choice are in
   That was at low priority on a busy machine: 12 processors with a load of 12 to 18. They use 10 to 12 minutes of processor time, nine tenths of
   it in the replays of the stress gate, which run side by side. The engine used 1.1 GB, and the largest process beside it as much.
   It has not been measured on a machine at rest: `python -m tests.study_intraday_checks speed --out DIR`.
-- **A busy machine can stop an evaluation.** The sandbox gives a strategy 10 seconds for one decision (`limits.decision_seconds` in
-  `config/runner.yaml`) and 60 seconds to start with its history, which is fixed in the runner. A run that passes either is
+- **A busy machine can stop an evaluation.** The sandbox gives a strategy 60 seconds to start with its history, which is fixed in the
+  runner, and two minutes by the clock for one decision, of which it may compute for 10 seconds (`limits.decision_seconds` in
+  `config/runner.yaml`, see [the simulator](simulator.md#running-a-strategy)). A run that passes either is
   [tried once more, and then the evaluation ends without a verdict](#a-run-stopped-by-the-machine), on both tracks. Six years of five-minute bars for 19 funds are much more to hand over than daily bars. At low
-  priority on an overloaded machine, single decisions passed 10 seconds, and one start for a final test took 69 seconds, a part of it
+  priority on an overloaded machine, single decisions passed 10 seconds by the clock, and one start for a final test took 69 seconds, a part of it
   under that limit. A final test that ends this way is spent, without a result. Run these evaluations, and above all the final test, when little else runs.
 
 ### Beside the holding spread over the whole day

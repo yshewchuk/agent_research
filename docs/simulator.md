@@ -28,6 +28,12 @@ made-up markets with splits, dividends and missing bars.
   and a per-simulation time limit (`decision_seconds`, `simulation_seconds` in
   config/runner.yaml) and the runner's memory limit apply; a child that dies, hangs or answers
   out of form raises `StrategyError` and leaves no process or folder behind.
+  Both time limits count the processor time of the child, all its threads together, so a child
+  that waits for its turn on a busy machine does not use them up. What it uses in the first tenth
+  of a second of a bar is not counted for that bar. A child that neither computes nor answers is
+  stopped by the clock, after 12 times the limit (`CLOCK_TIMES` in `engine/runner.py`: two minutes
+  for a bar and an hour for a simulation, at the defaults). That error says that the machine may
+  have been busy and that the same call can be tried again.
   `sandbox_factory(runner, text, market, signals)` returns `(make_source, declared)`.
 - `InProcessSource` (`engine.sim.decisions`) executes the text in this process with the
   caller's permissions: use it only with trusted Python, such as the engine's own benchmarks
