@@ -1,5 +1,6 @@
 """New days for the stock sample, against a fake market that answers as EODHD documents it. All made up."""
 import gzip
+import json
 import urllib.parse
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -134,9 +135,19 @@ def lake(market, research_instance, tmp_path):
 
 
 def same_as_one_download(lake, tmp_path, inst):
-    """The daily files give the table that one download of everything on the last day gives."""
+    """The daily files give the table that one download of everything on the last day gives, but for
+    the dividends of days that no whole history holds yet with the day before."""
     fresh = Lake(lake.market, tmp_path / "fresh", inst)
     a, b = lake.table(), fresh.table()
+    held = set()
+    for key in lake.storage.list("raw/eodhd/eod"):
+        for code, text in json.loads(gzip.decompress(lake.storage.get(key))).items():
+            days = [line.split(",")[0] for line in (text or "").splitlines()[1:]]
+            held |= {(stock_id(code), *pair) for pair in zip(days, days[1:])}
+    before = a.groupby("stock_id").date.shift()
+    whole = np.array([(i, str(x), str(y)) in held for i, x, y in zip(a.stock_id, before, a.date)])
+    assert whole.any() and a.dividend[~whole].isna().all()
+    a["dividend"] = a.dividend.where(whole, b.dividend)
     pd.testing.assert_frame_equal(a, b, check_exact=False, rtol=1e-6)
     return a
 
