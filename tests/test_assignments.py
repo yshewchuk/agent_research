@@ -10,6 +10,7 @@ from datetime import date, timedelta
 import pytest
 import yaml
 
+from engine import stock_ranking
 from engine.agents.launcher import NEEDS_RECORD, NEEDS_WEB, resolve_assignment, without_marks
 from engine.assignments import (COLUMNS, FILE, draw, draw_for, drawn_from, enough_sessions, for_instance, load_sets, on_store, report,
                                 write_round)
@@ -25,6 +26,7 @@ from engine.upgrade import apply_upgrade, format_report, inspect_instance
 from tests.stores import set_config
 
 NAMES = ("developers_daily", "developers_five_minute", "finders_daily", "finders_five_minute")
+STOCKS = {"funds": stock_ranking.BLOCK}
 MARKS = {"published": {NEEDS_WEB}, "adds": {NEEDS_RECORD}}          # of the blocks of `begin`
 UNIVERSE = yaml.safe_load((TEMPLATES / "config" / "universe.research.yaml").read_text())
 FUNDS = {*UNIVERSE["tradeable"], *UNIVERSE["non_traded"]}
@@ -70,9 +72,11 @@ def test_every_text_is_whole_and_names_no_fund(inst, name):
         assert marks == MARKS.get(row.get("begin"), set())
         assert not GAP.search(text) and text.endswith(".\n") and FUNDS.isdisjoint(re.findall(r"\w+", text))
         assert text.count("\n- **") == len(row) - len(s.always)
+        said = s.rewords.get(("funds", row.get("funds")), {})
         for factor, blocks in s.factors.items():         # a factor that is not fixed leaves no trace
             place = "{" + factor + "}"
             for block, words in blocks.items():
+                words = said.get((factor, block), words)
                 assert (s.lines.get(factor, place).replace(place, words) in marked) == (row.get(factor) == block)
         texts.add(text)
     assert len(texts) == sum(1 for _ in rows(s))
@@ -99,7 +103,7 @@ def test_what_the_templates_funds_do_not_allow_is_never_asked(inst):
     """Two funds for international shares, one for each sector and for government bonds, and a ranking needs five."""
     sets = load_sets(inst)
     for row in rows(sets["finders_daily"]):
-        assert row.get("predict") != "ranking" or row.get("funds", "together") == "together"
+        assert row.get("predict") != "ranking" or row.get("funds", "together") in ("together", stock_ranking.BLOCK)
         assert row.get("predict") != "relative" or row.get("funds") not in ("sector", "government")
     assert "ranking" not in sets["finders_five_minute"].factors["predict"]               # the menu of that track has none
     for row in rows(sets["finders_five_minute"]):
@@ -122,6 +126,77 @@ def test_the_five_minute_finders_are_asked_for_what_their_menu_offers(inst):
     assert not re.search(r"\d:\d\d|o'clock|morning|afternoon|midday|noon|\blunch|first hour|last hour", " ".join(s.text(row) for row in rows(s)))
 
 
+def test_with_single_stocks_every_text_is_about_stocks_and_asks_for_what_their_tool_offers(inst):
+    s = load_sets(inst)["finders_daily"]
+    texts = [s.text(row) for row in rows(s) if STOCKS.items() <= row.items()]
+    assert len(texts) > 100 and all("`rank_stocks`" in t and "single stocks instead of funds" in t for t in texts)
+    assert not any("fund or funds" in t or "one fund" in t or "a fund will" in t or "the funds relate" in t or "chart funds" in t for t in texts)
+    asked = {int(n) for t in texts for n in re.findall(r"\d+", next((x for x in t.splitlines() if "How far ahead" in x), ""))}
+    assert asked == set(stock_ranking.HORIZONS)
+    for row in rows(s):                                    # and no other text knows of them
+        assert STOCKS.items() <= row.items() or not re.search(r"rank_stocks|single stocks instead", s.text(row))
+
+
+def test_a_block_with_a_share_comes_up_in_that_share_of_the_sessions_and_the_others_stay_even(inst):
+    def give(share):
+        return lambda about: about["sets"]["finders_daily"]["factors"]["funds"]["blocks"][stock_ranking.BLOCK].update(share=share)
+    s = load_sets(inst)["finders_daily"]
+    assert s.shares == {("funds", stock_ranking.BLOCK): 0.2} and for_instance(inst, s)[0].shares == {}         # off in a new instance
+    for sessions in (5, 24, 60):
+        rounds = [draw(s, sessions, seed) for seed in range(8)]
+        for r in rounds:
+            counts = {b: sum(row.get("funds") == b for row in r.rows) for b in s.factors["funds"]}
+            assert abs(counts.pop(stock_ranking.BLOCK) - sessions / 5) < 1 and max(counts.values()) - min(counts.values()) <= 1
+            for even in (first := times(s, r))[0], *(x for f, x in zip(s.factors, first[1]) if f != "funds"):
+                assert max(even) - min(even) <= 1
+    assert draw(s, 24, 3) == draw(s, 24, 3)
+    for share, message in ((0.6, "must add up to less than 0.6"), (0, "above 0 and below 1"), ("a fifth", "above 0 and below 1")):
+        change(inst, give(share))
+        with pytest.raises(ConfigError, match=message):
+            load_sets(inst)
+
+
+def test_shares_hold_over_many_rounds_of_one_session_however_many_blocks_have_one(inst):
+    s = load_sets(inst)["finders_daily"]
+    for shares in ({"us": 0.2}, {"us": 0.2, "intl": 0.2, "together": 0.1}):
+        one = replace(s, shares={("funds", b): x for b, x in shares.items()})
+        found = [draw(one, 1, seed).rows[0].get("funds") for seed in range(1500)]
+        for block, share in shares.items():
+            assert found.count(block) / len(found) == pytest.approx(share, abs=0.035), (shares, block)
+        assert found.count(None) / len(found) == pytest.approx(0.4, abs=0.045)
+    none = replace(s, others=(0, 1), shares={("funds", "us"): 0.05})             # a session that fixes nothing
+    assert draw(none, 1, 1).rows == ({},)
+
+
+def test_what_is_wrong_with_a_set_is_said_with_the_name_of_its_file(inst):
+    f = inst.config_dir / FILE
+    assert {s.file for s in load_sets(inst).values()} == {f}
+
+    def never(about):
+        about = about["sets"]["finders_daily"]
+        about["leave_out"] += [{"funds": stock_ranking.BLOCK, f: list(about["factors"][f]["blocks"])} for f in ("predict", "data", "how_far")]
+    change(inst, never)
+    with pytest.raises(ConfigError, match=re.escape(f"{f}, set finders_daily: leave_out leaves no assignment with funds: single_stocks")):
+        load_sets(inst)
+
+
+@pytest.mark.parametrize("about, message", [
+    ({"rewords": {"data": {"gold": "x"}}}, "names data: gold, and no other factor has such a block"),
+    ({"rewords": {"funds": {"us": "x"}}}, "names funds: us, and no other factor"), ({"rewords": {"data": {"rates": " "}}}, "rates of data in rewords"),
+    ({"rewords": {"data": {"rates": "{place}"}}}, "has a place to fill in"), ({"rewords": ["data"]}, "must name other factors"),
+    ({"need": "orats"}, "must be its words, or have words and needs, share or rewords")])
+def test_words_for_other_blocks_must_fit_them(inst, about, message):
+    change(inst, lambda sets: sets["sets"]["finders_daily"]["factors"]["funds"]["blocks"].update(us={"words": "US shares", **about}))
+    with pytest.raises(ConfigError, match=re.escape(message)):
+        load_sets(inst)
+
+
+def test_single_stocks_go_by_one_name(inst):
+    change(inst, lambda sets: sets["sets"]["finders_daily"]["factors"]["funds"]["blocks"].update(shares={"needs": "stock_ranking", "words": "x"}))
+    with pytest.raises(ConfigError, match="must be called single_stocks"):
+        load_sets(inst)
+
+
 def test_the_general_finder_texts_name_no_fund_and_carry_only_the_mark_for_the_record():
     marked = set()
     for name in ("adds", "events", "implied_volatility", "rates", "returns"):
@@ -136,13 +211,13 @@ def test_the_general_finder_texts_name_no_fund_and_carry_only_the_mark_for_the_r
 # ---------- the draw ----------
 
 def times(s, r):
-    """How often each factor that takes turns is fixed, and how often each block of each factor comes up."""
+    """How often each factor that takes turns is fixed, and how often each block of each factor comes up that has no share."""
     return ([sum(f in row for row in r.rows) for f in s.factors if f not in s.always],
-            [[sum(row.get(f) == b for row in r.rows) for b in blocks] for f, blocks in s.factors.items()])
+            [[sum(row.get(f) == b for row in r.rows) for b in blocks if (f, b) not in s.shares] for f, blocks in s.factors.items()])
 
 
 @pytest.mark.parametrize("name,sessions", [(name, n) for name in NAMES for n in (1, 10, 24)]
-                         + [("developers_daily", 88), ("developers_five_minute", 68), ("finders_daily", 135),
+                         + [("developers_daily", 88), ("developers_five_minute", 68), ("finders_daily", 165),
                             ("finders_five_minute", 125)])
 def test_a_round_is_even_and_every_pair_meets_where_there_are_enough_sessions(inst, name, sessions):
     s = load_sets(inst)[name]                            # with the blocks that need data
@@ -224,7 +299,8 @@ def with_data(inst, asked, **ends):
 def left_out(inst):
     s, without = for_instance(inst, load_sets(inst)["finders_daily"])
     gone = [b for b in load_sets(inst)["finders_daily"].factors["data"] if b not in s.factors["data"]]
-    assert [w.split(" of data (")[0] for w in without] == gone
+    assert without[0] == "single_stocks of funds (stock_ranking)"              # nobody here has the table of stocks
+    assert [w.split(" of data (")[0] for w in without[1:]] == gone
     return gone
 
 
@@ -241,7 +317,8 @@ def test_a_block_is_left_out_where_the_instance_does_not_offer_its_data(inst, ca
     set_config(inst, "research", stock_groups=False)
     assert main(["draw-assignments", "--instance", str(inst.path), "--set", "finders_daily", "--sessions", "30", "--dry-run"]) == 0
     said = capsys.readouterr().out
-    assert "Left out, because sessions on the curated store are not offered what they need: stock_groups of data (stock_groups)." in said
+    assert ("Left out, because sessions on the curated store are not offered what they need: single_stocks of funds (stock_ranking), "
+            "stock_groups of data (stock_groups).") in said
     assert "  rates" in said and "  stock_groups" not in said
 
 
@@ -272,7 +349,7 @@ def test_a_made_up_market_gets_the_same_set_without_the_kinds_of_funds(inst, cap
     for name, others in (("developers_daily", (2, 3)), ("finders_daily", (3, 3))):
         s, without = for_instance(inst, on_store(sets[name], "disguised"))
         assert [*s.factors] == [f for f in sets[name].factors if f != "funds"] and s.others == others
-        assert without[0] == "funds (real_market)" and s.frame == sets[name].frame and s.always == sets[name].always
+        assert without[0].startswith("funds (real_market") and s.frame == sets[name].frame and s.always == sets[name].always
         for row in draw(s, 12, 1).rows:
             text, marks = without_marks(s.text(row))
             assert "Funds:" not in text and "calendar" not in text and not GAP.search(text) and NEEDS_WEB not in marks

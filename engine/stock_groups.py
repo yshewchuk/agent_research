@@ -1,13 +1,14 @@
 """From stocks_daily to a daily reference. Only this reader sees stock IDs.
 
 Read one year at a time, projecting the fields the two expressions name. Line up any
-warm-up by ID before shuffling, then discard the IDs. Neither the run's working copy
-nor a signal job ever holds the stock rows.
+warm-up by ID before shuffling, then discard the IDs, except for the scores of single stocks
+(engine/stock_ranking.py): their shuffle stays here, in the engine's memory, to undo it. Neither the
+run's working copy nor a signal job ever holds the stock rows.
 """
 from __future__ import annotations
 
 import secrets
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 import pyarrow as pa
@@ -17,7 +18,7 @@ import pyarrow.parquet as pq
 from .curated import load_index_document
 from .lookahead import DEFAULT_BANDS, choose_cutoffs, test_bands
 from .runner import JobData
-from .sandbox.stock_groups import Program
+from .sandbox.stock_groups import SCORES, Program
 from .stock_table import DATASET
 from .stops import is_limit, stopped
 from .storage import Storage
@@ -25,21 +26,33 @@ from .util import canonical_json, sha256_hex
 
 
 def name_of(definition: dict) -> str:
-    """Identify the code, combination and floor together, across runs."""
+    """Identify the code, combination and floor together, across runs. A definition that names `stocks` is the daily return
+    of the best ones by a score (engine/stock_ranking.py)."""
+    if "stocks" in definition:
+        return _of_a_score().series_name(definition)
     return "SG." + sha256_hex(canonical_json(definition))[:20].upper()
+
+
+def _of_a_score():
+    from . import stock_ranking              # here: it builds on this module
+
+    return stock_ranking
 
 
 def available(index: dict, cap: str) -> bool:
     return any(e["dataset"] == DATASET and e["date_min"] <= cap and e["rows"] for e in index["files"])
 
 
-def _read(source, fields, keys, ids=None):
-    """Current members, or earlier observations of those IDs regardless of membership.
+def _read(source, fields, keys, ids=None, members=False):
+    """Current members, or earlier observations of those IDs regardless of membership; with `members`, and of
+    that day's members.
     Filter in batches so a year of histories outside the sample stays off the panel."""
     dates = pa.array(keys.astype("datetime64[D]"))
     batches = []
     for batch in source.iter_batches(columns=sorted(fields), use_threads=False):
         keep = batch["is_member"] if ids is None else pc.is_in(batch["stock_id"], ids)
+        if members:
+            keep = pc.or_(keep, batch["is_member"])
         # A late observation cannot be used at its trade date's close.
         keep = pc.and_(keep, pc.less_equal(batch["known_date"], batch["date"]))
         keep = pc.and_(keep, pc.is_in(batch["date"], dates))
@@ -49,10 +62,11 @@ def _read(source, fields, keys, ids=None):
 
 
 def _panel(table, keys, fields, rng):
-    """Days by stocks. A missing observation stays absent even if the expressions
-    would manufacture a finite value there."""
+    """Days by stocks, and the ID of each column. A missing observation stays absent even if the
+    expressions would manufacture a finite value there."""
     ids, column = np.unique(table["stock_id"].to_numpy(), return_inverse=True)
-    column = rng.permutation(len(ids))[column]
+    place = rng.permutation(len(ids))
+    column = place[column]
     day = np.searchsorted(keys, table["date"].to_numpy().astype(np.int64))
     shape = (len(keys), len(ids))
     present = np.zeros(shape, dtype=bool)
@@ -76,7 +90,7 @@ def _panel(table, keys, fields, rng):
             if field.endswith("_return"):
                 a[day[flagged], column[flagged]] = np.nan
         panel[field] = a
-    return panel
+    return panel, ids[np.argsort(place)]
 
 
 @dataclass
@@ -87,6 +101,7 @@ class Panels:
     program: Program
     flagged: int = 0
     last: int | None = None
+    columns: list = field(default_factory=list)    # for SCORES alone: each block's (start, end, ID of every column)
 
     def __iter__(self):
         fields = self.program.fields | {"stock_id", "date", "known_date", "is_member", "return_flagged"}
@@ -117,10 +132,12 @@ class Panels:
             if warm:
                 ids = pc.unique(rows["stock_id"])
                 for _, past in history[:-1]:
-                    earlier = _read(past, fields, self.keys[start - warm:start], ids)
+                    earlier = _read(past, fields, self.keys[start - warm:start], ids, self.program.ranks_past)
                     if earlier is not None:
                         rows = pa.concat_tables([earlier, rows])
-            panel = _panel(rows, self.keys[start - warm:end], self.program.fields, rng)
+            panel, ids = _panel(rows, self.keys[start - warm:end], self.program.fields, rng)
+            if self.program.combine == SCORES:
+                self.columns.append((start, end, ids))
             yield start, warm, panel
 
 
@@ -135,6 +152,9 @@ class GroupError(ValueError):
 def compute(storage, index_sha256, runner, tag, keys, definition, bands):
     """Return the daily array, masked row count, last observation and private screen record."""
     try:
+        if "stocks" in definition:
+            daily, last, screen = _of_a_score().daily_return(storage, index_sha256, runner, tag, keys, definition, bands)
+            return daily, 0, last, screen
         index, digest = load_index_document(storage)
         if digest != index_sha256:
             raise GroupError()

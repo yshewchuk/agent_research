@@ -248,7 +248,7 @@ def test_report_lists_all_differences_without_modifying_files(tmp_path, capsys):
     assert "why:" in out
     # Owner's choices
     assert "spread_bps: 1.5 (template: 2.0)" in out
-    assert "max_horizon: 15 (template: 20)" in out
+    assert "max_horizon: 15 (template: 60)" in out
     # Roles: differing with short diff, and missing
     assert "finder.md: differs from template" in out
     assert "-Owner note: focus on liquid ETFs." in out

@@ -56,7 +56,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import yaml
 
-from . import __version__, confirmation, intraday, looked, measure, runtimes, stock_groups
+from . import __version__, confirmation, intraday, looked, measure, runtimes, stock_groups, stock_ranking
 from .cache import Cache
 from .config import ConfigError, Instance
 from .curated import schema_for
@@ -124,6 +124,9 @@ SIGNAL_RULE_SETTINGS = ("strategy_signals", "least_strength")
 # held_up_shown: a finder is shown beside a test how many earlier signals like it held up (the same)
 # more_series: a run is also offered the series under `more_series` in config/universe.yaml, and its charts can give each series a panel
 OFF_UNLESS_SET = ("backtest_details", "backtest_time_shift", "strength_shown", "held_up_shown", series_rules.MORE)
+# on or off, or who takes part where single stocks are put in order: engine/stock_ranking.py, RULES. Among a run's settings only
+# where it is on; the record of a run that may use it has the rules a second time (`start_run`)
+STOCK_RANKING = "stock_ranking"
 # the settings that are whole numbers, with the range each may take (None: no upper end)
 WHOLE_NUMBER_SETTINGS = {
     "max_horizon": (1, None),
@@ -154,7 +157,7 @@ def check_settings(given, where: str) -> dict:
     if not isinstance(given, dict):
         raise ConfigError(f"{where} must hold settings as `name: value` lines")
     problems = []
-    known = (*DEFAULT_SETTINGS, *SIGNAL_RULE_SETTINGS, *OFF_UNLESS_SET)
+    known = (*DEFAULT_SETTINGS, *SIGNAL_RULE_SETTINGS, *OFF_UNLESS_SET, STOCK_RANKING)
     unknown = sorted(str(k) for k in given if k not in known)
     if unknown:
         problems.append(f"unknown setting{'s' if len(unknown) > 1 else ''} {', '.join(unknown)} "
@@ -181,6 +184,12 @@ def check_settings(given, where: str) -> dict:
                     out[key] = given[key]
             else:
                 problems.append(f"{key} must be true or false, not {given[key]!r}")
+    if STOCK_RANKING in given:
+        try:
+            if rules := stock_ranking.check_rules(given[STOCK_RANKING]):
+                out[STOCK_RANKING] = rules
+        except ValueError as e:
+            problems.append(str(e))
     if "duplicate_threshold" in given:
         value = given["duplicate_threshold"]
         if (isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value)
@@ -647,6 +656,11 @@ def start_run(inst: Instance, storage: Storage, role: str, store: str, assignmen
         if (role == "finder" and store == "curated" and frozen["settings"]["stock_groups"]
                 and stock_groups.available(load_index(storage), record["cap"])):
             record["stock_groups"] = True
+        # only for a session whose assignment is about single stocks
+        if (role == "finder" and store == "curated" and STOCK_RANKING in frozen["settings"]
+                and stock_ranking.BLOCK in ((drawn or {}).get("factors") or {}).values()
+                and stock_ranking.available(storage, load_index(storage), record["cap"])):
+            record[STOCK_RANKING] = dict(frozen["settings"][STOCK_RANKING])
         if role == "evaluator":
             record.update(submissions=targets, reviews={}, evaluations_started=[])
         runtimes.keep_for(record, inst, sandbox)

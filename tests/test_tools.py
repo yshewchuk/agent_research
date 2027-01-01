@@ -139,7 +139,7 @@ def test_list_universe_says_what_the_store_is_and_what_is_allowed(cal, run):
     assert [k["kind"] for k in r["outcome_menu"]["kinds"]] == ["forward_return", "forward_relative_return",
                                                                "forward_volatility", "forward_downside_volatility", "forward_volume",
                                                                "forward_group_return"]
-    assert r["outcome_menu"]["horizon"] == {"min": 1, "max": 20, "unit": "bars"}
+    assert r["outcome_menu"]["horizon"] == {"min": 1, "max": 60, "unit": "bars"}
     assert r["limits"]["explore"] == {"max_cells": 400, "max_text_length": 40}
     assert r["limits"]["session"] == {"tool_calls": 400, "trials": 300, "minutes": 90.0, "turns": 150,
                                       "note": r["limits"]["session"]["note"]}
@@ -329,7 +329,7 @@ def test_failed_calls_count_a_trial_and_malformed_calls_are_logged_with_none(cal
 
     bad = [
         ("test_signal", {"code": SOUND}),                                                  # no outcome
-        ("test_signal", {"code": SOUND, "outcome": {"kind": "forward_return", "symbol": "AAA", "horizon": 21}}),
+        ("test_signal", {"code": SOUND, "outcome": {"kind": "forward_return", "symbol": "AAA", "horizon": 61}}),
         ("test_signal", {"code": SOUND, "outcome": {"kind": "next_close", "symbol": "AAA", "horizon": 2}}),
         ("test_signal", {"outcome": OUTCOME}),                                             # no code
         ("test_signal", {"code": SOUND, "outcome": OUTCOME, "measurements": {"rank_correlation": 0.9}}),
@@ -392,12 +392,12 @@ def test_one_rejection_names_every_missing_or_invalid_field(cal, run):
     listed = problems("test_signal", {"code": "", "note": 3, "outcome": {"kind": "next_close", "symbol": "ZZZ",
                                                                         "horizon": 99, "when": "soon"}})
     assert listed[0] == "note is optional, and must be text when given" and listed[2].startswith("code is required")
-    for part in ("outcome.kind must be one of: forward_return", "outcome.horizon must be a whole number of bars from 1 to 20",
+    for part in ("outcome.kind must be one of: forward_return", "outcome.horizon must be a whole number of bars from 1 to 60",
                  "outcome.symbol must be one of the symbols from list_universe", "outcome has unknown field(s): when"):
         assert part in listed[1]
     assert problems("test_signal", {"code": SOUND, "outcome": {"kind": "forward_relative_return", "symbol": "AAA",
                                                                "horizon": 0, "symbol_b": "AAA"}}) == [
-        "outcome.horizon must be a whole number of bars from 1 to 20; "
+        "outcome.horizon must be a whole number of bars from 1 to 60; "
         "forward_relative_return needs outcome.symbol_b: a second, different symbol"]
     # chart: the options and the series together
     assert problems("chart", {"series": [{"symbol": "ZZZ"}], "rebase": "yes", "log": 1, "bars": 1, "title": "t" * 81,

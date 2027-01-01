@@ -254,7 +254,7 @@ def cmd_agent_web_access(args) -> int:
 def cmd_agent_run(args) -> int:
     from . import features, web_access
     from .fresh_eyes import choose
-    from .launcher import run_agent, terminate_as_interrupt
+    from .launcher import run_agent, signals_registered, terminate_as_interrupt
 
     inst = resolve_instance(args.instance)
     fresh_eyes = choose(inst, args.role, args.store, args.assignment, args.fresh_eyes)
@@ -284,7 +284,7 @@ def cmd_agent_run(args) -> int:
         print(head + f"{summary.get('backtests', 0)} backtest(s), {len(summary.get('strategies_submitted') or [])} "
               f"strateg(ies) submitted, {len(summary.get('declines') or [])} decline(s).")
     else:
-        print(head + f"{len(summary.get('signals_registered') or [])} signal(s) registered, report_nothing_found "
+        print(head + f"{signals_registered(summary)} signal(s) registered, report_nothing_found "
               + ("called" if summary.get("nothing_found_reported") else "not called") + ".")
     print(f"Summary: {summary.get('summary_file')}")
     print(f"Transcript: {summary.get('transcript_file')}")

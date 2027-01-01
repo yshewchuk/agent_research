@@ -13,7 +13,7 @@ from .ledger import Ledger, LedgerError, _run_of_trial
 
 # what a finder's tools write, and code by its content hash. Anything else that is not below is refused, so that a
 # tool which comes to read more of the ledger fails here and does not show it
-PASSED_ON = ("append_trial", "write_run", "write_signal", "write_nothing_found", "write_tool_request", "read_code")
+PASSED_ON = ("append_trial", "write_run", "write_signal", "write_stock_signal", "write_nothing_found", "write_tool_request", "read_code")
 OWNERS_ONLY = ("fresh_eyes", "told", "web", "features")      # on a card, never in a reply
 
 
@@ -69,12 +69,19 @@ class OwnWork:
             raise LedgerError(f"no such signal: {signal_id}")
         return as_told(card)
 
+    def stock_signals(self) -> list[dict]:
+        return [as_told(card) for card in self._own(self._ledger.stock_signals())]
+
+    def _registered_here(self, signal_id: str) -> None:
+        if signal_id not in {card["signal_id"] for card in (*self.signals(), *self.stock_signals())}:
+            raise LedgerError(f"no such signal: {signal_id}")
+
     def trials_behind_signal(self, signal_id: str) -> dict:
-        self.read_signal(signal_id)
+        self._registered_here(signal_id)
         return self._ledger.trials_behind_signal(signal_id)
 
     def add_correction(self, signal_id: str, text: str, most: int) -> int | None:
-        self.read_signal(signal_id)
+        self._registered_here(signal_id)
         return self._ledger.add_correction(signal_id, text, most)
 
     def nothing_found(self) -> list[dict]:

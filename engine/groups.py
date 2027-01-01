@@ -83,7 +83,7 @@ def _mean(daily: np.ndarray) -> float | None:
     return float(daily.mean()) if len(daily) else None
 
 
-def widening(days: int, horizon: int, block: int) -> float:
+def widening(days: float, horizon: int, block: int) -> float:
     """How much further from the result the resampled means are placed. Resampling blocks gives
     too narrow a range when outcomes overlap, because a block cuts the overlap at its ends, and
     when there are few blocks. With N days, horizon h and block length L the factor is
@@ -104,17 +104,34 @@ def date_range(daily: np.ndarray, horizon: int, seed: int = BOOTSTRAP_SEED,
     in time order, with blocks of L = max(2 x horizon, 10) days. As in measure.bootstrap_range,
     ceil(N / L) block starts are drawn uniformly from 0 .. N - L, the blocks joined and the
     first N days kept. The range is the 5th to the 95th percentile of the resampled means, each
-    placed `widening` times as far from the result. Not given when N < 2 L."""
-    n, block = len(daily), max(2 * int(horizon), MIN_BLOCK)
+    placed `widening` times as far from the result. Not given when N < 2 L.
+
+    A day that does not count may also be given, as NaN, where the days that count are a choice with gaps
+    (engine/stock_ranking.py). It keeps its place in time: blocks are drawn from every day between the first
+    and the last that counts, so none joins days that lie apart, and a resample's mean is over the days of
+    it that count. In place of N stands the number of equal blocks that say as much as these, times L: with
+    c days that count in a block, (mean of c)^2 / (mean of c^2) of the N / L. Without a gap that is N."""
+    block = max(2 * int(horizon), MIN_BLOCK)
+    there = np.isfinite(daily)
+    if not there.all():
+        found = np.flatnonzero(there)
+        daily, there = (a[found[0]: found[-1] + 1] if len(found) else a[:0] for a in (daily, there))
+    n, days = len(daily), int(there.sum())
     if n < 2 * block or samples < 1:
+        return None
+    held = np.concatenate(([0], np.cumsum(there)))
+    full = held[block:] - held[:-block]
+    as_good_as = n * float(full.mean()) ** 2 / float((full.astype(float) ** 2).mean())
+    if as_good_as < 2 * block:
         return None
     blocks = math.ceil(n / block)
     starts = np.random.default_rng(seed).integers(0, n - block + 1, size=(samples, blocks))
     ends = starts + block
     ends[:, -1] -= blocks * block - n                       # the last block is cut to keep n days
-    total = np.concatenate(([0.0], np.cumsum(daily)))
-    mean = float(daily.mean())
-    spread = widening(n, int(horizon), block) * ((total[ends] - total[starts]).sum(axis=1) / n - mean)
+    total = np.concatenate(([0.0], np.cumsum(np.where(there, daily, 0.0))))
+    mean = float(daily[there].mean())
+    share = (held[ends] - held[starts]).sum(axis=1) / days
+    spread = widening(as_good_as, int(horizon), block) * ((total[ends] - total[starts]).sum(axis=1) / days - mean * share)
     low, high = np.quantile(spread, [0.05, 0.95])
     return [min(1.0, max(-1.0, mean + float(end))) for end in (low, high)]
 

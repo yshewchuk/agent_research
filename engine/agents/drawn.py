@@ -66,7 +66,9 @@ def drawn_sessions(inst: Instance, key: str, has: Callable[[dict], bool], role: 
     for run in runs:
         about, rid = run.get(key) or {}, run["id"]
         # by a share of 1 all of them go to one side: nothing was drawn
+        # and a session on single stocks is another kind of work, whose signals lie apart
         if (run.get("role") != role or about.get("chosen") != DRAWN or not 0 < about["share"] < 1 or run["status"] != "closed"
+                or run.get("stock_ranking")
                 or role == "finder" and run.get("unseen_through") is None):
             continue
         model = found.setdefault(str(run.get("model")), {"without": [], "with": [], "failed": Counter(), "shares": set(), "looked": []})
