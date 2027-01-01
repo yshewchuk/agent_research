@@ -46,6 +46,7 @@ from ..series import SAME_DAY
 from ..sim.accounting import load_costs
 from ..sim.funds import inverse_in_store
 from ..sizes import move_and_cost, without_costs
+from ..storage import Unreachable
 from . import beyond
 from .common import MAX_FREE_FORM, Inputs, Rejected, Reply, json_safe, no_later, static_check
 from .how_strong import EARLIER, earlier
@@ -571,6 +572,8 @@ def measure_unseen(ctx: RunContext, code: str, trial: dict, values: np.ndarray) 
         data = ctx.signal_data(trial, ctx.unseen_data())
     except UnseenUnavailable as e:
         return unavailable(str(e))
+    except Unreachable:                    # the same call works once the data can be loaded: nothing is written before
+        raise
     except Exception as e:  # noqa: BLE001 - recorded, and the signal registered without it
         return unavailable("the store's data after this run's cap could not be prepared", error=type(e).__name__)
     market, n = data.market(), len(values)

@@ -1,10 +1,13 @@
 import hashlib
+import traceback
 
 import boto3
 import pytest
+from botocore.exceptions import ClientError, EndpointConnectionError
 from moto import mock_aws
 
-from engine.storage import ChecksumMismatch, LocalStorage, OutsideLakeError, S3Storage, build_s3_client
+from engine.storage import ChecksumMismatch, LocalStorage, OutsideLakeError, S3Storage, Unreachable, build_s3_client, s3
+from tests.remote_lake import BUCKET, FOLDER, Clock, Remote
 
 BAD_KEYS = ["../x", "a/../../x", "/etc/passwd", "a//b", "./a", "", "a\\b", "..", "a/./b"]
 
@@ -214,3 +217,66 @@ def test_sts_does_not_use_the_s3_endpoint(monkeypatch):
         build_s3_client({"region": "us-east-1", "role_arn": "arn:aws:iam::" + "123456789012" + ":role/r",
                          "endpoint_url": "https://s3.example.invalid"}, "k", "s")
     assert seen["sts"] is None
+
+
+@pytest.fixture
+def far(tmp_path, monkeypatch):
+    """(a remote storage, its client, the clock it waits by)"""
+    clock, client = Clock(), Remote(tmp_path)
+    monkeypatch.setattr(s3, "time", clock)
+    storage = S3Storage(client, BUCKET, FOLDER)
+    storage.put("a/b", b"data")
+    return storage, client, clock
+
+
+READS = {"get": lambda s, tmp: s.get("a/b"), "get_to_file": lambda s, tmp: s.get_to_file("a/b", tmp / "f"),
+         "get_large": lambda s, tmp: s.get_large("a/b", tmp / "f")}
+ASKS = {**READS, "exists": lambda s, tmp: s.exists("a/b"), "size": lambda s, tmp: s.size("a/b"), "list": lambda s, tmp: s.list("a"),
+        "holds": lambda s, tmp: s.holds("a/b", hashlib.sha256(b"data").hexdigest())}
+
+
+@pytest.mark.parametrize("read", READS)
+def test_s3_what_breaks_off_is_read_again_from_the_start(far, tmp_path, read):
+    storage, client, clock = far
+    expected = READS[read](storage, tmp_path)
+    client.breaks = 3
+    assert READS[read](storage, tmp_path) == expected and clock.waits == [2, 4, 8]
+
+
+@pytest.mark.parametrize("ask", ASKS)
+def test_s3_every_reader_gives_up_after_two_minutes_and_names_no_address(far, tmp_path, ask):
+    storage, client, clock = far
+    client.down = True
+    with pytest.raises(Unreachable) as e:
+        ASKS[ask](storage, tmp_path)
+    assert clock.waits == [2, 4, 8, 16, 32, 58]                 # the last try is at the end of the two minutes
+    assert str(e.value) == "the data storage could not be reached (EndpointConnectionError)"
+    told = "".join(traceback.format_exception(e.value))
+    assert not [name for name in (BUCKET, FOLDER, "https") if name in told]
+
+
+@pytest.mark.parametrize("code,status,tries", [("AccessDenied", 403, 1), ("ExpiredToken", 400, 1), ("SlowDown", 503, 7), ("InternalError", 500, 7)])
+def test_s3_a_refusal_is_not_asked_again_and_trouble_of_the_storage_is(far, monkeypatch, code, status, tries):
+    storage, client, _ = far
+    asked = []
+
+    def refuse(**_):
+        asked.append(1)
+        raise ClientError({"Error": {"Code": code}, "ResponseMetadata": {"HTTPStatusCode": status}}, "GetObject")
+
+    monkeypatch.setattr(client, "get_object", refuse)
+    with pytest.raises(ClientError if tries == 1 else Unreachable):
+        storage.get("a/b")
+    assert len(asked) == tries
+    monkeypatch.undo()
+    with pytest.raises(FileNotFoundError):
+        storage.get("no/such")
+    assert not storage.exists("no/such")
+
+
+def test_s3_a_role_is_assumed_at_the_first_request_so_no_line_is_needed_before():
+    settings = {"region": "us-east-1", "role_arn": "arn:aws:iam::" + "123456789012" + ":role/r",
+                "sts_endpoint_url": "http://127.0.0.1:9"}
+    client = build_s3_client(settings, "k", "s")
+    with pytest.raises(EndpointConnectionError):
+        client.head_object(Bucket="test-bucket", Key="k")

@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 
 from engine import stock_groups
+from engine.curated import load_index_document
 from engine.evaluation import SignalFailed, _holdout_changes
 from engine.runner import JobResult, Limits, RunnerError, StrategyError, _signal_error
 from engine.stops import NotFinished, by_machine, stopped, twice, was_stopped
@@ -113,7 +114,7 @@ def test_a_shortened_history_that_the_machine_stopped_is_tried_once_more_after_t
 @pytest.mark.parametrize("error, machine", [(TIME, True), (CODE, False)])
 def test_a_series_over_many_stocks_says_whether_the_machine_stopped_it(lake, error, machine):  # noqa: F811
     storage, keys = lake
-    digest = stock_groups.load_index_document(storage)[1]
+    digest = load_index_document(storage)[1]
     runner = SimpleNamespace(stock_group=lambda *a: JobResult(ok=False, error=error))
     with pytest.raises(stock_groups.GroupError) as caught:
         stock_groups.compute(storage, digest, runner, "check", keys, definition(), 5)

@@ -30,6 +30,7 @@ from .outcomes import group_of, outcome_values, stored_outcome
 from .payoff import high_and_low
 from .runs import RunError, UnseenUnavailable, engine_commit, rebuilt
 from .stock_groups import GroupError
+from .storage import Unreachable
 from .tools.signals import held_back_block
 
 
@@ -155,7 +156,7 @@ def recheck(inst: Instance, store: str, ids: list[str] | None = None, record: bo
             for card in due:
                 try:
                     judged, plain = _judged(ctx, card)
-                except LeftAlone as e:
+                except (LeftAlone, Unreachable) as e:
                     yield row(card, left_alone=str(e))
                     continue
                 entry = {"rule": judged["rule"], "judged": judged, "engine_commit": commit}

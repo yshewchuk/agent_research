@@ -9,14 +9,17 @@ import threading
 import time
 
 import pytest
+import yaml
 
 from engine import runs
 from engine.agents import AgentError
 from engine.agents import launcher as launcher_module
-from engine.agents.launcher import ALLOWED_EXTRA_TOOLS, check_init, run_agent, without_pictures
+from engine.agents.launcher import ALLOWED_EXTRA_TOOLS, agent_environment, check_init, run_agent, without_pictures
+from engine.agents.settings import load_agents_config
 from engine.agents.toolserver import ToolSession
 from engine.assignments import drawn_from
 from engine.cli import main
+from engine.config import ConfigError
 from engine.instance import TEMPLATES
 from engine.ledger import Ledger
 from engine.runner import NotReady
@@ -25,7 +28,9 @@ from tests import agent_stub
 from tests.agentkit import FINDER_TOOLS, MODEL, make_instance, set_budget, use_stub
 from tests.stores import set_config
 
-ALLOWED_ENVIRONMENT = {"PATH", "HOME", "LANG", "CLAUDE_CODE_DISABLE_AUTO_MEMORY", "CLAUDE_CODE_DISABLE_CLAUDE_MDS"}
+ALLOWED_ENVIRONMENT = {"PATH", "HOME", "LANG", "CLAUDE_CODE_DISABLE_AUTO_MEMORY", "CLAUDE_CODE_DISABLE_CLAUDE_MDS",
+                       "CLAUDE_CODE_RETRY_WATCHDOG", "CLAUDE_CODE_MAX_RETRIES", "CLAUDE_CODE_RETRY_WATCHDOG_MAX_WAIT_MS",
+                       "CLAUDE_CODE_RETRY_WATCHDOG_MAX_USAGE_LIMIT_WAIT_MS"}
 SESSION = {"mode": "tools", "calls": [
     ["list_universe", {}],
     ["chart", {"series": [{"symbol": "AAA"}, {"symbol": "BBB"}], "rebase": True, "ratio": True}],
@@ -629,3 +634,18 @@ def test_a_developer_who_chooses_by_strength_is_told_so_from_the_first_word(inst
     role.write_text(role.read_text() + "\nRead only the confirmed signals.\n")
     assert main([*args, "--assignment", "developer_open.md"]) == 2 and len(ledger.runs()) == 2
     assert "roles/developer.md still tells the developer to use 'confirmed signals'" in capsys.readouterr().err
+
+
+def test_a_session_keeps_trying_to_reach_the_provider_for_as_long_as_the_setting_says(inst):
+    def given(**settings):
+        set_config(inst, "agents", **settings)
+        env = agent_environment(inst, load_agents_config(inst))
+        return env["CLAUDE_CODE_MAX_RETRIES"], env["CLAUDE_CODE_RETRY_WATCHDOG_MAX_WAIT_MS"]
+
+    config = yaml.safe_load((inst.config_dir / "agents.yaml").read_text())
+    config.pop("provider_patience_minutes", None)                    # as in a file from before the setting
+    (inst.config_dir / "agents.yaml").write_text(yaml.safe_dump(config))
+    assert given() == ("31", "900000") == given(provider_patience_minutes=15)
+    assert given(provider_patience_minutes=3) == ("11", "180000")    # by itself Claude Code makes 10 tries
+    with pytest.raises(ConfigError, match="provider_patience_minutes"):
+        given(provider_patience_minutes="long")

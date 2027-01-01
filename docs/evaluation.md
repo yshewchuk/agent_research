@@ -306,7 +306,7 @@ towards the call budget, except `request_tool`. They add zero trials.
 | `list_submissions` | Lists pending work in the assignment, oldest first, with earlier verdicts and failure categories. |
 | `read_submission` | Gives the frozen code, parameters, developer's explanation, the strategy's claim, trial counts, signal code and claims. The developer's results stay private. |
 | `review_code` | Saves a `clean` finding with optional notes, or a `reject` finding with a category and evidence. A later review can replace it until evaluation starts. |
-| `evaluate` | Takes only the strategy id. Requires a review from this run and allows one attempt per strategy in the run. Returns the verdict, failure category, the claim judged, the figures of both claims and the gate report. Where a final test was run, it says only that, or which fault was found: no figure of the unseen years. |
+| `evaluate` | Takes only the strategy id. Requires a review from this run and allows one attempt per strategy in the run. An attempt that ended because the data could not be loaded does not count, unless the holdout was released by then. Returns the verdict, failure category, the claim judged, the figures of both claims and the gate report. Where a final test was run, it says only that, or which fault was found: no figure of the unseen years. |
 | `nothing_to_evaluate` | Closes an empty assignment. Otherwise the assignment finishes when every assigned strategy has an evaluation from this run. |
 | `request_tool` | Records something the evaluator would work better with, for the owner. Closes nothing. |
 

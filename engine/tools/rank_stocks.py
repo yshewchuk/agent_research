@@ -21,7 +21,7 @@ from ..runner import RunnerError, series_named
 from ..runs import RunContext, UnseenUnavailable
 from ..sandbox.stock_groups import MAX_CODE, SCORE_FIELDS, SCORES, Program
 from ..stock_groups import GroupError
-from ..storage import open_storage
+from ..storage import Unreachable, open_storage
 from . import stock_groups
 from .common import Inputs, Rejected, Reply, json_safe, no_later, static_check
 from .kept_values import KeptGroups, KeptOrders, KeptValues
@@ -343,6 +343,8 @@ def _unseen(ctx: RunContext, trial: dict, code: str, when: str | None, outcome: 
         return unavailable(str(e))
     except GroupError:
         raise _not_told(code, "a series that when reads") from None
+    except Unreachable:                    # the same call works once the data can be loaded: nothing is written before
+        raise
     except Exception:  # noqa: BLE001 - recorded, and the signal registered without it
         return unavailable("the store's data after this run's cap could not be prepared")
     market, n = data.market(), len(ctx.market)
@@ -377,6 +379,8 @@ def _unseen(ctx: RunContext, trial: dict, code: str, when: str | None, outcome: 
         raise differs("this run's bars")
     try:
         found = _measured(ctx, market, later, [outcome], trial["rules"], longer, start, n - start)[outcome]
+    except Unreachable:
+        raise
     except Exception:  # noqa: BLE001
         return unavailable("the measurements could not be computed on the later bars")
     return ({"first_day": market.label(n), "last_day": market.label(len(market) - 1), "bars": len(market) - n, "measurements": found},

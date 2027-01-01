@@ -59,7 +59,7 @@ strategy_ranking:
 #   most_load: 0.7            # of the last minute, for each processor, before each check
 #   wait_minutes: 10          # for both; then the rest is left to the next session's step or the daily update
 #   tries: 3                  # of a check that breaks off; then the daily report names the strategy
-cache_limit_mb: 2048          # size limit for <instance>/cache
+cache_limit_mb: 2048          # size limit for <instance>/cache, without stock_files/ (2 GB at most, docs/stock-table.md)
 massive:
   base_url: "https://api.massive.com"
   max_concurrent_requests: 5

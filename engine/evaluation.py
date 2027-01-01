@@ -101,7 +101,7 @@ from .sim.schedule import ScheduleError, read_schedule
 from .simconfig import simulator_settings
 from .sources import discount, discount_factor, idea_behind
 from .stops import NotFinished, Stopped, is_limit, last_try, stopped, twice, unless_stopped
-from .storage import Storage, open_storage
+from .storage import Storage, Unreachable, open_storage
 from .tools.common import no_later
 from .tools.strategies import build_account, code_checksum
 from .tools.universe import names_in_store
@@ -926,7 +926,7 @@ def evaluate_strategy(inst: Instance, strategy_id: str, *, release: bool = True,
             # the holdout is spent: what happened is recorded, then the error goes on
             record.update(verdict=ERROR, failure_category=ERROR, failure=None, report=None, thresholds=settings,
                           holdout_released=True, release=state["released"], error=f"{type(exc).__name__}: {exc}"[:500],
-                          stopped=stopped(exc),
+                          stopped=str(exc) if isinstance(exc, Unreachable) else stopped(exc),
                           finished=_now(), seconds=time.perf_counter() - clock)
             record["holdout"].update(state["holdout"] or {})
             _write(inst, ledger, record, None)

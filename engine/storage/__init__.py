@@ -4,12 +4,12 @@ from __future__ import annotations
 from pathlib import Path
 
 from ..config import ConfigError, Instance
-from .base import ChecksumMismatch, OutsideLakeError, Storage, StorageError, normalize_key
+from .base import ChecksumMismatch, OutsideLakeError, Storage, StorageError, Unreachable, normalize_key
 from .local import LocalStorage
 from .s3 import S3Storage
 
 __all__ = [
-    "Storage", "StorageError", "OutsideLakeError", "ChecksumMismatch", "LocalStorage", "S3Storage",
+    "Storage", "StorageError", "OutsideLakeError", "ChecksumMismatch", "Unreachable", "LocalStorage", "S3Storage",
     "normalize_key", "open_storage", "build_s3_client",
 ]
 
@@ -21,21 +21,23 @@ def _placeholder(value: object) -> bool:
 def build_s3_client(cfg: dict, access_key: str, secret_key: str):
     """boto3 S3 client from instance configuration; assumes a role if one is configured."""
     import boto3
+    from botocore.config import Config
 
+    line = Config(connect_timeout=10)        # where there is no line: the readers try again themselves (s3.py)
     region = cfg.get("region")
     endpoint = cfg.get("endpoint_url") or None
     role = cfg.get("role_arn") or None
     if not role:
         return boto3.client(
             "s3", aws_access_key_id=access_key, aws_secret_access_key=secret_key,
-            region_name=region, endpoint_url=endpoint,
+            region_name=region, endpoint_url=endpoint, config=line,
         )
     import botocore.session
-    from botocore.credentials import RefreshableCredentials
+    from botocore.credentials import DeferredRefreshableCredentials
 
     sts = boto3.client(
         "sts", aws_access_key_id=access_key, aws_secret_access_key=secret_key,
-        region_name=region, endpoint_url=cfg.get("sts_endpoint_url") or None,
+        region_name=region, endpoint_url=cfg.get("sts_endpoint_url") or None, config=line,
     )  # STS is not served by S3-compatible endpoints; only an explicit STS endpoint is used
 
     def refresh() -> dict:
@@ -45,13 +47,12 @@ def build_s3_client(cfg: dict, access_key: str, secret_key: str):
             "token": c["SessionToken"], "expiry_time": c["Expiration"].isoformat(),
         }
 
-    creds = RefreshableCredentials.create_from_metadata(
-        metadata=refresh(), refresh_using=refresh, method="sts-assume-role"
-    )
+    # asked for at the first request, so that what is kept of the lake can be read without a line
+    creds = DeferredRefreshableCredentials(refresh_using=refresh, method="sts-assume-role")
     bsession = botocore.session.get_session()
     bsession._credentials = creds  # documented pattern for auto-refreshing assumed-role credentials
     bsession.set_config_variable("region", region)
-    return boto3.Session(botocore_session=bsession).client("s3", endpoint_url=endpoint)
+    return boto3.Session(botocore_session=bsession).client("s3", endpoint_url=endpoint, config=line)
 
 
 def open_storage(inst: Instance) -> Storage:
@@ -77,5 +78,9 @@ def open_storage(inst: Instance) -> Storage:
             if _placeholder(s3.get(k)):
                 raise ConfigError(f"storage.s3.{k} is not set in {inst.config_dir / 'storage.yaml'}")
         client = build_s3_client(s3, inst.secret("AWS_ACCESS_KEY_ID"), inst.secret("AWS_SECRET_ACCESS_KEY"))
-        return S3Storage(client, s3["bucket"], s3["lake_folder"], bool(s3.get("use_sha256_checksum", True)))
+        storage = S3Storage(client, s3["bucket"], s3["lake_folder"], bool(s3.get("use_sha256_checksum", True)))
+        if not inst.load_config("instance").get("trial_copy_of"):
+            from ..stock_files import StockFiles          # here: it reads the lake through this module
+            storage.kept = StockFiles(inst.cache_dir, inst.ledger_dir)
+        return storage
     raise ConfigError("storage.backend must be 'local' or 's3'")

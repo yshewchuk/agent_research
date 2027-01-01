@@ -7,8 +7,9 @@ from __future__ import annotations
 
 import hashlib
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from pathlib import Path
-from typing import BinaryIO
+from typing import Any, BinaryIO
 
 
 class StorageError(Exception):
@@ -21,6 +22,11 @@ class OutsideLakeError(StorageError):
 
 class ChecksumMismatch(StorageError):
     pass
+
+
+class Unreachable(StorageError):
+    """The line to the storage was down, or kept breaking off, for longer than a reader waits. The trial log keeps the text,
+    so it names the kind of error and no bucket, key or address."""
 
 
 def normalize_key(key: str, allow_empty: bool = False) -> str:
@@ -56,6 +62,8 @@ class Storage(ABC):
     """Guarded storage. Subclasses implement the underscore methods, which only ever
     receive keys that have passed the guard."""
 
+    kept = None        # of a remote one: the stock table's files that this machine keeps (engine/stock_files.py)
+
     # --- public, guarded API ---
     def put(self, key: str, data: bytes) -> str:
         """Write and verify by checksum. Returns the sha256 hex digest."""
@@ -89,15 +97,24 @@ class Storage(ABC):
             sha, size = _digest(f)
             f.seek(0)
             self._put(key, f, sha)
-        with self._open(key) as stored:
-            if _digest(stored) != (sha, size):
-                raise ChecksumMismatch(f"what was read back of {key} is not what was written")
+
+        def read_back():
+            with self._open(key) as stored:
+                return _digest(stored)
+
+        if self._patiently(read_back) != (sha, size):
+            raise ChecksumMismatch(f"what was read back of {key} is not what was written")
         return sha, size
 
     def get_large(self, key: str, path: str | Path) -> tuple[str, int]:
         """Read into a file without holding it in memory. Returns the sha256 and size of what was read."""
-        with self._open(normalize_key(key)) as stored, open(path, "wb") as f:
-            return _digest(stored, f)
+        key = normalize_key(key)
+
+        def read():
+            with self._open(key) as stored, open(path, "wb") as f:
+                return _digest(stored, f)
+
+        return self._patiently(read)
 
     def exists(self, key: str) -> bool:
         return self._exists(normalize_key(key))
@@ -122,6 +139,10 @@ class Storage(ABC):
         return len(keys)
 
     # --- backend hooks ---
+    def _patiently(self, read: Callable[[], Any]) -> Any:
+        """What `read` gives. A backend at the end of a line tries again when it breaks off."""
+        return read()
+
     @abstractmethod
     def _put(self, key: str, data: bytes | BinaryIO, sha256: str) -> None: ...
 

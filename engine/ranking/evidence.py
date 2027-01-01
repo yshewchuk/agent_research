@@ -50,6 +50,7 @@ from ..runs import RunError, held_names, rebuilt
 from ..sandbox import later
 from ..sessions import sessions_between
 from ..stock_groups import GroupError
+from ..storage import Unreachable
 from ..tools.kept_values import KeptValues
 from ..util import parse_date
 from .model import RETURN, Pair, family
@@ -291,7 +292,7 @@ def recomputed(inst: Instance, ledger: Ledger, cards: Sequence[dict], cap, paral
                         if values is not None:
                             return card, market, values, None
                     run = ctx.runner.run("signal", code, ctx.signal_data(card, ctx.whole_data), tag="owner", group=group)
-                except (GroupError, LedgerError, RunnerError, RunError) as e:
+                except (GroupError, LedgerError, RunnerError, RunError, Unreachable) as e:
                     return card, None, None, str(e)
                 if not run.ok:
                     return card, None, None, "its stored code does not run to the end on this data"

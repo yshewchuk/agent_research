@@ -13,6 +13,7 @@ from ..runner import MAX_MESSAGE, RunnerError, StrategyError
 from ..runs import RunContext, open_run
 from ..sources import ENGINE_WEB_TOOLS
 from ..staticcheck import check_code, rejection_message
+from ..storage import Unreachable
 from ..workingcopy import parse_cap
 
 MAX_CODE_BYTES = 50_000
@@ -24,6 +25,16 @@ ENDED_BY_CLOSING = ("stock_group", "rank_stocks", "explore", "chart", "test_sign
 # kept by the tool itself, in the ledger (engine/ledger.py says why) or beside the transcript (tools/web.py), and left out
 # of the trial log, so these calls use up no budget and change no other tool's reply
 NOT_IN_THE_TRIAL_LOG = ("request_tool", *ENGINE_WEB_TOOLS)
+
+
+# what every tool says when the lake cannot be reached. Neither text says where it lies or what was asked for
+NOT_LOADED = {
+    "type": "DataNotLoaded", "line": None,
+    "message": ("The data for this call could not be loaded, because the connection to the data storage is down or keeps breaking off. "
+                "The code is not at fault, and the call counts no trial. You can make the same call again, best after a few minutes.")}
+# and for a part of a reply that stands without it
+NOT_LOADED_PART = ("the data for it could not be loaded, because the connection to the data storage is down or keeps breaking off; the code "
+                   "is not at fault")
 
 
 class ToolError(Exception):
@@ -215,7 +226,8 @@ def trials_counted(status: str, trials: int, code_ran: bool) -> int:
     So: an exception raised by the code, output the engine refuses, a time, processor, memory
     or output limit, a crash, and a `look_ahead` or `free_form` rejection each count 1. A call
     refused before any code runs (`input`, `static`, `closed`, `trial`), and a call in which the
-    sandbox did not start (`RunnerError`), count 0. A refusal for the call's form also uses up no
+    sandbox did not start (`RunnerError`), count 0. So does one whose data could not be loaded
+    (NOT_LOADED), even if code had run by then: see `call`. A refusal for the call's form also uses up no
     tool call: see `refused_for_its_form`.
     """
     if status == "ok":
@@ -248,6 +260,8 @@ def call(inst, run_id: str, name: str, args, tools: dict[str, Callable[[RunConte
     except StrategyError as e:
         # the strategy's own failure (an exception, a limit, an answer out of form): its code ran
         reply = Reply(status="error", error=e.error)
+    except Unreachable as e:
+        reply = Reply(status="error", error=NOT_LOADED, record={"not_loaded": str(e)})
     except RunnerError as e:
         reply = Reply(status="error", error={"type": "RunnerError", "message": str(e)[:MAX_MESSAGE], "line": None})
     except Exception as e:  # noqa: BLE001 - a failed call is still a logged call
@@ -258,6 +272,8 @@ def call(inst, run_id: str, name: str, args, tools: dict[str, Callable[[RunConte
     if ctx.code_ran and reply.status != "ok":
         # a call that asked for several parameter settings counts them all once its code has run
         counted = max(counted, int(ctx.cache.get("trials_once_run", 1)))
+    if reply.error is NOT_LOADED:
+        counted = 0                     # whatever had run by then, the code did not choose this failure and is told nothing by it
     entry = {
         "role": ctx.role, "tool": name, "store": ctx.store, "cap": ctx.cap,
         "outcome": reply.outcome, "status": reply.status, "trials": counted, "code_ran": ctx.code_ran,

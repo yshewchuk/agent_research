@@ -8,7 +8,8 @@ from contextlib import contextmanager
 from ..gates.claims import claim_of
 from ..gates.tested import for_agents, report_for_agents
 from ..ledger import HoldoutCountChanged, LedgerError, now_utc
-from .common import Inputs, Rejected, Reply, no_later
+from ..storage import Unreachable
+from .common import NOT_LOADED, Inputs, Rejected, Reply, no_later
 from .records import _confirmation
 from .redaction import HIDDEN, Scrubber
 
@@ -169,6 +170,15 @@ def evaluate(ctx, args):
                                            evaluations_started=ctx.record["evaluations_started"])
         try:
             record = evaluate_strategy(ctx.inst, sid, review=review, runner=ctx.runner)
+        except Unreachable:
+            if ctx.ledger.holdout_release(review["checksum"]) is not None:
+                raise Rejected("not_finished", "The evaluation was not finished, because the connection to the data storage was lost during "
+                               "the final test. This says nothing about the strategy, and it cannot be repeated.") from None
+            # nothing was released or recorded, so the same call may be made again
+            ctx.record["evaluations_started"].remove(sid)
+            ctx.record = ctx.ledger.update_run(ctx.run_id, f"run {ctx.run_id}: the data to evaluate {sid} did not come",
+                                               evaluations_started=ctx.record["evaluations_started"])
+            raise
         except HoldoutCountChanged:
             raise Rejected("holdout", "Another strategy sharing a signal released its holdout. "
                            "This holdout is unused. A new run is needed to repeat the gates.") from None
@@ -219,7 +229,7 @@ def _scrubber(ctx):
 
 def public_reply(ctx, doc):
     """Keep diagnostics from the engine and from submitted code on the trusted side."""
-    if doc["status"] == "error":
+    if doc["status"] == "error" and doc["error"] != NOT_LOADED:
         doc["error"] = {"type": "EngineError", "message": "The engine could not complete this call.", "line": None}
     scrubber = _scrubber(ctx)
 

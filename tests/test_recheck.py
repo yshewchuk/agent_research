@@ -15,9 +15,9 @@ from engine.config import Instance
 from engine.confirmation import at_registration, confirmation
 from engine.instance import init_instance
 from engine.ledger import Ledger
-from engine.runs import end_run, start_run
+from engine.runs import RunContext, end_run, start_run
 from engine.sandbox import lockdown
-from engine.storage import open_storage
+from engine.storage import Unreachable, open_storage
 from tests.test_boundaries import ON_BBB, strategy
 from tests.stores import set_config, write_store
 from tests.synth import FIRST_DAY_NUMBER, bars_frame, dividends_frame, random_walk, splits_frame
@@ -231,6 +231,31 @@ def test_what_cannot_be_reproduced_is_reported_and_left_alone(inst, capsys, chan
         with ledger._writing("a test's card"):
             (file / "card.json").write_text(kept)
             (file / "rechecks.jsonl").write_text(rechecks)
+
+
+def test_a_lost_line_leaves_one_card_alone_and_the_rest_goes_on(inst, capsys, monkeypatch):
+    files = [inst.ledger_dir / "signals" / sid / "rechecks.jsonl" for sid in ("sig-0001", "sig-0004")]
+    kept, unseen, asked = [f.read_text() for f in files], RunContext.unseen_data, []
+
+    def once_down(ctx):
+        asked.append(ctx)
+        if len(asked) == 1:
+            raise Unreachable("the data storage could not be reached (ReadTimeoutError)")
+        return unseen(ctx)
+
+    monkeypatch.setattr(RunContext, "unseen_data", once_down)
+    ledger = Ledger(inst.ledger_dir)
+    with ledger._writing("a test's re-check"):
+        for f in files:
+            f.unlink()
+    try:
+        out = command(inst, capsys, "--signal", "sig-0001", "--signal", "sig-0004")
+        assert "the data storage could not be reached (readtimeouterror)" in out.lower() and "1 left alone" in out
+        assert len(asked) == 2 and "sig-0004 (a later cut-off; duplicate of sig-0001): confirmed" in out
+    finally:
+        with ledger._writing("a test's re-check"):
+            for f, text in zip(files, kept):
+                f.write_text(text)
 
 
 def test_a_store_that_no_longer_reaches_the_stretch_is_said(inst, capsys):

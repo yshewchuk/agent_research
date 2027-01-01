@@ -122,4 +122,16 @@ The files of single days hold prices and volume as traded, because the stocks wi
 
 The reader uses the downloader's manifest hashes when present and verifies them when reading raw files. Otherwise it hashes the raw files directly. When an input changes the builder rechecks histories across year boundaries and writes only years with changed records. It reads all histories again for that, about 14 ms of processor time for each stock with 20 years (measured on 500 stocks, so some 70 seconds for 5,000; the dividends have since added about 2 ms), and nothing when no file was added. Local temporary disk holds CSVs and yearly records. Each year's Parquet file is sorted by date then ID. Prices, shares and traded value are 64-bit, returns are 32-bit, and repeated labels use dictionary encoding. An engine reader can project only the fields it needs, read batches in year order and carry the final partial day into the next batch. The optional [stock group tool](series.md#stock-groups) uses only anonymous arrays in a separate sandbox job.
 
+### The copy on this machine
+
+Each group test and each ranking reads the files of several years. Where the lake is in remote storage, a file is fetched the first time a session needs it and then kept in the instance's `cache/stock_files/` (`engine/stock_files.py`). Later calls of any session read it from there, also while the connection is down. The index is kept when a run starts, so the run goes on with the same table when a new version is built, as long as the files it needs are kept or have not changed. A file that changed before any session had fetched it is gone, and the call fails.
+
+- A file is named by the checksum that the index gives for it and is compared with it at every read. One that does not match is removed and fetched again.
+- When two sessions need the same file, one fetches it and the other waits.
+- After a new version of the table, the files that neither it nor an open run names are removed. A run that began more than two days ago counts as ended.
+- The folder holds 2 GB at most, and the files unused for longest go first. It is no part of `cache_limit_mb`. Nothing more is kept when less than 5 GB would be left free on the disk.
+- Only root can enter the folder, and no job in the sandbox can read it. `research purge-data` removes it with the rest of the cache.
+
+A lake on this machine is read where it lies. So is that of a trial's throwaway instance, which keeps no copy either.
+
 Run `uv run python -m tests.study_stock_table` on Linux to reproduce the synthetic warning, dividend and performance measurements. The timing starts with local raw files already present. Peak process memory includes generating them, and the read measures a local scan immediately after writing.

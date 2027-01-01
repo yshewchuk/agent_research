@@ -156,6 +156,7 @@ class AgentsConfig:
     auth: str = "login"                          # login: the machine's Claude Code login; api_key: ANTHROPIC_API_KEY from .env
     command: str = "claude"                      # the Claude Code executable
     startup_seconds: float = 120.0               # how long the session may take to report what it was given
+    provider_patience_minutes: float = 15.0      # how long a session of Claude Code keeps trying to reach the provider (`patience` in launcher.py)
     parallel: int = 3                            # agents a trial runs at once
     provider: str = "claude"
     fresh_eyes_share: float = 0.0                # share of finder sessions that do not see earlier work (fresh_eyes.py)
@@ -270,6 +271,7 @@ def load_agents_config(inst: Instance) -> AgentsConfig:
                           "every address below them is closed too")
     return AgentsConfig(provider=check_provider(m.get("provider", d.provider)), work_dir=work, auth=auth, command=command,
                         startup_seconds=_number(m, "startup_seconds", d.startup_seconds, float, 1, where),
+                        provider_patience_minutes=_number(m, "provider_patience_minutes", d.provider_patience_minutes, float, 1, where),
                         parallel=_number(m, "parallel", d.parallel, int, 1, where), web_tools=web_tools,
                         web_access_developers=developers if isinstance(developers, bool) else float(developers),
                         web_searches=_number(m, "web_searches", d.web_searches, int, 1, where),
