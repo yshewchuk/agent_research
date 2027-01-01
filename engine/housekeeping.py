@@ -17,6 +17,7 @@ from pathlib import Path
 from .cache import KEPT_FILES, Cache, dir_size
 from .config import Instance
 from .downloads import HOUR, Downloads
+from .kept_files import OPEN_FOR
 from .ledger import Ledger
 from .runner import RunnerConfig
 from .storage import Storage
@@ -51,7 +52,9 @@ def remove_leftovers(inst: Instance) -> int:
 def tidy(inst: Instance, storage: Storage, now: datetime) -> str:
     """Clean up, and say what the kept files take and what went since yesterday."""
     left, leftovers = 0, remove_leftovers(inst)
-    Cache.remove(inst.cache_dir / "stock_files")             # where the stock table alone was kept before there was one folder for all
+    before = inst.cache_dir / "stock_files"                  # of the stock table alone, which a session on an older engine may still read
+    if before.is_dir() and time.time() - before.stat().st_mtime > OPEN_FOR.total_seconds():
+        Cache.remove(before)
     if storage.kept is not None:
         left = storage.kept.tidy()
     old = sum(Downloads(inst.reports_dir).since("removed", _yesterday(now)).values())

@@ -150,7 +150,10 @@ def test_what_is_kept_and_removed_is_said(inst, monkeypatch):
     storage.put("raw/a", b"y" * 3_000_000)
     assert housekeeping.tidy(inst, storage, datetime.now(timezone.utc)) == \
         "3 MB of at most 4.0 GB; removed 2 MB of them in 24 hours and 0 MB of leftovers"
-    assert not (inst.cache_dir / "stock_files").exists() and (inst.cache_dir / KEPT_FILES).is_dir()
+    assert (inst.cache_dir / "stock_files").exists() and (inst.cache_dir / KEPT_FILES).is_dir()
+    os.utime(inst.cache_dir / "stock_files", (time.time() - 3 * 24 * 3600,) * 2)
+    housekeeping.tidy(inst, storage, datetime.now(timezone.utc))
+    assert not (inst.cache_dir / "stock_files").exists()
 
 
 # ---------- disk ----------
