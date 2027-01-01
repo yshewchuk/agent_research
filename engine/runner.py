@@ -844,7 +844,17 @@ class Runner:
 
         job = {"entry": "stock_group", "combine": combine, "minimum": minimum, "blocks": blocks,
                "bars": bars, "cutoffs": cutoffs}
+        self._remove_old_stock_jobs()
         return self._one_job(code, job, write, tag, self.config.limits, bars)
+
+    def _remove_old_stock_jobs(self) -> None:
+        """A job's folder goes when the job ends. One whose engine was killed stays until its run is closed, and the
+        stock arrays in it are large, so the next job of this kind removes those left more than an hour ago."""
+        before = time.time() - 3600 - self.config.limits.wall_seconds
+        for held in self.config.jobs_dir.glob("job-*/input/stocks_0.npz"):
+            with contextlib.suppress(OSError):
+                if held.stat().st_mtime < before:
+                    shutil.rmtree(held.parent.parent, ignore_errors=True)
 
     def _one_job(self, code, description, write, tag, limits, bars, columns=None):
         sup = self.support()

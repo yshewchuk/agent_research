@@ -1,4 +1,7 @@
 """What a ranking of single stocks is worth, measured on made-up stocks only."""
+import os
+import time
+
 import numpy as np
 import pytest
 
@@ -87,6 +90,22 @@ def lake(tmp_path):
 
 def through(storage, keys, code, tmp_path):
     return ranking.compute_scores(storage, load_index_document(storage)[1], Runner(RunnerConfig(tmp_path / "jobs")), "test", keys, code, bands())
+
+
+@needs_sandbox
+def test_nothing_is_left_of_a_job_and_what_a_killed_engine_left_goes_with_the_next_one(lake, tmp_path):
+    days = np.array(["2021-01-04", "2021-01-05"], "datetime64[D]")
+    write_year(lake, observations(days, 60).ravel())
+    jobs = tmp_path / "jobs"
+    for name, table, hours in (("job-old", "stocks_0", 3), ("job-new", "stocks_0", 0), ("job-other", "bars", 3)):
+        (folder := jobs / name / "input").mkdir(parents=True)
+        (folder / f"{table}.npz").write_bytes(b"x")
+        os.utime(folder / f"{table}.npz", (time.time() - 3600 * hours,) * 2)
+    through(lake, days.astype(np.int64), formulas("s.close"), tmp_path)
+    assert {p.name for p in jobs.iterdir()} == {"job-new", "job-other"}
+    with pytest.raises(GroupError):
+        through(lake, days.astype(np.int64), formulas("s.sample_part + 1"), tmp_path)
+    assert {p.name for p in jobs.iterdir()} == {"job-new", "job-other"}
 
 
 @needs_sandbox
