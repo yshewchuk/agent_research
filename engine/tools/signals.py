@@ -650,6 +650,18 @@ def declared_origin(ctx: RunContext, origin: dict | None) -> tuple[dict | None, 
     return {**origin, "sources": found, "pages": web_sources.opened_before(seen)}, web_sources.label(found)
 
 
+def read_besides_bars(ctx: RunContext, trial: dict, data, read: list[str]) -> dict:
+    """What a signal read besides bars, with the facts that date it, as its card has them."""
+    offered, out = {e["name"]: e for e in ctx.series.get("offered") or []}, {}
+    if frozen := trial.get("stock_groups"):
+        out["stock_groups"] = frozen
+        for name in frozen:
+            have = np.flatnonzero(np.isfinite(data.market().reference[name]))
+            offered[name] = {"name": name, "source": "stock_group", "known": SAME_DAY,
+                             "first_day": data.market().label(int(have[0])) if len(have) else None}
+    return {**out, "series": [offered[name] for name in read]}
+
+
 SECOND_CLAIM = "a copy of a signal registered under the other claim: it is not measured a second time"
 
 
@@ -679,6 +691,20 @@ def _for_the_comparison(ctx: RunContext, trial: dict, values: np.ndarray) -> dic
 
 def _copy_of_own(ctx: RunContext, trial: dict, values: np.ndarray) -> str | None:
     return compared_with(ctx, trial, values, [], OwnWork(ctx.whole_ledger, ctx.run_id))["duplicate_of"]
+
+
+def enough_windows(ctx: RunContext, windows, outcome: dict) -> None:
+    """Refuse a signal with too little history behind it (`min_independent_windows`), before any code runs."""
+    floor = ctx.settings["min_independent_windows"]
+    if floor and (windows is None or windows < floor):
+        have = "none" if windows is None else f"{windows:.1f}".rstrip("0").rstrip(".")
+        raise Rejected("too_few_windows",
+                       f"that signal has {have} independent windows in this run's data (outcome "
+                       f"windows that do not overlap) and registration needs at least {floor}. There is too little history behind it to "
+                       "tell a real effect from luck: a series that starts late, a signal that is rarely defined, or "
+                       "a long horizon each leave fewer windows. A shorter horizon, or a signal defined on more "
+                       "bars, has more. No card was written and no trial is counted.",
+                       outcome=outcome)
 
 
 def register_signal(ctx: RunContext, args: dict) -> Reply:
@@ -728,12 +754,15 @@ def register_signal(ctx: RunContext, args: dict) -> Reply:
     nothing of either.
     """
     web = web_sources.has_web(ctx.record)
-    inp = Inputs(args, "trial_id", "title", "predicts", "reason", "sources", "notes", *(ORIGIN_FIELDS if web else ()))
+    stocks = bool(ctx.record.get("stock_ranking"))
+    inp = Inputs(args, "trial_id", "title", "predicts", "reason", "sources", "notes", *(ORIGIN_FIELDS if web else ()),
+                 *(("outcome",) if stocks else ()))
     trial_id = inp.text("trial_id", 120)
     title, predicts = inp.text("title", 120), inp.text("predicts", 500)
     reason, notes = inp.text("reason", 2000), inp.text("notes", 4000, required=False)
     sources = inp.take(_sources, args)
     origin = web_sources.take_origin(inp, args) if web else None
+    label = inp.text("outcome", 20, required=False) if stocks else None
     inp.check()
 
     trial = ctx.ledger.find_trial(trial_id)
@@ -742,29 +771,27 @@ def register_signal(ctx: RunContext, args: dict) -> Reply:
     if trial["run"] != ctx.run_id:
         raise Rejected("trial", "that trial belongs to another run; a signal is registered from a passing "
                                 "test_signal trial of the same run")
-    if trial["tool"] != "test_signal":
+    ranks_stocks = stocks and trial["tool"] == "rank_stocks"
+    if trial["tool"] != "test_signal" and not ranks_stocks:
         raise Rejected("trial", f"that trial is a {trial['tool']} call; only a test_signal trial can be registered")
     if trial["status"] != "ok":
         raise Rejected("trial", f"that trial did not pass (its status is '{trial['status']}'); only a passing "
                                 "test_signal trial can be registered")
+    if ranks_stocks:
+        from . import stock_ranking                  # here, since that module uses this one
+        return stock_ranking.register(ctx, trial, label, origin, {
+            "title": title, "predicts": predicts, "reason": reason, "sources": sources, "notes": notes})
+    if label:
+        raise Rejected("input", "outcome names one of the outcomes of a rank_stocks trial; a test_signal trial has one already")
     # asked here first so that a repeated call costs nothing; the check that decides is made by
     # the ledger when the card is written, with its lock held (see write_signal)
     already = [c["signal_id"] for c in ctx.ledger.signals() if c.get("trial_id") == trial_id]
     if already:
         raise Rejected("trial", f"that trial is already registered as {already[0]}")
 
-    floor = ctx.settings["min_independent_windows"]
     # a trial tested while the floor was off has no count of its own
-    windows = trial.get("independent_windows", (trial.get("measurements") or {}).get("independent_observations"))
-    if floor and (windows is None or windows < floor):
-        have = "none" if windows is None else f"{windows:.1f}".rstrip("0").rstrip(".")
-        raise Rejected("too_few_windows",
-                       f"that signal has {have} independent windows in this run's data (outcome "
-                       f"windows that do not overlap) and registration needs at least {floor}. There is too little history behind it to "
-                       "tell a real effect from luck: a series that starts late, a signal that is rarely defined, or "
-                       "a long horizon each leave fewer windows. A shorter horizon, or a signal defined on more "
-                       "bars, has more. No card was written and no trial is counted.",
-                       outcome=trial["outcome"])
+    enough_windows(ctx, trial.get("independent_windows", (trial.get("measurements") or {}).get("independent_observations")),
+                   trial["outcome"])
     ask_about_pages(ctx, origin)
 
     # a second, denser look-ahead test before anything is written: more cut-offs than test_signal
@@ -810,15 +837,7 @@ def register_signal(ctx: RunContext, args: dict) -> Reply:
     if trial.get("measured_by"):
         fields["measured_by"] = trial["measured_by"]      # what was measured (engine/outcomes.py, definitions)
     if read:
-        # what the signal read besides bars, with the facts that date it
-        offered = {e["name"]: e for e in ctx.series.get("offered") or []}
-        if frozen := trial.get("stock_groups"):
-            fields["stock_groups"] = frozen
-            for name in frozen:
-                have = np.flatnonzero(np.isfinite(data.market().reference[name]))
-                offered[name] = {"name": name, "source": "stock_group", "known": SAME_DAY,
-                                 "first_day": data.market().label(int(have[0])) if len(have) else None}
-        fields["series"] = [offered[name] for name in read]
+        fields.update(read_besides_bars(ctx, trial, data, read))
         record["series"] = read
     if unseen is not None:
         fields["unseen"] = unseen
@@ -884,7 +903,8 @@ def correct_signal(ctx: RunContext, args: dict) -> Reply:
     inp = Inputs(args, "signal_id", "correction")
     signal_id, correction = inp.text("signal_id", 60), inp.text("correction", MAX_CORRECTION)
     inp.check()
-    own = [c["signal_id"] for c in ctx.ledger.signals() if c.get("run") == ctx.run_id]
+    cards = [*ctx.ledger.signals(), *(ctx.ledger.stock_signals() if ctx.record.get("stock_ranking") else ())]
+    own = [c["signal_id"] for c in cards if c.get("run") == ctx.run_id]
     if signal_id not in own:
         raise Rejected("signal", f"this run did not register {signal_id!r}; it can correct "
                                  f"{', '.join(own[-20:]) or 'nothing yet: register_signal comes first'}")

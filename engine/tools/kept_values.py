@@ -20,6 +20,9 @@ day and nothing about a single stock. A series is there only once `compute` in e
 with its look-ahead check. The tool `stock_group` itself never uses one: each of its calls is a trial with a check of
 its own. Nor do evaluations, paper accounts, the owner's re-check and the scoring of a benchmark.
 
+How a registered score orders the single stocks (`KeptOrders`, in stock_orders/) is kept by the same rules, since every new
+one is compared with it: on every tenth session, the place of each stock in steps of 1/250 and no ID.
+
 Only root can enter the folders, no tool offers what is in them, and `research purge-data` empties them with the rest
 of the cache.
 """
@@ -59,6 +62,8 @@ GROUPS_FOLDER = "stock_group_series"
 # times (`Cache.check`), so many more would be felt there
 GROUPS_LIMIT = 100 * 1024 * 1024
 GROUPS_SHARE = 0.1        # and no more than this share of `cache_limit_mb`, where that is less
+ORDERS_FOLDER = "stock_orders"
+ORDERS_LIMIT = 300 * 1024 * 1024       # about 300 scores over ten years
 SEAL = 32                 # bytes of the checksum a file begins with
 VARIES = {"now", "today", "utcnow", "random", "sample", "samples"}     # how allowed code reaches the clock or chance
 # the engine's code between the tables and the sandbox, by content. Read once, like the rest of the code
@@ -163,7 +168,7 @@ class KeptGroups:
     """The kept daily series of stock groups, as one call may use them on the days `keys`."""
 
     def __init__(self, ctx: RunContext, keys: np.ndarray):
-        self._ctx, self._days = ctx, len(keys)
+        self._ctx, self._shape, self._limit, self._type = ctx, (len(keys),), GROUPS_LIMIT, np.float64
         self._folder = ctx.inst.cache_dir / GROUPS_FOLDER
         self._rests_on: dict | None = None        # None: nothing is kept, and everything is worked out
         if ctx.role not in ("finder", "developer"):
@@ -197,13 +202,13 @@ class KeptGroups:
             return
         with contextlib.suppress(OSError):
             self._folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-            content = _sealed(self._folder / name, daily)
+            content = _sealed(self._folder / name, daily, self._type)
             with _held(self._folder):             # one at a time, so that all of them together never pass the limit
                 if self._kept(name) is None and self._make_room(len(content)):
                     _write_sealed(self._folder / name, content)
 
     def _kept(self, name: str) -> np.ndarray | None:
-        daily = _read_sealed(self._folder / name, (self._days,))
+        daily = _read_sealed(self._folder / name, self._shape, self._type)
         if daily is not None:
             with contextlib.suppress(OSError):
                 os.utime(self._folder / name)     # last used now: see `_make_room`
@@ -226,7 +231,7 @@ class KeptGroups:
 
     def _make_room(self, size: int) -> bool:
         """Remove the series unused for longest until one of `size` bytes fits. False when none ever would."""
-        room = int(min(GROUPS_LIMIT, self._ctx.inst.cache_limit_bytes * GROUPS_SHARE)) - size
+        room = int(min(self._limit, self._ctx.inst.cache_limit_bytes * GROUPS_SHARE)) - size
         if room < 0:
             return False
         with os.scandir(self._folder) as listing:
@@ -240,7 +245,17 @@ class KeptGroups:
         return True
 
 
-# ---------- what both use ----------
+class KeptOrders(KeptGroups):
+    """The kept orders of scores of single stocks. `shape`: that of the order of any score on these days, whose columns
+    are the stocks that were members in them."""
+
+    def __init__(self, ctx: RunContext, keys: np.ndarray, shape: tuple[int, int]):
+        super().__init__(ctx, keys)
+        self._shape, self._limit, self._type = shape, ORDERS_LIMIT, np.uint8
+        self._folder = ctx.inst.cache_dir / ORDERS_FOLDER
+
+
+# ---------- what they use ----------
 
 def _year_files(ctx: RunContext, storage: Storage) -> list[dict] | None:
     """What the store's index says of every year of the stock table, or None when it is not the index the run
@@ -263,14 +278,14 @@ def _seal(file: Path, content: bytes) -> bytes:
     return hashlib.sha256(f"{file.parent.name}/{file.name}\n".encode() + content).digest()
 
 
-def _sealed(file: Path, values: np.ndarray) -> bytes:
+def _sealed(file: Path, values: np.ndarray, kind=np.float64) -> bytes:
     """What `file` is to hold: the checksum of its name and content, and the content."""
     out = io.BytesIO()
-    np.save(out, np.asarray(values, dtype=np.float64), allow_pickle=False)
+    np.save(out, np.asarray(values, dtype=kind), allow_pickle=False)
     return _seal(file, out.getvalue()) + out.getvalue()
 
 
-def _read_sealed(file: Path, shape: tuple[int, ...]) -> np.ndarray | None:
+def _read_sealed(file: Path, shape: tuple[int, ...], kind=np.float64) -> np.ndarray | None:
     try:
         raw = file.read_bytes()
         if raw[:SEAL] != _seal(file, raw[SEAL:]):
@@ -278,7 +293,7 @@ def _read_sealed(file: Path, shape: tuple[int, ...]) -> np.ndarray | None:
         values = np.load(io.BytesIO(raw[SEAL:]), allow_pickle=False)
     except (OSError, ValueError, EOFError):
         return None
-    return values if values.dtype == np.float64 and values.shape == shape else None
+    return values if values.dtype == kind and values.shape == shape else None
 
 
 def _write_sealed(file: Path, content: bytes) -> None:

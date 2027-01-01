@@ -3,6 +3,10 @@
 Interpret the small Python subset directly. In particular there is no Python namespace,
 indexing, mutation, reduction across stocks or way to choose an axis. Even a full repeat
 cannot pick out the same column by position. Only the engine combines columns.
+
+With SCORES in place of a combination the second expression is score(s), and the result is the
+score of each selected member: one row per day, one column per anonymous, shuffled stock. It goes
+to the engine alone (engine/stock_ranking.py), which holds the key to the columns.
 """
 from __future__ import annotations
 
@@ -11,10 +15,14 @@ import math
 
 import numpy as np
 
+from .later import centred_ranks
+
 COMBINE = ("mean", "median", "share_positive", "std", "weighted_mean")
 FIELDS = ("open", "high", "low", "close", "volume", "traded_value", "close_return", "overnight_return",
           "intraday_return", "sessions_since", "date", "known_date", "is_member", "sample_part",
           "return_flagged", "flag_reason")
+SCORES = "scores"                         # not one of COMBINE: see the module text
+SCORE_FIELDS = (*FIELDS, "dividend")
 BINARY = {ast.Add: np.add, ast.Sub: np.subtract, ast.Mult: np.multiply, ast.Div: np.divide,
           ast.Pow: np.power, ast.Mod: np.remainder, ast.BitAnd: np.bitwise_and, ast.BitOr: np.bitwise_or,
           ast.Lt: np.less, ast.LtE: np.less_equal, ast.Gt: np.greater, ast.GtE: np.greater_equal,
@@ -38,31 +46,42 @@ def _past(name, x, n):
     return (window.std(ddof=0) if name == "std" else getattr(window, name)()).to_numpy()
 
 
+def _rank(x, members):
+    """Each member's place among that day's members with a finite value: 0 the lowest, 1 the highest, ties
+    sharing their average. Missing for everyone else. It depends on no column's position."""
+    use = members & np.isfinite(x)
+    others = np.maximum(use.sum(axis=1, keepdims=True) - 1, 1)
+    return np.where(use, centred_ranks(x, use) / others + 0.5, np.nan)
+
+
 class Program:
     """Parse once to find which columns and how much earlier history to supply. No eval or exec."""
 
     def __init__(self, code: str, combine: str):
-        if len(code) > MAX_CODE or combine not in COMBINE:
+        if len(code) > MAX_CODE or combine not in (*COMBINE, SCORES):
             raise ValueError("invalid code length or combination")
+        self.combine = combine
+        self.ranks_past = False            # whether a day's rank is read on a later day
+        second = "score" if combine == SCORES else "value"
         tree = ast.parse(code)
         if sum(1 for _ in ast.walk(tree)) > 300:
             raise ValueError("use smaller expressions")
         functions = {}
         for fn in tree.body:
-            if not (isinstance(fn, ast.FunctionDef) and fn.name in ("select", "value")
+            if not (isinstance(fn, ast.FunctionDef) and fn.name in ("select", second)
                     and fn.name not in functions and not fn.decorator_list and not fn.returns
                     and not getattr(fn, "type_params", None) and len(fn.args.args) == 1
                     and fn.args.args[0].arg == "s" and not fn.args.args[0].annotation
                     and not (fn.args.posonlyargs or fn.args.defaults or fn.args.kwonlyargs
                              or fn.args.vararg or fn.args.kwarg)
                     and len(fn.body) == 1 and isinstance(fn.body[0], ast.Return)):
-                raise ValueError("give just select(s) and value(s), each with a single return")
+                raise ValueError(f"give just select(s) and {second}(s), each with a single return")
             functions[fn.name] = fn.body[0].value
         if len(functions) != 2:
-            raise ValueError("both select(s) and value(s) are required")
+            raise ValueError(f"both select(s) and {second}(s) are required")
         self.fields = set()
         self.history = 0
-        value = functions["value"]
+        value = functions[second]
         if combine == "weighted_mean":
             if not isinstance(value, ast.Tuple) or len(value.elts) != 2:
                 raise ValueError("for weighted_mean return the pair of value and weight arrays")
@@ -70,12 +89,11 @@ class Program:
         else:
             values = [value]
         self.expressions = [self._expression(node) for node in [functions["select"], *values]]
-        self.combine = combine
 
     def _expression(self, node, depth=0):
         """Build only calls to fixed operations. Literals and field reads are the leaves."""
         if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "s":
-            if node.attr not in FIELDS:
+            if node.attr not in (SCORE_FIELDS if self.combine == SCORES else FIELDS):
                 raise ValueError("unknown stock column")
             self.fields.add(node.attr)
             return lambda s: s[node.attr]
@@ -100,6 +118,10 @@ class Program:
                 self.history = max(self.history, depth + n)
                 inner = self._expression(args[0], depth + n)
                 return lambda s: _past(name, inner(s), n)
+            if name == "rank" and self.combine == SCORES and len(args) == 1:
+                self.ranks_past |= depth > 0
+                ranked = self._expression(args[0], depth)
+                return lambda s: _rank(ranked(s), s["is_member"])
             if name not in CALLS or len(args) != CALLS[name][1]:
                 raise ValueError("unknown function or wrong number of arguments")
             op = CALLS[name][0]
@@ -149,7 +171,8 @@ def compute(code, job, panels):
     """Recompute each function on shorter histories before combining. A block includes
     its entire warm-up. A cut in one block cannot affect any earlier block."""
     program = Program(code, job["combine"])
-    result = np.full(job["bars"], np.nan)
+    scores = program.combine == SCORES
+    result = np.full((job["bars"], job["columns"]) if scores else job["bars"], np.nan)
     for (start, warm), panel in zip(job["blocks"], panels, strict=True):
         arrays = program.arrays(panel)
         days = len(arrays[0]) - warm
@@ -160,7 +183,11 @@ def compute(code, job, panels):
             if any(not np.array_equal(a[:stop, ::-1], b, equal_nan=True) for a, b in zip(arrays, again)):
                 raise ValueError("a stock function changed on repeat or shorter history")
         select, *values = [a[warm:] for a in arrays]
+        select = select & panel["is_member"][warm:]
+        if scores:
+            keep = select & np.isfinite(values[0])
+            result[start:start + days, :keep.shape[1]][keep] = values[0][keep]
+            continue
         with np.errstate(all="ignore"):
-            result[start:start + days] = _combine(program.combine, job["minimum"],
-                                                  select & panel["is_member"][warm:], *values)
+            result[start:start + days] = _combine(program.combine, job["minimum"], select, *values)
     return result

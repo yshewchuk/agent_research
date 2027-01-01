@@ -26,6 +26,7 @@ from .signals import correct_signal as _correct_signal
 from .signals import register_signal as _register_signal
 from .signals import test_signal as _test_signal
 from .stock_groups import stock_group as _stock_group
+from .stock_ranking import rank_stocks as _rank_stocks
 from .strategies import check_constraints as _check_constraints
 from .strategies import decline as _decline
 from .strategies import run_research_backtest as _run_research_backtest
@@ -56,7 +57,7 @@ TOOLS = {
 }
 TOOL_NAMES = tuple(TOOLS)
 # those that only some runs of a role have: `tools_for` says which
-SOME_RUNS_ONLY = {"stock_group": _stock_group, "search_web": _search_web, "read_page": _read_page}
+SOME_RUNS_ONLY = {"stock_group": _stock_group, "rank_stocks": _rank_stocks, "search_web": _search_web, "read_page": _read_page}
 
 # The tools each role is offered. A later role adds a line here.
 ROLE_TOOLS: dict[str, tuple[str, ...]] = {
@@ -73,6 +74,8 @@ def tools_for(role: str, record: dict | None = None) -> tuple[str, ...]:
     names = ROLE_TOOLS[role]
     if role == "finder" and record and record.get("stock_groups") and record["store"] == "curated":
         names = (*names, "stock_group")
+    if role == "finder" and record and record.get("stock_ranking") and record["store"] == "curated":
+        names = (*names, "rank_stocks")
     return (*names, *ENGINE_WEB_TOOLS) if record and engine_web(record) else names
 
 

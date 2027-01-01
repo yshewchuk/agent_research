@@ -19,8 +19,8 @@ MAX_CODE_BYTES = 50_000
 MAX_FREE_FORM = 20
 MAX_NAME = 40              # how much of an unknown field's name is quoted back
 # tools that stop working once the run's assignment has been closed
-ENDED_BY_CLOSING = ("stock_group", "explore", "chart", "test_signal", "register_signal", "correct_signal", "report_nothing_found",
-                    "check_constraints", "run_research_backtest", "submit_strategy", "decline", *ENGINE_WEB_TOOLS)
+ENDED_BY_CLOSING = ("stock_group", "rank_stocks", "explore", "chart", "test_signal", "register_signal", "correct_signal",
+                    "report_nothing_found", "check_constraints", "run_research_backtest", "submit_strategy", "decline", *ENGINE_WEB_TOOLS)
 # kept by the tool itself, in the ledger (engine/ledger.py says why) or beside the transcript (tools/web.py), and left out
 # of the trial log, so these calls use up no budget and change no other tool's reply
 NOT_IN_THE_TRIAL_LOG = ("request_tool", *ENGINE_WEB_TOOLS)

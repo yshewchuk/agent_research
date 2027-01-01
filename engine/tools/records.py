@@ -117,6 +117,8 @@ def _entries(ctx: RunContext) -> list[tuple[str, str, dict]]:
     for card in ctx.ledger.signals():
         if card.get("store") == ctx.store and not (ctx.role == "developer" and copied_unseen(card)):
             out.append(("signal", card["signal_id"], card))
+    if ctx.record.get("stock_ranking"):          # to other runs they are not there
+        out += [("signal", card["signal_id"], card) for card in ctx.ledger.stock_signals() if card.get("store") == ctx.store]
     for rep in ctx.ledger.nothing_found():
         if rep.get("store") == ctx.store:
             out.append(("nothing_found", rep["report_id"], rep))

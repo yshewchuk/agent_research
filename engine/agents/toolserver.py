@@ -62,7 +62,7 @@ from ..runner import MAX_CELLS, MAX_SERIES, MAX_TEXT
 from ..sandbox.study import MAX_PERIODS, MAX_TRIED, MAX_TRIED_INTRADAY
 from ..sources import ENGINE_WEB_TOOLS, MAX_QUOTE, MAX_TITLE, MAX_URL, ORIGINS, engine_web, has_web
 from ..sources import MAX_SOURCES as MAX_WEB_SOURCES
-from ..tools import MAX_FREE_FORM, call_tool, stock_groups, time_shift, tools_for, web
+from ..tools import MAX_FREE_FORM, call_tool, stock_groups, stock_ranking, time_shift, tools_for, web
 from ..tools.beyond import MAX_BEYOND
 from ..tools.common import MAX_CODE_BYTES, json_safe, submitted_code
 from ..tools.exploring import MAX_SIGNALS_READ
@@ -80,7 +80,7 @@ from .settings import Budget, load_budget
 log = logging.getLogger("research.toolserver")
 
 # refused once the budget is used up
-SPENDING_TOOLS = ("stock_group", "explore", "chart", "test_signal", "check_constraints", "run_research_backtest", "evaluate")
+SPENDING_TOOLS = ("stock_group", "rank_stocks", "explore", "chart", "test_signal", "check_constraints", "run_research_backtest", "evaluate")
 ENGINE_FAILURES = ("EngineError", "RunnerError")          # error types whose text is the engine's, not the code's
 MAX_PARALLEL_CALLS = 4
 M_TRIM_THRESHOLD, M_MMAP_THRESHOLD = -1, -3               # malloc.h
@@ -797,7 +797,8 @@ _ORIGIN_FIELDS = {
 }
 
 
-_SOME_RUNS_ONLY = {"stock_group": (stock_groups.DESCRIPTION, stock_groups.SCHEMA), **web.SPECS}
+_SOME_RUNS_ONLY = {"stock_group": (stock_groups.DESCRIPTION, stock_groups.SCHEMA),
+                   "rank_stocks": (stock_ranking.DESCRIPTION, stock_ranking.SCHEMA), **web.SPECS}
 
 
 def _by_strength(schema, least: float):
@@ -870,6 +871,10 @@ def tool_definitions(role: str, store: str | None = None, record: dict | None = 
             description += {"run_research_backtest": IN_A_BACKTEST, "search_ledger": ON_RECORD}.get(name, "")
         if role == "finder" and name == "test_signal" and "held_up" in (record or {}):
             description += BESIDE_A_TEST
+        if name == "register_signal" and (record or {}).get("stock_ranking"):
+            description += stock_ranking.REGISTER_NOTE
+            schema = deepcopy(schema)
+            schema["properties"]["outcome"] = stock_ranking.OUTCOME_FIELD
         if rule:                                         # signals are chosen by strength in this run
             description = strength_texts.by_strength(description, rule["least_strength"])
             schema = _by_strength(schema, rule["least_strength"])

@@ -12,6 +12,8 @@ record of what was tried has a history that cannot be quietly rewritten.
                                    rechecks.jsonl once the owner has re-checked it: one line per
                                    re-check, added beside the card, which is never rewritten;
                                    corrections.jsonl the same way, once its finder has corrected it
+    stock_signals/<signal id>/     the same for signals that rank single stocks (engine/stock_ranking.py): apart, so
+                                   that nothing that goes through all signals meets one
     nothing_found/<id>.json        reports that an assignment produced no signal
     strategies/<id>/spec.json      one folder per submitted strategy spec, with code.py beside it
     declines/<id>.json             signals a developer closed with no strategy, and why
@@ -68,6 +70,9 @@ STATUSES = ("ok", "rejected", "error")
 OPEN_REQUEST = "open"
 REQUEST_MARKS = ("planned", "built", "declined", OPEN_REQUEST)     # open again: takes back a mistaken mark
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,80}")
+
+
+SIGNAL_FOLDERS = {"sig-": "signals", "stk-": "stock_signals"}     # by how an id begins
 
 
 class LedgerError(Exception):
@@ -388,8 +393,16 @@ class Ledger:
     # ----- signal cards -----
 
     def signals(self) -> list[dict]:
+        return self._cards("signals")
+
+    def stock_signals(self) -> list[dict]:
+        """Signals that rank single stocks (engine/stock_ranking.py). They lie apart, under ids of their own, so that
+        whatever goes through all signals, or reads one by its id for a strategy, does not meet them."""
+        return self._cards("stock_signals")
+
+    def _cards(self, kind: str) -> list[dict]:
         with self._reading():
-            d = self.path / "signals"
+            d = self.path / kind
             if not d.is_dir():
                 return []
             return [self._card(p) for p in sorted(d.iterdir()) if (p / "card.json").is_file()]
@@ -405,8 +418,14 @@ class Ledger:
         return card
 
     def read_signal(self, signal_id: str) -> dict:
+        return self._read_card("signals", signal_id)
+
+    def read_stock_signal(self, signal_id: str) -> dict:
+        return self._read_card("stock_signals", signal_id)
+
+    def _read_card(self, kind: str, signal_id: str) -> dict:
         with self._reading():
-            folder = self.path / "signals" / _check_id(signal_id)
+            folder = self.path / kind / _check_id(signal_id)
             if not (folder / "card.json").is_file():
                 raise LedgerError(f"no such signal: {signal_id}")
             return self._card(folder)
@@ -425,12 +444,13 @@ class Ledger:
     def add_correction(self, signal_id: str, text: str, most: int) -> int | None:
         """Add its finder's correction beside a signal card, which stays as it was written. Returns how many
         the card has now, or None, and nothing written, when it has `most` already."""
+        kind = SIGNAL_FOLDERS.get(signal_id[:4], "signals")
         with self._writing(f"correction: {_check_id(signal_id)}"):
-            have = len(self.read_signal(signal_id).get("corrections", []))
+            have = len(self._read_card(kind, signal_id).get("corrections", []))
             if have >= most:
                 return None
             line = json.dumps({"text": text, "date": now_utc()}, sort_keys=True, allow_nan=False) + "\n"
-            with open(self.path / "signals" / signal_id / "corrections.jsonl", "a") as fh:
+            with open(self.path / kind / signal_id / "corrections.jsonl", "a") as fh:
                 fh.write(line)
         return have + 1
 
@@ -441,19 +461,26 @@ class Ledger:
         written and AlreadyRegistered is raised. The check is made here, with the lock held, so
         that two callers registering the same trial at the same moment cannot both pass it.
         `check` is called there too, before anything is written: what it raises stops the write."""
+        return self._write_card("sig-", card, code, check, lambda existing: True)
+
+    def write_stock_signal(self, card: dict, code: str, check: Callable[[], object] | None = None) -> dict:
+        """The same for a signal that ranks single stocks. One trial may hold several outcomes, each registered once."""
+        return self._write_card("stk-", card, code, check, lambda existing: existing.get("outcome_key") == card["outcome_key"])
+
+    def _write_card(self, prefix: str, card: dict, code: str, check, same: Callable[[dict], bool]) -> dict:
         with self._writing(f"signal: {card.get('title', '')[:60]}"):
-            trial_id = card.get("trial_id")
+            trial_id, kind = card.get("trial_id"), SIGNAL_FOLDERS[prefix]
             if trial_id is not None:
-                for existing in self.signals():
-                    if existing.get("trial_id") == trial_id:
+                for existing in self._cards(kind):
+                    if existing.get("trial_id") == trial_id and same(existing):
                         raise AlreadyRegistered(trial_id, existing["signal_id"])
             if check is not None:
                 check()
-            base = self.path / "signals"
+            base = self.path / kind
             base.mkdir(exist_ok=True)
             number = 1 + max([int(p.name.split("-")[1]) for p in base.iterdir()
-                              if re.fullmatch(r"sig-\d{4,}", p.name)] or [0])
-            card = dict(card, signal_id=f"sig-{number:04d}", registered=now_utc(), code_sha256=self.store_code(code))
+                              if re.fullmatch(prefix + r"\d{4,}", p.name)] or [0])
+            card = dict(card, signal_id=f"{prefix}{number:04d}", registered=now_utc(), code_sha256=self.store_code(code))
             folder = base / card["signal_id"]
             folder.mkdir()
             (folder / "card.json").write_text(_dump(card))
@@ -859,7 +886,7 @@ class Ledger:
     def trials_behind_signal(self, signal_id: str) -> dict:
         """Trials behind a signal, through its ancestry: every trial the card descends from."""
         with self._reading():
-            card = self.read_signal(signal_id)
+            card = self._read_card(SIGNAL_FOLDERS.get(signal_id[:4], "signals"), signal_id)
             ids, total, missing = list(card.get("ancestry") or []), 0, []
             logs: dict[str, dict[str, dict]] = {}              # each run's trial log is read once
             for trial_id in ids:

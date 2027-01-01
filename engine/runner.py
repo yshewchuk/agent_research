@@ -55,6 +55,7 @@ from .sandbox import lockdown, study
 from .sandbox.child import MAX_RESULT_BYTES
 from .sandbox.fills import DEFAULT_PLACEMENT_BARS
 from .sandbox.market import CLOCK_FIELDS, FIELDS, MarketData, day_keys, market_from_columns
+from .sandbox.stock_groups import SCORES
 from .sandbox.strategy import HEADER, MAX_REPLY_BYTES, write_frame
 from .sandbox.tables import MAX_NAME
 
@@ -645,7 +646,7 @@ def _validate(entry: str, doc, output: Path, bars: int, columns: int | None = No
     if entry == "stock_group":
         if set(doc) != {"ok"}:
             raise _BadOutput("unexpected stock group output")
-        return JobResult(ok=True, arrays={"daily": _load_array(output / "daily.npy", bars)})
+        return JobResult(ok=True, arrays={"daily": _load_array(output / "daily.npy", bars, columns)})
     if entry == "signal":
         extras = doc.get("extras", {})
         if not isinstance(extras, dict) or len(extras) > MAX_EXTRAS:
@@ -830,13 +831,16 @@ class Runner:
             return self._one_job(code, job, data.write, tag, limits or self.config.limits, bars, len(group) if group else None)
 
     def stock_group(self, code, combine, minimum, panels, bars, cutoffs, tag):
-        """Give this child only the anonymous stock arrays. It can return one daily array."""
+        """Give this child only the anonymous stock arrays. It can return one daily array, or with SCORES
+        one of days by the widest block's columns."""
         blocks = []
 
         def write(folder):
             for start, warm, panel in panels:
                 np.savez(folder / f"stocks_{len(blocks)}.npz", allow_pickle=False, **panel)
                 blocks.append((start, warm))
+                if combine == SCORES:
+                    job["columns"] = max(job.get("columns", 0), panel["is_member"].shape[1])
 
         job = {"entry": "stock_group", "combine": combine, "minimum": minimum, "blocks": blocks,
                "bars": bars, "cutoffs": cutoffs}
@@ -854,7 +858,7 @@ class Runner:
             (job / "input" / "code.py").write_text(code)
             (job / "input" / "job.json").write_text(json.dumps(dict(description, limits=limits.as_dict())))
             self._hand_over(job, ident)
-            result = self._execute(description["entry"], job, ident, limits, bars, columns)
+            result = self._execute(description["entry"], job, ident, limits, bars, columns or description.get("columns"))
             result.seconds = time.monotonic() - started
             result.looked = _looked(result.looked, description.get("symbols") or [])
             return result
