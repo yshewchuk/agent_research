@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
 from concurrent.futures import Future, ThreadPoolExecutor
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from functools import partial
 from itertools import product
 from numbers import Integral
@@ -11,8 +11,10 @@ from numbers import Integral
 import numpy as np
 import pandas as pd
 
+from engine.runner import StrategyError
 from .accounting import Inputs, RuleBreach, Simulation, simulate
 from .decisions import Params, SourceFactory, close_source
+from .funds import FundGuard, FundRecord
 from .stats import performance_frame, stats, summarize
 
 
@@ -34,6 +36,9 @@ class WalkForward:
     simulations: int
     grid_points: int             # distinct points in the grid
     grid_points_tried: int       # including each new fit of the same point
+    # daily bars: {repr of a point's parameters: its run from the first measured bar to the last, or what it failed with
+    # where that is after the last training day}. Empty where the training runs had to be made one by one
+    whole: dict[str, Simulation | RuleBreach | StrategyError] = field(default_factory=dict)
 
 
 @dataclass
@@ -123,15 +128,32 @@ def _scores_at(run: Simulation, start: int, stops: list[int]) -> list[float | No
     # All fits start from the same cash, state and history. A child receives only
     # the prefix at each decision. Later fills cannot change an earlier close.
     frame = performance_frame(run)
-    ends = frame.bar_count.cumsum().to_numpy() + start
+    ends = (frame.bar_count.cumsum().to_numpy() if run.interval == "5m" else np.arange(1, len(frame) + 1)) + start
     return [summarize(frame.iloc[:ends.searchsorted(stop, side="right")])["sharpe"] for stop in stops]
+
+
+def _whole(inputs: Inputs, make_source: SourceFactory, options: dict, point: Params, start: int,
+           stops: list[int]) -> tuple[list[float | None], Simulation | RuleBreach | StrategyError]:
+    """A point's score on each training window, from one run over the whole period, and that run. Where it fails only after
+    the last training day, no training run would have: it has its scores, and the failure in place of the run."""
+    def counted(params: Params):
+        source = make_source(params)
+        if isinstance(source, FundGuard):
+            source.until = stops[-1]             # nor would one have asked for a fund after that day
+        return source
+
+    try:
+        run = _run(inputs, counted, options, point, start)
+    except (RuleBreach, StrategyError) as exc:
+        return _expanding_scores(inputs, make_source, options, point, start, stops), exc
+    return _scores_at(run, start, stops), run
 
 
 def walk_forward(inputs: Inputs, make_source: SourceFactory, declared: Params, *, starting_cash: float,
                  train_bars: int, test_bars: int, gap: int = 0,
                  grid: Mapping[str, Iterable] | Iterable[Params] | None = None,
                  max_orders_per_week: int | None = None, parallel: int = 1, start: int = 0,
-                 apart: Callable | None = None) -> WalkForward:
+                 apart: Callable | None = None, full: Simulation | None = None, funds: FundRecord | None = None) -> WalkForward:
     """The first test starts at start + train_bars. Fit on [start, test start - gap).
 
     `start` is the strategy's first measured bar (engine/sim/measured.py): the windows are
@@ -139,15 +161,22 @@ def walk_forward(inputs: Inputs, make_source: SourceFactory, declared: Params, *
 
     Every simulation gets a fresh source from `make_source`, so a test can use the history
     before it for indicators but inherits no positions, orders or strategy state. The
-    training runs of all blocks go side by side first, then the tests (`parallel` at once,
+    training runs go side by side first, then the tests (`parallel` at once,
     and with `apart` in processes of their own: see `Pool`).
+
+    The training runs of one point all start alike, so one run of it gives its score on every window, and goes on to
+    the last bar for whoever needs the whole period (`WalkForward.whole`). `full` is that run of the declared values where
+    it is there already, and `funds` the record that `make_source` keeps of the funds asked for. When a point fails in
+    training, each window's run is made by itself, in order: what the walk then says, and what `funds` holds, are those
+    of the first that fails.
     """
     n = len(inputs.market)
     if (any(type(x) is not int for x in (train_bars, test_bars, gap, start)) or start < 0
             or not 0 <= gap < train_bars < n - start or test_bars < 1):
         raise ValueError("need 0 <= gap < train_bars < bars from the start and positive test_bars")
     windows = [(test, min(test + test_bars, n), test - gap) for test in range(start + train_bars, n, test_bars)]
-    return _walk(inputs, make_source, declared, starting_cash, max_orders_per_week, start, windows, grid, parallel, apart)
+    return _walk(inputs, make_source, declared, starting_cash, max_orders_per_week, start, windows, grid, parallel, apart,
+                 full=full, funds=funds)
 
 
 def session_windows(market, start, train_sessions, test_sessions, gap_sessions):
@@ -170,41 +199,56 @@ def walk_forward_sessions(inputs, make_source, declared, *, windows, start, star
 
 
 def _walk(inputs, make_source, declared, starting_cash, limit, start, windows, grid, parallel, apart,
-          schedule=None, placement_bars=None, full=None):
+          schedule=None, placement_bars=None, full=None, funds=None):
     points = _points(declared, grid)
     options = dict(starting_cash=starting_cash, max_orders_per_week=limit, schedule=schedule, placement_bars=placement_bars)
+    stops = [stop for _, _, stop in windows]
+    # Reuse the declared run when present in the grid. Match the exact
+    # numeric types too, since strategy code can distinguish 1 from 1.0.
+    given = [full is not None and repr(point) == repr(declared) for point in points]
+    whole = {}
 
+    def once_each(task) -> list:
+        """What `task` gives for each point, None for the declared run."""
+        with Pool(inputs, make_source, parallel, apart) as pool:
+            waiting = [None if have else pool.submit(task, options, point, start, stops) for point, have in zip(points, given)]
+            return [f and f.result() for f in waiting]
+
+    if not points:
+        scores, fits = [[] for _ in windows], 0
+    elif schedule is not None:
+        scores = list(zip(*(found or _scores_at(full, start, stops) for found in once_each(_expanding_scores))))
+        fits = given.count(False)
+    else:
+        fits, held = len(points) * len(windows), funds and funds.copy()
+        try:
+            found = [one or (_scores_at(full, start, stops), full) for one in once_each(_whole)]
+            scores = list(zip(*(row for row, _ in found)))
+            whole = {repr(point): run for point, (_, run) in zip(points, found)}
+        except (RuleBreach, StrategyError):
+            if funds is not None:
+                funds.back_to(held)
+            with Pool(inputs, make_source, parallel, apart) as pool:
+                training = [[pool.submit(_sharpe, options, point, start, stop) for point in points] for stop in stops]
+                scores = [[f.result() for f in row] for row in training]
+    choices = []
+    for row in scores:
+        chosen = points[0] if points else declared
+        best = None
+        for point, score in zip(points, row):
+            # Ties keep the first point. Prefer any defined ratio to an undefined one.
+            if score is not None and (best is None or score > best):
+                chosen, best = point, score
+        choices.append((chosen, best))
     with Pool(inputs, make_source, parallel, apart) as pool:
-        if schedule is None:
-            training = [[pool.submit(_sharpe, options, point, start, stop) for point in points] for _, _, stop in windows]
-            scores = [[f.result() for f in row] for row in training]
-            fits = len(points) * len(windows)
-        else:
-            # Reuse the declared run when present in the grid. Match the exact
-            # numeric types too, since strategy code can distinguish 1 from 1.0.
-            stops = [stop for _, _, stop in windows]
-            training = [None if full is not None and repr(point) == repr(declared) else
-                        pool.submit(_expanding_scores, options, point, start, stops) for point in points]
-            scores = (list(zip(*(_scores_at(full, start, stops) if f is None else f.result() for f in training)))
-                      if points else [[] for _ in windows])
-            fits = sum(f is not None for f in training)
-        choices = []
-        for row in scores:
-            chosen = points[0] if points else declared
-            best = None
-            for point, score in zip(points, row):
-                # Ties keep the first point. Prefer any defined ratio to an undefined one.
-                if score is not None and (best is None or score > best):
-                    chosen, best = point, score
-            choices.append((chosen, best))
         tests = [pool.submit(_run, options, chosen, first, stop) for (first, stop, _), (chosen, _) in zip(windows, choices)]
-        runs = [future.result() for future in tests]
+        results = [future.result() for future in tests]
 
     blocks = [Block(first, stop, train_stop, chosen.copy(), best, test)
-              for (first, stop, train_stop), (chosen, best), test in zip(windows, choices, runs)]
-    curve = chain_frames([performance_frame(test) for test in runs], starting_cash)
+              for (first, stop, train_stop), (chosen, best), test in zip(windows, choices, results)]
+    curve = chain_frames([performance_frame(test) for test in results], starting_cash)
     return WalkForward(blocks, curve.equity, summarize(curve), fits + len(blocks), len(points),
-                       len(points) * len(blocks))
+                       len(points) * len(blocks), whole)
 
 
 def _scales(equities: Iterable[pd.Series], starting_cash: float) -> list[float]:

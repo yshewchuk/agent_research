@@ -1,6 +1,7 @@
 """Tasks for tests/test_processes.py, in a module that a new process can import (it knows the test files by no name)."""
 import os
 import signal
+import time
 
 from engine.runner import StrategyError
 from engine.sim.accounting import RuleBreach
@@ -20,6 +21,13 @@ HOLDINGS = Holdings({"AAA": 0, "BBB": 0}, 1000.0, 1000.0, {"AAA": 0.0, "BBB": 0.
 
 def where(inputs, make_source):
     return os.getpid(), len(inputs.market)
+
+
+def waits(inputs, make_source, seconds):
+    """When it ran, by the clock that all processes of the machine share."""
+    begun = time.monotonic()
+    time.sleep(seconds)
+    return begun, time.monotonic()
 
 
 def one_decision(inputs, make_source, params):

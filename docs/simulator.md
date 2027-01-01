@@ -266,12 +266,18 @@ all bars from `start` to the test except the last `gap`. The grid can be a mappi
 mappings. Keep the highest defined training Sharpe, with the first point winning ties
 or winning when all ratios are undefined. Without a grid there are no training runs.
 
+All training runs of a point start alike, and a decision reads nothing later than its own bar. So on daily bars
+each point is run once, from `start` to the last bar, and its score on every window is read from that run up to the window's
+end. `tests.whole` keeps these runs for the sweep below. Where a point fails in training, each window's run is made by
+itself, in order, so a refusal and its reason are those of the first that fails. One that fails only after
+the last training day has failed for the sweep alone.
+
 Each test starts with the same cash, no orders and no first-bar interest. Past data and
 signals remain visible for indicators. The last block may be shorter. The individual
 accounts are in `tests.blocks`, with exclusive stop positions. Chain their returns into
 `tests.equity` and use the same scale for cash and trading values in `tests.stats`.
-`grid_points` counts distinct settings, `grid_points_tried` counts training runs across
-all blocks and `simulations` includes those runs and the tests.
+`grid_points` counts distinct settings, `grid_points_tried` counts the fits of them across
+all blocks and `simulations` counts those fits and the tests, whether or not a fit had a run of its own.
 
 `nearby.rows` gives full-period results with one parameter at a time multiplied by 0.8,
 0.9, 1.1 and 1.2. Integer declarations use Python's nearest-integer rounding. Repeats
@@ -296,9 +302,11 @@ through the instance's mapping before they meet a disguised store.
 the four benchmarks, the walk-forward test with the lengths in config/research.yaml
 (`walk_forward_train_bars`, `walk_forward_test_bars`, `walk_forward_gap`), and the nearby
 values, with up to `parallel_simulations` (config/runner.yaml) at once, each in an engine process of its
-own unless that is 1. The benchmarks and the first points of the cost search run side by side too. It counts one trial
+own unless that is 1. The benchmarks run side by side too, and the cost search beside the walk-forward test and the
+nearby values: it is mostly one run after another, and uses places that they leave empty. It counts one trial
 per distinct parameter setting asked for (1 without a grid, else the grid's distinct points);
-its trial-log entry also records the simulations run and the grid points tried.
+its trial-log entry also records `simulations` and the grid points tried, and for daily bars `simulations_run`: how many
+runs of the strategy the whole call made, every section included.
 `submit_strategy` freezes a strategy only when this exact code had a successful backtest in
 the run (so its declared values keep the account's rules over the run's data), it passes the
 static check and it holds no undeclared numbers.
@@ -339,7 +347,8 @@ explaining whether the edge survived the highest multiple, a run was unavailable
 the claim has its own screen rules and the return comparison does not apply. A breach
 in an extra run makes that edge unavailable and leaves the backtest intact. These runs
 count no trials. The trial log records `break_even_simulations` and `break_even_seconds`
-separately from the existing simulation count and outlook time.
+separately from the existing simulation count and outlook time. The search runs beside the walk-forward test and the
+nearby values, so its seconds overlap with theirs.
 
 ### The walk-forward test beside the fixed mix
 
@@ -418,11 +427,11 @@ chosen on each training window. The chosen one starts each block from cash and p
 run on the whole starting cash, so whole shares and fixed commissions would weigh a little more on a real part. The t of the parts
 together uses the longest of their blocks.
 
-It takes one full-period run for each setting that was not run yet, and one trusted run of its mix. They count no trial, since the grid's
-settings are counted already; the trial log records `sweep_seconds` and `sweep_simulations`. A setting that breaks an account rule or
+It takes the full-period runs that the walk-forward test has made, or makes those it has not, and one trusted run of each one's mix. They count no trial, since the grid's
+settings are counted already; the trial log records `sweep_seconds` and, for the settings besides the declared one, `sweep_simulations`. A setting that breaks an account rule or
 fails is counted in `failed` and its row is empty. The share, the settings together and the middle one are then those of the settings
 that ran, which can flatter the sweep: the rows of the settings together are labelled "settings that ran (3 of 4; 1 failed)", and the
-note says it. If the figures cannot be worked out, `sweep_simulations` still counts the runs that were made. A submitted strategy's
+note says it. If the figures cannot be worked out, `sweep_simulations` still counts the settings that were begun. A submitted strategy's
 card, which other agents read, does not show the sweep. Five-minute backtests do not have it.
 
 ### The time shift
