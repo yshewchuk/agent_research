@@ -387,8 +387,8 @@ def list_universe(ctx: RunContext, args: dict) -> Reply:
         result["stock_group"] = interface(ctx)
         result["counting"] += " stock_group counts one trial each time the code runs."
     if ctx.record.get("stock_ranking"):
-        from .stock_ranking import interface as ranking
-        result["rank_stocks"] = ranking(ctx)
+        from .rank_stocks import interface
+        result["rank_stocks"] = interface(ctx)
         result["counting"] += " rank_stocks counts one trial for each outcome."
     return Reply(result=result)
 

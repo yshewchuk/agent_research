@@ -19,6 +19,7 @@ from . import review
 from .common import MAX_FREE_FORM, Rejected, Reply, ToolError, call
 from .exploring import chart as _chart
 from .exploring import explore as _explore
+from .rank_stocks import rank_stocks as _rank_stocks
 from .records import report_nothing_found as _report_nothing_found
 from .records import request_tool as _request_tool
 from .records import search_ledger as _search_ledger
@@ -26,7 +27,6 @@ from .signals import correct_signal as _correct_signal
 from .signals import register_signal as _register_signal
 from .signals import test_signal as _test_signal
 from .stock_groups import stock_group as _stock_group
-from .stock_ranking import rank_stocks as _rank_stocks
 from .strategies import check_constraints as _check_constraints
 from .strategies import decline as _decline
 from .strategies import run_research_backtest as _run_research_backtest

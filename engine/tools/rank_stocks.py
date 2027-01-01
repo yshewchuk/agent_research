@@ -1,4 +1,4 @@
-"""rank_stocks, and registration of what it tested. The measurement is in the engine's module of the same name.
+"""rank_stocks, and registration of what it tested. The engine's module `stock_ranking` has the measurement.
 
 One call is one line in the trial log, whatever the number of outcomes, and counts a trial for each. Each outcome can
 be registered by itself. Its card lies apart from the other signals (`Ledger.stock_signals`) and keeps both functions,

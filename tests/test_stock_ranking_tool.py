@@ -178,7 +178,7 @@ def test_from_a_test_to_a_card_that_only_sessions_with_the_tool_meet(tmp_path, m
 
 @needs_sandbox
 def test_values_that_change_on_the_longer_history_are_refused(tmp_path, monkeypatch):
-    from engine.tools import stock_ranking as tool
+    from engine.tools import rank_stocks as tool
 
     inst = instance(tmp_path / "inst")
     run = start(inst)["id"]
