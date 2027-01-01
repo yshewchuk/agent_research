@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from engine.sandbox import build_market
+from engine.sandbox import build_market, ta
 from engine.sim.decisions import Holdings, InProcessSource
 from engine.sim.declared import undeclared_numbers
 from tests.synth import two_fund_market
@@ -61,6 +61,53 @@ def test_nothing_later_even_behind_the_view_or_the_signal(calendar):
     assert [len(data.days) for data in seen] == list(range(1, 7))
     np.testing.assert_array_equal(signals, np.arange(6.0))
     assert (market.arrays["close"] > 0).all()
+
+
+@pytest.mark.parametrize("calendar", [True, False])
+def test_a_strategy_that_spoils_all_it_is_given_sees_the_same_on_the_next_bar(calendar):
+    """Values, labels, names, attributes and flags; and what it keeps of a bar neither grows nor changes afterwards."""
+    market = build_market(*two_fund_market(80, calendar))
+    signals = {"registered": np.sin(np.arange(80.0))}
+    holdings = Holdings({"AAA": 2, "BBB": 0}, 30, 130, {"AAA": 100 / 130, "BBB": 0.0})
+
+    def things(data, state):
+        s, f, g = data.series("AAA"), data.frame("close"), state.signal("registered")
+        return [s, f, g, ta.sma(s, 5), ta.percent_rank(g, 7), ta.percent_rank(s, 30), ta.rsi(s, 5), ta.zscore(f, 9),
+                ta.atr(data.series("AAA", "high"), data.series("AAA", "low"), s, 5), data.series("BBB", bars=3)]
+
+    def saved(x):
+        return x.copy(deep=True).set_axis(x.index.copy(deep=True))        # pandas shares the labels, even in a deep copy
+
+    def spoil(x):
+        x.attrs["spoilt"] = True
+        labels = getattr(x.index._data, "_ndarray", x.index._data)
+        for a in (x.to_numpy(), labels):
+            if a.base is None or a.base.flags.writeable:
+                a.setflags(write=True)
+                a[...] = 0
+        x.index.name = "spoilt"
+        x.flags.allows_duplicate_labels = True
+
+    def run(then):
+        seen, kept = [], []
+
+        def decide(data, state, params):
+            found = things(data, state)
+            seen.append([saved(x) for x in found] + [data.days, data.now])
+            kept.append([(x, saved(x)) for x in things(data, state)])
+            for x in found:
+                then(x)
+
+        source = InProcessSource(market, decide, signals, {})
+        for t in range(len(market)):
+            source.decide(t, holdings)
+        assert all(x.equals(was) and x.index.identical(was.index) for bar in kept for x, was in bar)
+        return seen
+
+    for clean, spoilt in zip(run(lambda x: None), run(spoil), strict=True):
+        assert clean[-1] == spoilt[-1] and clean[-2].identical(spoilt[-2])
+        for a, b in zip(clean[:-2], spoilt[:-2], strict=True):
+            assert a.equals(b) and a.index.identical(b.index) and not b.attrs
 
 
 TEXT = """PARAMS = {"window": 2, "weight": 0.25}

@@ -247,6 +247,11 @@ def _given(view):
     return out + ([view.clock(), view.clock(bars=6)] if view._m.clock is not None else [])
 
 
+def _saved(x):
+    """A copy whose labels are a copy too: pandas shares them, even in a deep copy."""
+    return x.copy(deep=True) if isinstance(x, pd.Index) else x.copy(deep=True).set_axis(x.index.copy(deep=True))
+
+
 def _with_extras(market):
     n = len(market)
     market.signals["sig-0001"], market.reference["X"] = np.arange(float(n)), np.arange(float(n)) * 2
@@ -285,9 +290,9 @@ def test_nothing_later_is_behind_anything_that_a_view_gives():
 def test_what_a_strategy_does_to_one_thing_reaches_no_other():
     for market, asof in map(lambda m: (_with_extras(m[0]), m[1]), _markets()):
         for which, _ in enumerate(_given(market.view(asof))):
-            clean = [x.copy(deep=True) for x in _given(market.view(asof + 1))]
+            clean = [_saved(x) for x in _given(market.view(asof + 1))]
             others = _given(market.view(asof))
-            before, spoilt = [x.copy(deep=True) for x in others], others.pop(which)
+            before, spoilt = [_saved(x) for x in others], others.pop(which)
             for a in _arrays_behind(spoilt):
                 a.setflags(write=a.base is None or a.flags.writeable)
                 if a.flags.writeable and a.dtype.kind in "iufM":
