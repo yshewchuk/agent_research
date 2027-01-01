@@ -93,11 +93,11 @@ A series is offered to a run only if it covers the signal-test block: the bars a
 
 The template sets it to 30. Ten years of bars less the 504 held back leave a finder about 2,000 bars:
 
-| A signal with a value on every bar of | horizon 1 | horizon 5 | horizon 20 |
-|---|---|---|---|
-| the whole history (2,000 bars) | 2,000 | 400 | 100 |
-| a series that starts two years late (1,500) | 1,500 | 300 | 75 |
-| a series with six months (125) | 125 | 25: refused | 6: refused |
+| A signal with a value on every bar of | horizon 1 | horizon 5 | horizon 20 | horizon 60 |
+|---|---|---|---|---|
+| the whole history (2,000 bars) | 2,000 | 400 | 100 | 33 |
+| a series that starts two years late (1,500) | 1,500 | 300 | 75 | 25: refused |
+| a series with six months (125) | 125 | 25: refused | 6: refused | 2: refused |
 
 A signal that speaks only at quarterly events has one window for each, about 32 in 2,000 bars, and is let through.
 

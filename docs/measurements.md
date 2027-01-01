@@ -10,7 +10,7 @@ A signal value for bar *t* is computed after that bar's close. Every outcome is 
 
 ## Outcomes
 
-*h* is the horizon in bars, from 1 to `max_horizon` (default 20, set in `config/research.yaml`). Prices are adjusted for splits and dividends. A bar whose window would pass the cap has no outcome.
+*h* is the horizon in bars, from 1 to `max_horizon` (default 60, set in `config/research.yaml`). Prices are adjusted for splits and dividends. A bar whose window would pass the cap has no outcome.
 
 An adjusted price of a bar is carried over from the previous bar's close: `(price + dividend that day) × previous adjusted close / (split ratio × previous raw close)`. For the close this is the usual total-return index. For the open, high, low and vwap it means that nothing of the bar beyond the price itself is used, so a return measured to the open of an ex-dividend day does not depend on where that day goes on to close: bought at an open of 100 and sold at the next open of 99 with 1.00 going ex-dividend that morning is a return of exactly zero.
 
@@ -305,6 +305,17 @@ The mean product divided by the scale is `result_less_lean`, and `lean` is `resu
 - *By direction.* The highest share with a negative result was 5.1% for order and 5.5% for payoff (23.0% and 12.8% by the first rule), and with a positive one 3.0% and 2.6%. For signals made from a fund's own prices most chance confirmations are still negative, because the finder's own result, which gives the side, is an ordinary one and is mostly negative there. What has gone is the lean on the held-back bars.
 - *Shorter stretches*, order: 4.6% on average and 5.9% at most with 1,512 and 504 bars, 4.5% and 7.1% with 1,000 and 252 (one direction reached 5.6%), 4.6% and 6.1% with 900 and 600.
 - *Signals that are new every day, or fire on few days*, are confirmed by chance less often than 5% at long horizons (2 to 4%): the blocks are long enough for slow signals and more than those need.
+
+**Horizons of 40 and 60 days.** Ten years hold only about 33 to 40 separate windows of 60 days, and three unseen years 12. From `uv run python -m tests.study_confirmation looks --horizons 20 40 60 --seed 20270101`, the same with `--claim payoff` and for `looks-activity --drift 0.5`, and `uv run python -m tests.study_groups looks --horizons 20 40 60 --first 1000`, all with nothing planted: how often the finder's own 90% range lies on one side of zero, how often the signal is confirmed on the unseen bars, and how often both. 2,560 to 3,600 tests for each horizon, with 2,400 and 754 bars (groups 1,512 and 504). Each cell is for 20 / 40 / 60 days.
+
+| Signals of | looks strong to the finder | confirmed | both |
+|---|---|---|---|
+| one fund or a pair, order | 17.3 / 16.7 / 16.3% | 4.6 / 3.8 / 2.6% | 0.9 / 0.9 / 0.8% |
+| the same, payoff | 11.2 / 10.8 / 10.8% | 4.0 / 3.5 / 2.9% | 0.5 / 0.5 / 0.5% |
+| volatility and volume, beyond the baseline | 19.5 / 18.8 / 18.5% | 4.1 / 2.8 / 2.2% | 0.8 / 0.6 / 0.3% |
+| a group of funds | 9.9 / 9.8 / 10.1% | 5.8 / 5.6 / 6.6% | 0.8 / 0.4 / 0.4% |
+
+So chance makes a long horizon look strong no more often than 20 days, and no rule was changed for it. With 2,010 and 504 bars (`chance --horizons 20 40 60 --finder 2010 --held 504 --seed 20270102`, 300 markets) 4.1 / 2.5 / 2.6% were confirmed by order and 4.2 / 2.8 / 3.2% by payoff. What long horizons lack is the power to show a real effect: with 754 unseen bars, `smallest_effect` names a rank correlation of about 0.41 at 20 days, 0.59 at 40 and 0.73 at 60. With 504 bars there are 8 windows of 60 days, too few for it to name any.
 
 **What it can confirm**, in 1,000 markets each:
 

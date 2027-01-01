@@ -96,7 +96,7 @@ GROUP_KIND = "forward_group_return"
 # the time and three 64%. See docs/measurements.md ("Groups of funds").
 MIN_GROUP = 5
 MAX_GROUP = 30
-DEFAULT_MAX_HORIZON = 20
+DEFAULT_MAX_HORIZON = 60
 PERIODS_PER_YEAR = 252
 
 OUTCOME_NOTES = {

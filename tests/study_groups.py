@@ -1,6 +1,7 @@
 """How often a signal that ranks a group is confirmed on made-up markets: by chance, with a faint
 effect in every fund, and what the reply shows in the two traps. From the repository root,
-uv run python -m tests.study_groups [chance|power|sizes|traps] [--markets N]. The market functions are shared
+uv run python -m tests.study_groups [chance|looks|power|sizes|traps] [--markets N] [--horizons 20 40 60] [--first 0]. `looks`:
+how often the finder's own range lies on one side of zero with nothing there, and how often that is held up later. The market functions are shared
 with tests/test_groups.py, which runs a small part of it."""
 import argparse
 from concurrent.futures import ProcessPoolExecutor
@@ -44,12 +45,17 @@ def own_effect(rng, r: np.ndarray, size: float, funds) -> np.ndarray:
     return s
 
 
+def finders(values, market, spec) -> np.ndarray:
+    """Each day's rank correlation on the finder's bars."""
+    own = group_outcomes(market, spec)[:FINDER].copy()
+    own[-spec.horizon - 1:] = np.nan                         # the finder's outcomes end at its cap
+    return daily_correlations(values[:FINDER], own)
+
+
 def confirmed(values, market, spec, samples=1000) -> bool:
     """The rule of a finder run: the last bars held back, both stretches measured apart."""
     y = group_outcomes(market, spec)
-    own = y[:FINDER].copy()
-    own[-spec.horizon - 1:] = np.nan                         # the finder's outcomes end at its cap
-    found = daily_correlations(values[:FINDER], own).mean()
+    found = finders(values, market, spec).mean()
     later = date_range(daily_correlations(values[FINDER:], y[FINDER:]), spec.horizon, samples=samples)
     card = {"measurements": {"rank_correlation": found}, "unseen": {"measurements": {"rank_correlation_range_90": later}}}
     return confirmation(card)["status"] == CONFIRMED
@@ -82,6 +88,16 @@ def meaningless(kind: str, rng, r: np.ndarray) -> np.ndarray:
     c, s = np.cumsum(r, axis=0), np.full(r.shape, np.nan)
     s[60:] = c[60:] - c[:-60]
     return s
+
+
+def looks(market: str, kind: str, horizon: int, seed: int) -> list[bool]:
+    """[looks strong to the finder, held up later]"""
+    rng = np.random.default_rng([seed, horizon, list(MARKETS).index(market), SIGNALS.index(kind)])
+    r = returns(rng, **MARKETS[market])
+    m, names = market_of(r)
+    spec, values = GroupSpec(names, horizon), meaningless(kind, rng, r)
+    low, high = date_range(finders(values, m, spec), horizon, samples=300)
+    return [not low <= 0 <= high, confirmed(values, m, spec, 300)]
 
 
 def chance(market: str, kind: str, horizon: int, seed: int) -> bool:
@@ -135,11 +151,14 @@ def riskiest_first(risks: str, window: int | None, seed: int) -> dict:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("part", choices=("chance", "power", "sizes", "traps"))
+    parser.add_argument("part", choices=("chance", "looks", "power", "sizes", "traps"))
     parser.add_argument("--markets", type=int, default=400)
+    parser.add_argument("--horizons", type=int, nargs="+", default=[1, 5, 20])
+    parser.add_argument("--first", type=int, default=0, help="the first market")
+    parser.add_argument("--workers", type=int, default=3)
     args = parser.parse_args()
-    seeds = range(args.markets)
-    with ProcessPoolExecutor(max_workers=3) as pool:
+    seeds = range(args.first, args.first + args.markets)
+    with ProcessPoolExecutor(max_workers=args.workers) as pool:
         def share(work, *given):
             return np.mean(list(pool.map(partial(work, *given), seeds, chunksize=10)))
 
@@ -148,9 +167,16 @@ def main():
             return {k: round(float(np.mean([r[k] for r in rows])), 3) for k in rows[0]}
 
         if args.part == "chance":
-            for h in (1, 5, 20):
+            for h in args.horizons:
                 for market in MARKETS:
                     print(h, market, {k: f"{share(chance, market, k, h):.1%}" for k in SIGNALS}, flush=True)
+        elif args.part == "looks":
+            for h in args.horizons:
+                for market in MARKETS:
+                    for kind in SIGNALS:
+                        found = np.array(list(pool.map(partial(looks, market, kind, h), seeds, chunksize=5)))
+                        print(f"{market + ', ' + kind:50} h {h:3} looks strong {found[:, 0].sum():5} held up {found[:, 1].sum():5} "
+                              f"both {found.all(axis=1).sum():4} of {len(found):6}", flush=True)
         elif args.part in ("power", "sizes"):
             for funds in ((6,) if args.part == "power" else (4, 5, 6, 8, 10)):
                 print(funds, "funds:", f"{share(power, funds, 0.6):.1%} with a common move,",

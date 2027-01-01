@@ -164,7 +164,7 @@ A two-year holdout says a lot about a strategy that decides every few days and v
 | Extra requirement | None | At most four tunable parameters |
 | Going live | After months on paper | At a small, bounded size, because paper trading would take years |
 
-The slow cap of 2020-12-31 is decided. Which horizons count as slow is still open; the suggestion is anything beyond about 20 trading days.
+The slow cap of 2020-12-31 is decided. Which horizons count as slow is still open; the suggestion is anything beyond about 20 trading days. Until it is settled, daily signals of 40 and 60 trading days are tested with the same cap as all others.
 
 Rules:
 

@@ -2,14 +2,17 @@
 present rule (engine/heldback.py) and by the one before it. The figures in docs/measurements.md,
 "Confirmation", come from here. From the repository root,
 
-    uv run python -m tests.study_confirmation chance [--claim payoff] [--finder N --held N] [--before]
+    uv run python -m tests.study_confirmation chance [--claim payoff] [--finder N --held N] [--horizons 20 40 60] [--before]
     uv run python -m tests.study_confirmation trend|reversal|slow|rare|effect|sessions [--entry next_open]
     uv run python -m tests.study_confirmation activity [--drift 0.5] [--planted 0.1]
     uv run python -m tests.study_confirmation activity-sessions [--drift 0.5] [--planted 0.1]
+    uv run python -m tests.study_confirmation looks|looks-activity [--claim payoff] --horizons 20 40 60 [--first 0]
 
 --seed names a fresh set of markets. The method was chosen on other markets than those reported.
 --before adds the first rule, which resamples and is slow: use fewer --markets. For the two parts on
-volatility and volume, "before" is rule 2 on the plain result and is always there."""
+volatility and volume, "before" is rule 2 on the plain result and is always there. The `looks` parts ask of markets with
+nothing in them how often the finder's own test looks strong (its 90% range lies on one side of zero), how often the signal
+is held up later, and how often both. --first is the first market, to do a study in pieces: each prints its counts."""
 import argparse
 import math
 from concurrent.futures import ProcessPoolExecutor
@@ -21,9 +24,10 @@ import pandas as pd
 
 from engine.confirmation import CONFIRMED, confirmation
 from engine.heldback import LEVEL_BLOCKS, STANDARD_ERRORS, _variance, judge, stretch
-from engine.measure import bootstrap_range, rank, session_bootstrap_range, spearman
+from engine.measure import bootstrap_range, partial_bootstrap_range, partial_spearman, rank, session_bootstrap_range, spearman
 from engine.outcomes import ENTRIES, OutcomeSpec, baseline_values, parse_outcome, time_units
 from engine.payoff import MIN_BLOCK, difference_range, high_and_low, smallest_effect
+from engine.ranking.evidence import _t
 from engine.sandbox.market import FIELDS, MarketData
 
 DAY = 0.01                 # one day's typical move
@@ -224,15 +228,17 @@ def verdict(found, block, claim) -> int:
     return (1 if found > 0 else -1) if confirmation(card)["status"] == CONFIRMED else 0
 
 
-def decisions(market, values, spec, start: int, finder: int, before: int = 0) -> list[int]:
-    """The finder's bars are `start` to `start + finder`; those after are held back."""
-    cut = start + finder
+def sides(market, values, spec, start: int, finder: int):
+    """(the finder's stretch, the one held back). The finder's bars are `start` to `start + finder`."""
     own = stretch(market, values, spec, start)
     known = own.units + time_units(market, spec, start)[0][np.isfinite(values[start:])][0]
     edge = time_units(market, spec, start)[0][finder]
     inside = known < edge - own.window                    # the finder's outcomes end at its cap
-    own = replace(own, values=own.values[inside], outcomes=own.outcomes[inside], units=own.units[inside])
-    held = stretch(market, values, spec, cut)
+    return own.only(inside), stretch(market, values, spec, start + finder)
+
+
+def decisions(market, values, spec, start: int, finder: int, before: int = 0) -> list[int]:
+    own, held = sides(market, values, spec, start, finder)
     found = ordinary(own, spec.claim)
     if not found:
         return [0, 0]
@@ -253,6 +259,55 @@ def one(make, claim, horizons, finder, held, before, seed, i) -> dict:
         for h in horizons:
             out[name, h] = decisions(market, values, replace(spec, horizon=h, claim=claim), WARM, finder, before)
     return out
+
+
+def side(span) -> int:
+    return 0 if span is None or span[0] <= 0 <= span[1] else 1 if span[0] > 0 else -1
+
+
+def looks(claim, horizons, finder, held, samples, seed, i) -> dict:
+    """{(signal, horizon): [what the finder's own range says, what the held-back bars say, and the t of each]}: -1, 0 or 1."""
+    market, signals = nothing_there(np.random.default_rng([seed, i]), WARM + finder + held)
+    out = {}
+    for name, (values, spec) in signals.items():
+        for h in horizons:
+            spec = replace(spec, horizon=h, claim=claim)
+            own, later = sides(market, values, spec, WARM, finder)
+            found, span = ordinary(own, claim), earlier_range(own, claim, samples)
+            judged = judge(spec, own, later, ordinary(later, claim))
+            out[name, h] = [side(span), verdict(found, {"judged": judged}, claim), _t(found, span) or 0.0,
+                            _t(judged.get("result_less_lean"), judged.get("range_90")) or 0.0]
+    return out
+
+
+def looks_activity(horizons, finder, held, drift, samples, seed, i) -> dict:
+    """The same for volatility and volume, beyond the baseline."""
+    market, nothing, size, _ = activity(np.random.default_rng([seed, i]), i, WARM + finder + held, drift, 0.0)
+    out = {}
+    for kind in ("forward_volatility", "forward_volume"):
+        for name, values in {**nothing, "restated: mean of 20": restated(size[kind], np.ones(len(market)))["restated: mean of 20"]}.items():
+            for h in horizons:
+                spec = OutcomeSpec(kind, "A", h)
+                own, later = sides(market, values, spec, WARM, finder)
+                span = partial_bootstrap_range(own.values, own.outcomes, [own.baseline], max(MIN_BLOCK, h), 1, samples)
+                found = partial_spearman(own.values, own.outcomes, [own.baseline])
+                judged = judge(spec, own, later, None)
+                out[f"{kind[8:]}: {name}", h] = [side(span), verdict(judged.get("finder_result") or found, {"judged": judged}, "order"),
+                                                 _t(found, span) or 0.0, _t(judged.get("result_less_lean"), judged.get("range_90")) or 0.0]
+    return out
+
+
+def chances(a, work) -> None:
+    """A line for each signal and horizon: looks strong, held up, both, out of the markets, and how widely each t spreads."""
+    with ProcessPoolExecutor(max_workers=a.workers) as pool:
+        rows = list(pool.map(work, range(a.first, a.first + a.markets), chunksize=2))
+    print(f"{a.part}, claim {a.claim}: markets {a.first} to {a.first + a.markets - 1} (seed {a.seed}), {a.finder} finder bars, {a.held} held back")
+    each = {key: np.array([r[key] for r in rows]) for key in rows[0]}
+    each.update({("ALL", h): np.concatenate([v for k, v in each.items() if k[1] == h]) for h in a.horizons})
+    for (name, h), v in each.items():
+        strong, later = v[:, 0] != 0, v[:, 1] != 0
+        print(f"{name:45} h {h:3} looks strong {strong.sum():5} held up {later.sum():5} both {(strong & later).sum():4} of {len(v):6}; "
+              f"mean square of t {np.mean(v[:, 2] ** 2):.2f} {np.mean(v[:, 3] ** 2):.2f}", flush=True)
 
 
 def summary(a, work) -> None:
@@ -421,7 +476,7 @@ def planted(outcome, x, h, finder, claim) -> int:
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("part", choices=("chance", "trend", "reversal", "slow", "rare", "effect", "activity", "sessions",
-                                    "activity-sessions"))
+                                    "activity-sessions", "looks", "looks-activity"))
     p.add_argument("--claim", choices=("order", "payoff"), default="order")
     p.add_argument("--entry", choices=ENTRIES, default=ENTRIES[0], help="sessions: where a return starts")
     p.add_argument("--markets", type=int, default=400)
@@ -432,13 +487,20 @@ def main():
     p.add_argument("--planted", type=float, default=0.0, help="activity: how much a known value moves the next bar's")
     p.add_argument("--before", action="store_true", help="also by the earlier rule")
     p.add_argument("--workers", type=int, default=4)
+    p.add_argument("--horizons", type=int, nargs="+", default=HORIZONS, help="on daily bars, but for effect and activity")
+    p.add_argument("--first", type=int, default=0, help="looks: the first market")
+    p.add_argument("--samples", type=int, default=200, help="looks: resamples of the finder's range")
     a = p.parse_args()
     if a.part == "effect" and a.before:
         p.error("effect plants what the present rule should confirm; it does not measure the earlier one")
-    if a.part.startswith("activity") and a.claim != "order":
+    if "activity" in a.part and a.claim != "order":
         p.error("a volatility outcome can only claim an order")
     if a.part == "sessions":
         study(None, a, work=partial(sessions, a.finder, a.held, 200 if a.before else 0, a.claim, a.entry, a.seed))
+    elif a.part == "looks":
+        chances(a, partial(looks, a.claim, a.horizons, a.finder, a.held, a.samples, a.seed))
+    elif a.part == "looks-activity":
+        chances(a, partial(looks_activity, a.horizons, a.finder, a.held, a.drift, a.samples, a.seed))
     elif a.part == "effect":
         study(None, a, work=partial(effect, a.finder, a.held, a.claim, a.seed))
     elif a.part.startswith("activity"):
@@ -446,7 +508,7 @@ def main():
         summary(a, partial(make, a.finder, a.held, a.drift, a.planted, a.seed))
     else:
         study({"chance": nothing_there, "trend": partial(own_effect, size=0.05), "rare": rare_gains,
-               "reversal": partial(own_effect, size=-0.05), "slow": partial(slow_effect, size=0.15)}[a.part], a)
+               "reversal": partial(own_effect, size=-0.05), "slow": partial(slow_effect, size=0.15)}[a.part], a, a.horizons)
 
 
 if __name__ == "__main__":

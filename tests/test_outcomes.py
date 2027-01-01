@@ -127,7 +127,7 @@ def test_outcome_choice_is_validated():
     spec = parse_outcome({"kind": "forward_relative_return", "symbol": "AAA", "symbol_b": "BBB", "horizon": 20}, syms)
     assert spec.key() == '["forward_relative_return","AAA","BBB",20]' and spec.as_dict()["symbol_b"] == "BBB"
     for bad in ({"kind": "next_close", "symbol": "AAA", "horizon": 5}, {"kind": "forward_return", "symbol": "ZZZ", "horizon": 5},
-                {"kind": "forward_return", "symbol": "AAA", "horizon": 0}, {"kind": "forward_return", "symbol": "AAA", "horizon": 21},
+                {"kind": "forward_return", "symbol": "AAA", "horizon": 0}, {"kind": "forward_return", "symbol": "AAA", "horizon": 61},
                 {"kind": "forward_return", "symbol": "AAA", "horizon": 2.5}, {"kind": "forward_return", "symbol": "AAA", "horizon": True},
                 {"kind": "forward_return", "symbol": "AAA", "horizon": 5, "symbol_b": "BBB"},
                 {"kind": "forward_relative_return", "symbol": "AAA", "horizon": 5},
