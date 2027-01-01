@@ -35,10 +35,13 @@ submit_strategy refuse anything else, naming the signal or the fund.
 from __future__ import annotations
 
 import ast
+import functools
 import hashlib
 import json
 import math
 import time
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from dataclasses import dataclass
 from functools import partial
@@ -345,7 +348,13 @@ def _apart(ctx: RunContext, code: str, inputs: SimInputs, signals: dict, funds: 
     if ctx.runner.config.parallel == 1:
         return nullcontext()
     work = Work(inputs, code, signals, ctx.runner, ctx.run_id, None if funds is None else funds.allowed)
-    return Processes(work, _started(ctx), funds)
+    return Processes(work, _started(ctx), funds, at_once=ctx.runner.config.parallel)
+
+
+def _begun(section: Callable, thread: ThreadPoolExecutor, apart):
+    """`section()` begun now, beside what the caller goes on with, and a call that gives its result. With one simulation at
+    a time it runs when that call is made."""
+    return thread.submit(section).result if apart else functools.cache(section)
 
 
 def _funds_refused(funds: FundRecord | None, record: dict) -> None:
@@ -522,8 +531,9 @@ def run_research_backtest(ctx: RunContext, args: dict) -> Reply:
                                        f"training window is {train} bars")
     if train >= len(m) - start:
         raise Rejected("walk_forward", _too_short(m, p, train))
-    with _apart(ctx, code, inputs, p.signals, funds) as apart:
-        return _with_tries(_backtest(ctx, code, p, grid, claim, max_risk, inputs, local, (train, test, gap), apart, shift), tries)
+    # a refusal ends the processes first, and with them what the thread still waits for
+    with ThreadPoolExecutor(1) as thread, _apart(ctx, code, inputs, p.signals, funds) as apart:
+        return _with_tries(_backtest(ctx, code, p, grid, claim, max_risk, inputs, local, (train, test, gap), apart, thread, shift), tries)
 
 
 def _with_tries(reply: Reply, tries: str | None) -> Reply:
@@ -532,8 +542,10 @@ def _with_tries(reply: Reply, tries: str | None) -> Reply:
 
 
 def _backtest(ctx: RunContext, code: str, p: Prepared, grid: dict | None, claim: str, max_risk: float | None,
-              inputs: SimInputs, local: dict, windows: tuple[int, int, int], apart, shift: bool = False) -> Reply:
-    """The simulations of run_research_backtest on daily bars, and its reply."""
+              inputs: SimInputs, local: dict, windows: tuple[int, int, int], apart, thread: ThreadPoolExecutor,
+              shift: bool = False) -> Reply:
+    """The simulations of run_research_backtest on daily bars, and its reply. The cost search runs beside the walk-forward test
+    and the nearby values: it runs one simulation after another for the most part, and would leave the other places empty."""
     ids, funds, start, m, (train, test, gap) = p.ids, p.funds, p.start, inputs.market, windows
     make_source, declared = _factory(ctx, code, inputs, p.signals, funds)
     options = dict(starting_cash=local["starting_cash"], max_orders_per_week=local["max_orders_per_week"])
@@ -558,6 +570,26 @@ def _backtest(ctx: RunContext, code: str, p: Prepared, grid: dict | None, claim:
                        record=dict(record, breach=_breach(m, exc))) from None
     finally:
         source.close()
+    from .outlook import backtest_outlook       # here: engine.evaluation imports this module
+    clock = time.perf_counter()
+    outlook, measures = backtest_outlook(ctx, full, inputs, local, code=code, declared=declared, ids=ids,
+                                         claim=claim, max_risk=max_risk)
+    outlook_seconds = round(time.perf_counter() - clock, 3)
+
+    def cost_search() -> tuple[dict, int, float]:
+        begun, runs = time.perf_counter(), []
+        with Pool(inputs, make_source, parallel, apart and apart.aside) as pool:
+            def submit(*task):
+                runs.append(task)
+                return pool.submit(*task)
+
+            found = break_even_cost(inputs, make_source, declared, claim=claim, start=start,
+                                    starting_cash=local["starting_cash"],
+                                    settings=None if measures is None else measures.settings,
+                                    base_edge=outlook.get("edge", {}).get("annual_edge"), submit=submit)
+        return found, len(runs), round(time.perf_counter() - begun, 3)
+
+    costs = _begun(cost_search, thread, apart)
     try:
         wf = walk_forward(inputs, make_source, declared, train_bars=train, test_bars=test, gap=gap, grid=grid,
                           parallel=parallel, start=start, apart=apart, full=full, funds=funds, **options)
@@ -566,11 +598,7 @@ def _backtest(ctx: RunContext, code: str, p: Prepared, grid: dict | None, claim:
         raise Rejected("constraints", "the strategy breaks an account rule in a walk-forward simulation: "
                                       f"day {m.label(exc.bar)}: {exc.rule}: {exc.detail[:300]}",
                        record=dict(record, breach=_breach(m, exc))) from None
-    from .outlook import backtest_outlook       # here: engine.evaluation imports this module
-    clock = time.perf_counter()
-    outlook, measures = backtest_outlook(ctx, full, inputs, local, code=code, declared=declared, ids=ids,
-                                         claim=claim, max_risk=max_risk)
-    record["outlook_seconds"] = round(time.perf_counter() - clock, 3)
+    record["outlook_seconds"] = outlook_seconds
     strategy = None                             # for its figure from here on, by the settings and blocks of the outlook
     if ctx.settings.get(STRENGTH_SHOWN) and measures is not None:
         strategy = strategy_of(full, measures.dev.block, claim=claim, declared=declared, settings=measures.settings,
@@ -621,19 +649,8 @@ def _backtest(ctx: RunContext, code: str, p: Prepared, grid: dict | None, claim:
     clock = time.perf_counter()
     result["walk_forward"]["beside_fixed_mix"] = beside_mix(full, wf, inputs, local, claim, measures)
     record["beside_mix_seconds"] = round(time.perf_counter() - clock, 3)
-    clock = time.perf_counter()
-    record["break_even_simulations"] = 0
-
-    with Pool(inputs, make_source, parallel, apart) as pool:
-        def submit(*task):
-            record["break_even_simulations"] += 1
-            return pool.submit(*task)
-
-        result.update(break_even_cost(inputs, make_source, declared, claim=claim, start=start,
-                                      starting_cash=local["starting_cash"],
-                                      settings=None if measures is None else measures.settings,
-                                      base_edge=outlook.get("edge", {}).get("annual_edge"), submit=submit))
-    record["break_even_seconds"] = round(time.perf_counter() - clock, 3)
+    found, record["break_even_simulations"], record["break_even_seconds"] = costs()
+    result.update(found)
     clock = time.perf_counter()
     result["overlap"], record["overlap_simulations"] = overlap(ctx, full, inputs, local, measures)
     record["overlap_seconds"] = round(time.perf_counter() - clock, 3)

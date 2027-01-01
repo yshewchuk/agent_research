@@ -7,6 +7,7 @@ a time, which runs in the caller's process, and several, which run in processes 
 import contextlib
 import json
 import math
+import threading
 from collections import deque
 from datetime import date
 from decimal import Decimal
@@ -21,7 +22,7 @@ from engine.config import Instance
 from engine.instance import init_instance
 from engine.intraday_market import Fund, make_market, write_market
 from engine.ledger import Ledger
-from engine.runner import Runner, RunnerConfig, StrategyError
+from engine.runner import Runner, RunnerConfig, RunnerError, StrategyError
 from engine.runs import end_run, start_run
 from engine.sandbox import lockdown
 from engine.sandbox.market import MarketData
@@ -33,9 +34,11 @@ from engine.sim.sandboxed import sandbox_factory
 from engine.sim.stats import stats
 from engine.sim.walkforward import _points, walk_forward
 from engine.storage import open_storage
+from engine.tools import strategies
 from tests.agentkit import make_instance
 from tests.stores import set_config
 from tests.synth import bars_frame, dividends_frame, splits_frame, trading_days
+from tests.tasks import waits
 
 SUPPORT = lockdown.support()
 sandbox = pytest.mark.skipif(not SUPPORT["ok"], reason="needs the sandbox: " + "; ".join(SUPPORT["missing"]))
@@ -317,6 +320,48 @@ def decide(data, state, params):
         raise ValueError("only at a higher weight")
     return {"AAA": params["weight"], "BBB": 0.2}
 '''
+
+
+# keeps the rules with its declared value, and breaks one in the first run of the grid's other value
+BREAKS = '''PARAMS = {"weight": 0.5}
+
+
+def decide(data, state, params):
+    return {"AAA": params["weight"], "BBB": 0.2 if params["weight"] < 0.55 else 0.9}
+'''
+
+
+@sandbox
+def test_a_refusal_of_the_walk_ends_the_cost_search_beside_it(tmp_path, monkeypatch):
+    """Whatever the cost search is doing by then: the refusal is the one that a call with one simulation at a time gives."""
+    inst, store, _funds, _declared = _daily(tmp_path / "inst")
+    begun, ended = threading.Event(), []
+
+    def endless(*args, submit, **kwargs):
+        try:
+            while True:
+                submit(waits, 0.05).result()
+                begun.set()
+        except RunnerError as exc:
+            ended.append(str(exc))
+            raise
+
+    walk = strategies.walk_forward
+    found = []
+    for parallel in (1, 3):
+        set_config(inst, "runner", runtime_dir="", user="", parallel_simulations=parallel)
+        if parallel > 1:
+            monkeypatch.setattr(strategies, "break_even_cost", endless)
+            monkeypatch.setattr(strategies, "walk_forward", lambda *a, **k: (begun.wait(60), walk(*a, **k))[1])
+        run = start_run(inst, open_storage(inst), "developer", store)["id"]
+        try:
+            reply = tools.run_research_backtest(inst, run, {"code": BREAKS, "grid": {"weight": [0.5, 0.6]}})
+            assert not list((inst.cache_dir / "jobs").glob("*"))
+        finally:
+            end_run(inst, run)
+        found.append(json.dumps([_without_times(x) for x in (reply, Ledger(inst.ledger_dir).trials(run))], sort_keys=True))
+    assert reply["status"] == "rejected" and "in a walk-forward simulation" in found[0]
+    assert found[0] == found[1] and len(ended) == 1
 
 
 @sandbox

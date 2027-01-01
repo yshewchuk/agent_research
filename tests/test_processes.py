@@ -17,7 +17,7 @@ from engine.sim.processes import Processes, Work
 from engine.sim.sandboxed import sandbox_factory
 from engine.sim.walkforward import Pool, nearby_parameters, walk_forward
 from tests.synth import two_fund_market
-from tests.tasks import HANGS, fails, fails_in_a_way_that_cannot_be_sent, killed, one_decision, where
+from tests.tasks import HANGS, fails, fails_in_a_way_that_cannot_be_sent, killed, one_decision, waits, where
 
 SUPPORT = lockdown.support()
 pytestmark = pytest.mark.skipif(not SUPPORT["ok"], reason="needs the sandbox: " + "; ".join(SUPPORT["missing"]))
@@ -134,6 +134,27 @@ def test_the_record_of_the_funds_takes_in_what_each_simulation_saw(inputs, confi
                                  apart=apart)
     assert funds.targeted == {"AAA", "BBB"} and funds.breach["fund"] == "BBB"
     assert {row["breach"]["rule"] for row in near.rows} == {"fund_not_named_by_signals"}
+
+
+def test_two_sections_beside_each_other_share_the_places(inputs, config):
+    """Each pool may use all of them alone; together they never have more simulations under way than the setting allows."""
+    with Processes(work(inputs, config), lambda: None, at_once=2) as apart, Pool(inputs, None, 2, apart) as one, \
+            Pool(inputs, None, 2, apart.aside) as other:
+        runs = [pool.submit(waits, 0.3) for _ in range(3) for pool in (one, other)]
+        times = [run.result() for run in runs]
+    together = [sum(begun <= at < ended for begun, ended in times) for at, _ended in times]
+    assert max(together) == 2
+
+
+def test_a_run_aside_tells_the_record_of_the_funds_nothing(inputs, config):
+    funds = FundRecord(frozenset({"AAA"}))
+    with Processes(work(inputs, config, allowed=funds.allowed), lambda: None, funds) as apart:
+        near = nearby_parameters(inputs, None, {"window": 10, "weight": 0.6}, starting_cash=10_000, start=9, parallel=2,
+                                 apart=apart.aside)
+        assert {row["breach"]["rule"] for row in near.rows} == {"fund_not_named_by_signals"}
+        with pytest.raises(KeyError):
+            apart.aside(fails, "key")
+    assert not funds.targeted and funds.breach is None
 
 
 # ---------- however it ends ----------

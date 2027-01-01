@@ -302,7 +302,8 @@ through the instance's mapping before they meet a disguised store.
 the four benchmarks, the walk-forward test with the lengths in config/research.yaml
 (`walk_forward_train_bars`, `walk_forward_test_bars`, `walk_forward_gap`), and the nearby
 values, with up to `parallel_simulations` (config/runner.yaml) at once, each in an engine process of its
-own unless that is 1. The benchmarks and the first points of the cost search run side by side too. It counts one trial
+own unless that is 1. The benchmarks run side by side too, and the cost search beside the walk-forward test and the
+nearby values: it is mostly one run after another, and uses places that they leave empty. It counts one trial
 per distinct parameter setting asked for (1 without a grid, else the grid's distinct points);
 its trial-log entry also records `simulations` and the grid points tried, and for daily bars `simulations_run`: how many
 runs of the strategy the whole call made, every section included.
@@ -346,7 +347,8 @@ explaining whether the edge survived the highest multiple, a run was unavailable
 the claim has its own screen rules and the return comparison does not apply. A breach
 in an extra run makes that edge unavailable and leaves the backtest intact. These runs
 count no trials. The trial log records `break_even_simulations` and `break_even_seconds`
-separately from the existing simulation count and outlook time.
+separately from the existing simulation count and outlook time. The search runs beside the walk-forward test and the
+nearby values, so its seconds overlap with theirs.
 
 ### The walk-forward test beside the fixed mix
 

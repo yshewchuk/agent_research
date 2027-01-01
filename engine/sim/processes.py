@@ -82,11 +82,13 @@ class Work:
 
 class Processes:
     """`processes(task, *args)` is `task(inputs, make_source, *args)`, run in a process of its own. A task is a
-    function of a module. It may be called from several threads at once. `on_start` is called when a sandbox has
+    function of a module. It may be called from several threads at once, of which `at_once` have a task running and the
+    others wait for a place (None: no limit). `on_start` is called when a sandbox has
     locked down, and `funds` takes in what each simulation's guard saw, as if it had run here."""
 
-    def __init__(self, work: Work, on_start: Callable[[], None], funds: FundRecord | None = None):
+    def __init__(self, work: Work, on_start: Callable[[], None], funds: FundRecord | None = None, at_once: int | None = None):
         self._on_start, self._funds, self._lock = on_start, funds, threading.Lock()
+        self._places = contextlib.nullcontext() if at_once is None else threading.Semaphore(at_once)
         # a name of its own for the job folders of this call, behind the run's, by which the run removes what is left
         work = replace(work, tag=f"{work.tag}-{secrets.token_hex(4)}")
         self._jobs, self._left = work.runner.config.jobs_dir, f"job-{work.tag}-*"
@@ -121,6 +123,24 @@ class Processes:
             raise EOFError
 
     def __call__(self, task: Callable, *args):
+        return self._run(self._funds, task, args)
+
+    def aside(self, task: Callable, *args):
+        """The same for a run that says nothing about which funds the strategy holds: `funds` does not take it in."""
+        return self._run(None, task, args)
+
+    def _run(self, funds: FundRecord | None, task: Callable, args: tuple):
+        with self._places:
+            found, error, targeted, breach = self._answer(task, args)
+        if funds is not None:
+            with self._lock:
+                funds.targeted |= targeted
+                funds.breach = funds.breach or breach
+        if error is not None:
+            raise error
+        return found
+
+    def _answer(self, task: Callable, args: tuple) -> tuple:
         try:
             self._ready.result()
             ours, theirs = Pipe()
@@ -130,16 +150,9 @@ class Processes:
                 ours.send((task, args))
                 while (answer := ours.recv()) is None:
                     self._on_start()
+                return answer
         except (OSError, EOFError) as exc:
             raise RunnerError(ENDED) from exc
-        found, error, targeted, breach = answer
-        if self._funds is not None:
-            with self._lock:
-                self._funds.targeted |= targeted
-                self._funds.breach = self._funds.breach or breach
-        if error is not None:
-            raise error
-        return found
 
     def close(self) -> None:
         if not self._ready.done():                   # it has run nothing yet
