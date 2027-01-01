@@ -99,4 +99,5 @@ def _yesterday(now: datetime) -> str:
 
 
 def _limit(inst: Instance, name: str) -> float:
-    return float(inst.data_settings.get(name) or WARN[name])
+    value = inst.data_settings.get(name)
+    return float(WARN[name] if value is None else value)

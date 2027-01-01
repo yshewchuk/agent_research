@@ -24,7 +24,7 @@ from engine.ranking.strategies import expect, strategy_list
 from engine.registered import Settings, settings_of, standing, waiting
 from engine.runner import NotReady
 from engine.sim.schedule import read_schedule
-from engine.storage import open_storage
+from engine.storage import Unreachable, open_storage
 from engine.tools.strategies import code_checksum
 from tests.paperkit import FIXED, HOLD, SEEN
 from tests.stores import set_config
@@ -211,6 +211,17 @@ def test_a_sandbox_that_is_not_ready_says_nothing_of_the_strategy(step):
     with pytest.raises(NotReady):
         step.run()
     assert registered._tries(step.inst) == {}
+
+
+def test_an_outage_uses_up_no_try_and_leaves_the_rest_to_the_next_step(step):
+    strategies = [strategy(step.world), strategy(step.world, HOLD.replace("AAA", "BBB"))]
+    step.raises, commits = Unreachable("the data storage could not be reached (ReadTimeoutError)"), step.ledger.commit_count()
+    for _ in range(4):
+        assert not step.run()
+    assert registered._tries(step.inst) == {} and step.checked == strategies[:1] * 4 and step.ledger.commit_count() == commits
+    assert "2 left for the next step: Unreachable: the data storage could not be reached" in step.said[-1]
+    step.raises = None
+    assert step.run() and set(step.lines()) == set(strategies)
 
 
 @pytest.mark.parametrize("name, value", [("free", 1.0), ("load", 2.0)])

@@ -14,9 +14,11 @@ from engine.outcomes import DEFINITION, baseline_values
 from engine.ranking import evidence, new_days
 from engine.ranking.evidence import spec_of
 from engine.ranking.new_days import Refused, measure, report, since
+from engine.runs import RunContext
 from engine.sandbox import later
 from engine.sandbox.market import FIELDS, MarketData
 from engine.sessions import sessions_between
+from engine.storage import Unreachable
 from paperkit import SEEN, World, bars
 
 TODAY = date(2026, 12, 18)
@@ -256,6 +258,21 @@ def test_a_later_run_that_measures_nothing_takes_the_earlier_result_away(world):
     last = new_days.new_days(world.inst, TODAY)
     assert not last.rows and last.kept == "new_days/0002.jsonl" and evidence.new_results(world.ledger.new_days()) == {}
     assert "Kept as new_days/0002.jsonl: what earlier runs measured does not count any more." in "\n".join(report(last, {}))
+
+
+def test_an_outage_ends_the_command_and_takes_no_earlier_result_away(world):
+    sid = register(world)
+    set_start(world, START)
+    new_days.new_days(world.inst, TODAY)
+
+    def down(*_, **__):
+        raise Unreachable("the data storage could not be reached (ReadTimeoutError)")
+
+    with world.monkeypatch.context() as m:
+        m.setattr(RunContext, "signal_data", down)
+        with pytest.raises(Unreachable):
+            new_days.new_days(world.inst, TODAY)
+    assert list(evidence.new_results(world.ledger.new_days())) == [sid]
 
 
 def test_a_measured_signal_without_a_rank_counts_in_the_groups_and_near_copies_count_once(world):
