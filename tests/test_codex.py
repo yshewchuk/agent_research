@@ -30,6 +30,7 @@ from tests.codexkit import SECRET, Script, call, make_login, offline_codex
 from tests.stores import set_config
 from tests.test_bench import needs_sandbox
 from tests.test_stock_group_tool import instance as own_store
+from tests.test_stock_ranking_tool import DRAWN, instance as stock_store
 
 MODEL = "gpt-6.2-sol"
 SMALL = dict(bars=900, held_back=300, samples=100)
@@ -373,6 +374,22 @@ def test_the_dry_run_of_each_role(command, made, tmp_path, role):
     said = []
     api.prepare(inst, role, "disguised", f"{role}_open.md", [MODEL], "low", folder=tmp_path / "dry", parallel=1, seed=inst, say=said.append)
     assert said == [f"Codex dry run for the {role} with {MODEL}: exactly our tools and texts"] and not (tmp_path / "dry").exists()
+
+
+def test_a_session_about_single_stocks_is_given_exactly_our_tools(command, tmp_path, monkeypatch):
+    """Codex leaves some limits out of a tool's fields: every field of the tools that only some runs have must still be recognised."""
+    monkeypatch.setattr(codex, "SYSTEM_SETTINGS", tmp_path / "etc-codex")
+    monkeypatch.setattr(codex, "_logins", {})
+    real = launcher.start_run
+    monkeypatch.setattr(launcher, "start_run", lambda *args, **options: real(*args, **{**options, "drawn": DRAWN}))
+    inst = stock_store(tmp_path / "inst")
+    set_config(inst, "agents", provider="codex", work_dir=str(tmp_path / "work"),
+               codex=dict(home=str(make_login(tmp_path / "login")), command=str(command), own_data=True))
+    with Script(["Done."]) as model:
+        summary = run_agent(inst, "finder", "curated", "finder_open.md", model=MODEL, say=lambda text: None,
+                            bench_api=replace(BenchAPI.load(inst, "codex", None), stand_in=model))
+    assert summary["ended"] == "finished", summary["detail"]
+    assert "rank_stocks" in json.dumps(model.requests[0])
 
 
 def test_nothing_that_lies_around_gets_in(command, made, tmp_path, monkeypatch):

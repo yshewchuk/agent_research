@@ -52,7 +52,7 @@ SCHEMA = {
     "properties": {
         "code": {"type": "string", "maxLength": MAX_CODE, "description": "select(s) and score(s) as Python expressions."},
         "when": {"type": "string", "description": "Optional. Code with when(data): a pandas Series over data.days, True on the days that count."},
-        "outcomes": {"type": "array", "minItems": 1, "maxItems": MAX_OUTCOMES, "uniqueItems": True,
+        "outcomes": {"type": "array", "minItems": 1, "maxItems": MAX_OUTCOMES,
                      "items": {"type": "string", "enum": list(measuring.OUTCOMES)}},
         "note": {"type": "string", "description": "Optional. A short note for the trial log."},
     },
