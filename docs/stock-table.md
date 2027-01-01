@@ -130,6 +130,7 @@ A remote lake is paid by the byte, and its connection can fail. So the instance 
 - **What this machine writes** is kept as it is written, so the next build and the next session do not fetch it.
 - **One fetch at a time.** When two processes need the same file, one fetches it and the other waits.
 - **A run keeps its table.** It goes on with the index it started with when a new version is built, as long as the files it needs are kept or have not changed. A file that changed before anybody had fetched it is gone, and the call fails.
+- **Files of one index only.** Every file of a working copy is compared with the checksum in the index. Where a build is replacing files at that moment and the old ones are not kept, the copy is begun again from a fresh index, once. Then it stops and says that the store is being rebuilt. No failure of a signal or strategy is recorded.
 - **Private.** Only root can enter the folder, and no job in the sandbox can read it. The cap is applied when a working copy is made, as before.
 
 What goes, and when:
@@ -137,7 +138,7 @@ What goes, and when:
 | What | When it is removed |
 |---|---|
 | An old version of a raw file | as soon as a newer one is kept |
-| An old version of a file of the store | at the next clean-up, unless the index of an open run names it, or one that was read within the hour. A run that began more than two days ago counts as ended. |
+| An old version of a file of the store | at the next clean-up, once a new index is there too, unless the index of an open run names it, or one that was read within the hour. A run that began more than two days ago counts as ended. |
 | A file that nobody used | after 14 days |
 | The files unused for longest | when the folder would pass `kept_files_limit_mb` (4 GB unless you set it), but none that an open run may still read |
 | Half-written files of a stopped machine | at the next clean-up |

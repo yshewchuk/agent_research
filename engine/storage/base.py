@@ -29,6 +29,14 @@ class Unreachable(StorageError):
     so it names the kind of error and no bucket, key or address."""
 
 
+class BeingRebuilt(Unreachable):
+    """A build is replacing the files of a store, so that they do not belong together. For a reader that is as if the storage
+    could not be reached: nothing is wrong with what was asked, and a few minutes later it works."""
+
+    def __init__(self):
+        super().__init__("the data store is being rebuilt; try again in a few minutes")
+
+
 def normalize_key(key: str, allow_empty: bool = False) -> str:
     if not isinstance(key, str):
         raise OutsideLakeError("key must be a string")
@@ -79,7 +87,7 @@ class Storage(ABC):
         return self.put(key, Path(path).read_bytes())
 
     def get(self, key: str, sha256: str | None = None) -> bytes:
-        """What is stored under `key`. `sha256`: the checksum that an index or a manifest gives for it. A version that this
+        """What is stored under `key`. `sha256`: the checksum that an index or a manifest gives for it, in 64 hexadecimal digits. A version that this
         machine keeps under it is read from the disk without a request. Without one, or where that version is not kept, the
         backend is asked for the checksum of what it holds now, and that version is read from the disk or fetched. So what
         comes back need not be the version asked for: a caller that depends on it compares, as it would without a copy."""

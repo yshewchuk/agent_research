@@ -4,12 +4,12 @@ from __future__ import annotations
 from pathlib import Path
 
 from ..config import ConfigError, Instance
-from .base import ChecksumMismatch, OutsideLakeError, Storage, StorageError, Unreachable, normalize_key
+from .base import BeingRebuilt, ChecksumMismatch, OutsideLakeError, Storage, StorageError, Unreachable, normalize_key
 from .local import LocalStorage
 from .s3 import S3Storage
 
 __all__ = [
-    "Storage", "StorageError", "OutsideLakeError", "ChecksumMismatch", "Unreachable", "LocalStorage", "S3Storage",
+    "Storage", "StorageError", "OutsideLakeError", "ChecksumMismatch", "Unreachable", "BeingRebuilt", "LocalStorage", "S3Storage",
     "normalize_key", "open_storage", "build_s3_client",
 ]
 

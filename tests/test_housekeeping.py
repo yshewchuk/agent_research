@@ -92,7 +92,8 @@ def test_several_processes_can_add_and_trouble_stops_no_read(tmp_path):
     Downloads(tmp_path / "nowhere").add("fetched", 1)
 
 
-def test_hours_become_days_and_go_after_two_months(tmp_path):
+def test_hours_become_days_and_go_after_two_months(tmp_path, monkeypatch):
+    monkeypatch.setattr(downloads, "_kind", downloads.OTHER)             # a test before this one may have run a command
     counts = Downloads(tmp_path)
     for back in (70 * 24, 80, 79, 30, 0):
         counts.add("fetched", 10, NOW - timedelta(hours=back))

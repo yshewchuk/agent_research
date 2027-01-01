@@ -1,5 +1,6 @@
 """The files of a remote lake that this machine keeps (engine/kept_files.py). Everything here is made up."""
 import gzip
+import io
 import json
 import os
 import shutil
@@ -7,22 +8,27 @@ import stat
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import date
+from pathlib import Path
 from types import SimpleNamespace
 
+import pyarrow.compute as pc
+import pyarrow.parquet as pq
 import pytest
 
-from engine import kept_files, runs, tools
+from engine import kept_files, runs, tools, workingcopy
 from engine.cache import KEPT_FILES, Cache
 from engine.config import Instance
-from engine.curated import build_curated, load_index_document
+from engine.curated import build_curated, load_index, load_index_document, read_dataset, save_index
 from engine.kept_files import KeptFiles
 from engine.purge import purge_data
 from engine.runner import Runner, RunnerConfig
 from engine.runnercheck import Probe, run_probe
 from engine.stock_files import index_of, read_year
 from engine.stock_groups import GroupError
-from engine.storage import open_storage
+from engine.storage import BeingRebuilt, open_storage
 from engine.util import sha256_hex
+from engine.workingcopy import build_working_copy
 from tests.remote_lake import remote, room_on_the_disk  # noqa: F401 - a fixture
 from tests.stores import set_config
 from tests.test_kept_groups import MEAN, MEDIAN, SLOW, built, correct, same, session  # noqa: F401 - a fixture
@@ -233,6 +239,74 @@ def test_a_run_that_is_starting_keeps_its_index_and_files_through_a_rebuild(inst
         line.down = False
 
 
+def test_while_a_build_writes_the_files_of_the_last_index_stay(inst, line):
+    """Also after a build that broke off. The index comes last, and until then the store is what it was."""
+    with session(inst) as s:
+        before = s.read(MEAN)
+    first = {k: version(inst, k) for k in (INDEX, *YEARS[:2])}
+    correct(inst, 2020, index_too=False)                             # kept as it is written: a newer version of its key
+    open_storage(inst).get(YEARS[1])
+    age(inst, 2 * HOUR, INDEX)
+    open_storage(inst).kept.tidy()
+    assert kept(inst, YEARS[1]) == {YEARS[1]: {first[YEARS[1]], version(inst, YEARS[1])}}
+    with session(inst) as s:
+        assert same(s.read(MEAN, fresh=True), before)
+
+
+def bars(storage, move: float):
+    """Every price of the bars is another one, as after a correction."""
+    index = load_index(storage)
+    for e in [e for e in index["files"] if e["dataset"] == "bars_daily"]:
+        table = pq.read_table(io.BytesIO(storage.get(e["key"])))
+        at, out = table.schema.get_field_index("close"), io.BytesIO()
+        pq.write_table(table.set_column(at, table.schema.field(at), pc.add(table["close"], move)), out)
+        e.update(sha256=storage.put(e["key"], out.getvalue()), bytes=len(out.getvalue()))
+    save_index(storage, index)
+
+
+def closes(wc) -> float:
+    return float(wc.table("bars_daily")["close"].sum())
+
+
+@pytest.mark.parametrize("remotely", [False, True])
+def test_a_working_copy_never_mixes_the_files_of_two_builds(inst, monkeypatch, remotely):
+    """A build between the index and the files, some of them kept and others not."""
+    local = open_storage(inst)
+    index = load_index(local)
+    files = [e["key"] for e in index["files"] if e["dataset"] == "bars_daily"]
+    assert len(files) > 1
+    if remotely:
+        remote(inst, monkeypatch)
+    storage, cap = open_storage(inst), date(2021, 1, 4)
+    old = build_working_copy(storage, Cache(inst), cap)
+    if remotely:
+        shutil.rmtree(inst.cache_dir / KEPT_FILES / files[-1])
+    real, builds = workingcopy.load_index_document, []
+
+    def rebuilt_after(*args):
+        found = real(*args)
+        if builds:
+            bars(local, builds.pop())
+        return found
+
+    monkeypatch.setattr(workingcopy, "load_index_document", rebuilt_after)
+    builds[:] = [100.0]
+    new = build_working_copy(storage, Cache(inst), cap)
+    rows = new.rows["bars_daily"]
+    assert closes(new) == pytest.approx(closes(old) + 100 * rows)                 # all of the new build and nothing of the old
+    assert new.index_sha256 == version(inst, INDEX) != old.index_sha256
+    if remotely:
+        shutil.rmtree(inst.cache_dir / KEPT_FILES)
+    builds[:] = [1.0, 1.0]
+    folders = set(inst.cache_dir.glob("workingcopy-*"))
+    with pytest.raises(BeingRebuilt, match="^the data store is being rebuilt; try again in a few minutes$"):
+        build_working_copy(storage, Cache(inst), cap)
+    assert set(inst.cache_dir.glob("workingcopy-*")) == folders and not builds    # twice, and nothing left behind
+    (inst.path / "lake" / files[0]).unlink()                                      # a build that replaces a file under another name
+    with pytest.raises(BeingRebuilt):
+        read_dataset(local, "bars_daily")
+
+
 def test_a_file_that_changed_before_anybody_fetched_it_is_gone(inst, line):
     with session(inst) as s:
         correct(inst, 2020)
@@ -304,6 +378,32 @@ def test_the_clean_up_takes_what_is_unused_or_half_written_and_says_what_is_left
     assert files.tidy() == 7
     assert sorted(f.name for f in files.folder.rglob("*") if f.is_file()) == sorted([kept_files.TIDIED, sha256_hex(b"used"), sha256_hex(b"new")])
     assert sorted(told) == [("removed", 3), ("removed", 4)] and not (files.folder / "curated/0").exists()
+
+
+def test_a_smaller_limit_shows_in_what_is_left(tmp_path):
+    for n in range(2):
+        files_of(tmp_path).get(f"curated/{n}", sha256_hex(bytes([n]) * 400), lambda: bytes([n]) * 400)
+    assert files_of(tmp_path).tidy() == 800 and files_of(tmp_path, limit=500).tidy() == 400
+
+
+def test_what_is_damaged_is_never_given_back_also_where_it_cannot_be_removed(tmp_path, monkeypatch):
+    files, sha = files_of(tmp_path), sha256_hex(b"right")
+    files.get("curated/a", sha, lambda: b"right")
+    (files.folder / "curated/a" / sha).write_bytes(b"wrong")
+    monkeypatch.setattr(Path, "unlink", lambda *_, **__: (_ for _ in ()).throw(PermissionError()))
+    assert files.read("curated/a", sha) is None and files.get("curated/a", sha, lambda: b"right") == b"right"
+
+
+def test_only_a_checksum_names_a_file(inst, line, tmp_path):
+    """An index is data: what it gives as a checksum leads to no other file."""
+    other = tmp_path / "other"
+    other.write_bytes(b"something else")
+    storage = open_storage(inst)
+    storage.get(INDEX)
+    for given in (str(other), "../index.json/" + version(inst, INDEX), "", "0" * 63, "g" * 64, 5, None):
+        assert storage.get(INDEX, given) == (inst.path / "lake" / INDEX).read_bytes()
+        assert storage.kept.read(INDEX, given) is None
+    assert other.read_bytes() == b"something else"
 
 
 def test_a_disk_that_fails_costs_a_download_and_no_result(tmp_path):

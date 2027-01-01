@@ -16,10 +16,11 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import shutil
 import time
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import NamedTuple
@@ -59,19 +60,22 @@ class KeptFiles:
         return not key.startswith(NEVER)
 
     def has(self, key: str, sha256: str) -> bool:
-        return (self.folder / key / sha256).is_file()
+        return _is_checksum(sha256) and (self.folder / key / sha256).is_file()
 
     def read(self, key: str, sha256: str) -> bytes | None:
         """This version of an object, or None. A file that is not what its name says is removed."""
+        if not _is_checksum(sha256):                             # an index may say anything, and this becomes a file's name
+            return None
         file = self.folder / key / sha256
         try:
             raw = file.read_bytes()
         except OSError:
             return None
-        with contextlib.suppress(OSError):
-            if sha256_hex(raw) != sha256:
+        if sha256_hex(raw) != sha256:
+            with contextlib.suppress(OSError):
                 file.unlink()
-                return None
+            return None
+        with contextlib.suppress(OSError):
             os.utime(file, ns=(time.time_ns(), file.stat().st_mtime_ns))
         self._count("read", len(raw))
         return raw
@@ -110,8 +114,9 @@ class KeptFiles:
                         self._remove(file)
 
     def tidy(self) -> int:
-        """Remove what nobody needs any more, and give the bytes that are left: versions that a newer one has replaced and no
-        open run's index names, what was unused for 14 days, and what a stopped machine left half written."""
+        """Remove what nobody needs any more, and give the bytes that are left: versions that a newer one has replaced and
+        neither the newest index nor that of an open run names, what was unused for 14 days, and what a stopped machine left
+        half written. A build writes its index last, so until then the files of the one before are still the store's."""
         left = 0
         with contextlib.suppress(OSError, ValueError), self._alone(self.folder):
             (self.folder / TIDIED).touch()
@@ -120,8 +125,10 @@ class KeptFiles:
                 if not f.path.suffix:
                     newest[f.key] = max(newest.get(f.key, 0), f.kept)
             needed = self._needed(files)
+            current = self._named(f for f in files if f.key.endswith(INDEX) and f.kept == newest.get(f.key))
             for f in files:
-                if f.path.suffix or f.path not in needed and (f.kept < newest[f.key] or now - f.used > _ns(UNUSED)):
+                replaced = not f.path.suffix and f.kept < newest[f.key] and f.path not in current
+                if f.path.suffix or f.path not in needed and (replaced or now - f.used > _ns(UNUSED)):
                     self._remove(f.path)
                 else:
                     left += f.size
@@ -129,7 +136,9 @@ class KeptFiles:
                 if folder != str(self.folder):
                     with contextlib.suppress(OSError):           # it holds something
                         os.rmdir(folder)
+            self._size, self._looked = left, time.monotonic()
             self._make_room(0)
+            left = self._size
         return left
 
     # ---------- inside ----------
@@ -156,11 +165,14 @@ class KeptFiles:
 
     def _needed(self, files: list[_File]) -> set[Path]:
         """What the index of an open run names, or one that was read within the hour: its own file and those of its store."""
-        found, open_runs, now = set(), self._of_open_runs(), time.time_ns()
-        for f in files:
-            if f.key.endswith(INDEX) and (f.path.name in open_runs or now - f.used < _ns(IN_USE)):
-                with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
-                    found |= {f.path, *(self.folder / e["key"] / e["sha256"] for e in json.loads(f.path.read_bytes())["files"])}
+        open_runs, now = self._of_open_runs(), time.time_ns()
+        return self._named(f for f in files if f.key.endswith(INDEX) and (f.path.name in open_runs or now - f.used < _ns(IN_USE)))
+
+    def _named(self, indexes: Iterable[_File]) -> set[Path]:
+        found = set()
+        for f in indexes:
+            with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
+                found |= {f.path, *(self.folder / e["key"] / e["sha256"] for e in json.loads(f.path.read_bytes())["files"])}
         return found
 
     def _of_open_runs(self) -> set[str]:
@@ -202,6 +214,10 @@ class KeptFiles:
             if time.time() - (self.folder / TIDIED).stat().st_mtime < IN_USE.total_seconds():
                 return
         self.tidy()
+
+
+def _is_checksum(text: str) -> bool:
+    return isinstance(text, str) and re.fullmatch("[0-9a-f]{64}", text) is not None
 
 
 def _ns(span: timedelta) -> int:

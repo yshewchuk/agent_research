@@ -30,7 +30,7 @@ from .ingest.funds import MANIFEST_KEY as FUNDS_MANIFEST
 from .ingest.intraday import MANIFEST_KEY as INTRADAY_MANIFEST, revision_order as intraday_revision_order
 from .ingest.market_days import MANIFEST_KEY as MARKET_MANIFEST
 from .sessions import BAR, EXCHANGE_TZ, regular_mask, trade_dates
-from .storage import Storage
+from .storage import BeingRebuilt, Storage
 from .util import pretty_json, sha256_hex
 
 CURATED_ROOT = "curated"
@@ -180,10 +180,22 @@ def month_partition(df: pd.DataFrame) -> pd.Series:
 
 # ---------- reading ----------
 
+def read_entry(storage: Storage, entry: dict) -> bytes:
+    """The file of this entry of a store's index. BeingRebuilt where the store has another one by now, or none: files that
+    one index does not name are never read together."""
+    try:
+        raw = storage.get(entry["key"], entry.get("sha256"))
+    except FileNotFoundError as e:                       # a build removes the files that it replaces under another name
+        raise BeingRebuilt from e
+    if "sha256" in entry and sha256_hex(raw) != entry["sha256"]:
+        raise BeingRebuilt
+    return raw
+
+
 def read_dataset(storage: Storage, dataset: str, root: str = CURATED_ROOT, index: dict | None = None,
                  day_numbers: bool = False) -> pd.DataFrame:
     index = index or load_index(storage, root)
-    frames = [read_parquet_bytes(storage.get(e["key"], e.get("sha256")))
+    frames = [read_parquet_bytes(read_entry(storage, e))
               for e in sorted(index["files"], key=lambda e: e["partition"]) if e["dataset"] == dataset]
     if not frames:
         return empty_frame(dataset, day_numbers)

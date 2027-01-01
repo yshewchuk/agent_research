@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 
 from .curated import index_key, load_index_document
-from .storage import Storage
+from .storage import Storage, normalize_key
 from .util import sha256_hex
 
 
@@ -38,4 +38,4 @@ def read_year(storage: Storage, entry: dict) -> bytes:
 def year_holds(storage: Storage, entry: dict) -> bool:
     """Whether `read_year` would find the file that the index names."""
     kept = _kept(storage)
-    return kept is not None and kept.read(entry["key"], entry["sha256"]) is not None or storage.holds(entry["key"], entry["sha256"])
+    return kept is not None and kept.read(normalize_key(entry["key"]), entry["sha256"]) is not None or storage.holds(entry["key"], entry["sha256"])
