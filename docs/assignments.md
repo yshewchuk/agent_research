@@ -61,6 +61,7 @@ No agent is shown `round` or `session`. Records from before 30 December 2026 lac
 | `developers_five_minute` | strategies on five-minute bars | 3 of the same five; no job, because the checks of that track judge return only | about 65 |
 | `finders_daily` | signals on daily bars | 3 of: what to predict, funds, kind of data, how far ahead, where to begin | about 125, or 80 without the data that not every instance has |
 | `finders_five_minute` | signals on five-minute bars | 3 of the same five | about 110, or 80 without that data |
+| `finders_stocks` | signals that put [single stocks](stock-ranking.md) in order, on daily bars; no share until you give it one | what to predict, and 3 of: how far ahead, what the score is made of, which days, where to begin | about 25 |
 
 So do not expect every pair of a round of 24: it leaves out about half of them. They come together over several rounds.
 
@@ -74,7 +75,7 @@ The sets and the shares are in `config/assignment_sets.yaml`, which explains eac
 
 - **Funds by their kind.** The blocks of `funds` say "international shares" and never name a fund, so the same words fit another universe. If yours holds none of a kind, such as no bonds, take that block out.
 - **Blocks that do not go together** are listed under `leave_out`, such as a ranking and a kind with few funds. These rules fit the template's funds. Look at them when your universe is another one.
-- **What not every store has.** A block or a whole factor can say what it needs: `cboe`, `events`, `orats`, `treasury` ([series](series.md)), `stock_groups` ([stock groups](series.md#stock-groups)) or `real_market`. Where sessions would not be offered that, the draw leaves the block out and says so.
+- **What not every store has.** A block or a whole factor can say what it needs: `cboe`, `events`, `orats`, `treasury` ([series](series.md)), `stock_groups` ([stock groups](series.md#stock-groups)), `stock_ranking` ([single stocks](stock-ranking.md), in the set `finders_stocks` alone) or `real_market`. Where sessions would not be offered that, the draw leaves the block out and says so.
 - **Web access and the record.** A block's words may hold the marks `{needs_web}` and `{needs_record}`, as a whole assignment may. They stay in the drawn file and are taken out before the agent reads the text. The session then always has [web access](web-access.md), or always sees [earlier work](fresh-eyes.md). The block `published` of `begin`, in all four sets, has the first: a developer looks up how others trade effects of the kind that its signals show, and a finder rebuilds what others have published. The block `adds` of the finder sets has the second. `published` needs `real_market`, since no other market ever has web access. Such a session is refused before it starts where web access is not possible, such as with Codex and `web_tools: claude`.
 - **Good blocks** say where to look and never what will be found there. Name no signal, no strategy and no result.
 

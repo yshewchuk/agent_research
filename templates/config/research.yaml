@@ -45,3 +45,10 @@ max_strategies_per_signal:     # strategies that may be submitted on one signal;
 # funds (inverse_of in config/universe.yaml) and cash; anything else is refused at backtest and at
 # submission and rejected in evaluation. true when the line is absent.
 strategy_funds_from_signals: true
+# Who takes part when a finder puts single stocks in order (docs/stock-ranking.md), in sessions with an assignment from the set
+# finders_stocks. These are the defaults.
+# stock_ranking:
+#   least_close: 5                # dollars
+#   least_traded_value: 2000000   # dollars, on more than half of the last 20 sessions
+#   least_stocks: 50              # fewer make no day
+#   vanished_loss: 0.3            # off the last price of a stock that had lost more than half and is not seen again

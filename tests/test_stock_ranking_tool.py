@@ -5,13 +5,19 @@ import numpy as np
 import pytest
 
 from engine import lookahead, tools
+from engine import stock_ranking
 from engine.agents import agent_tool_names
+from engine.agents.launcher import _ledger_view, signals_registered
+from engine.agents.settings import Budget
 from engine.agents.toolserver import ToolSession, tool_definitions
+from engine.assignments import NotOffered, for_instance, load_sets
 from engine.config import ConfigError, Instance
+from engine.curated import load_index
+from engine.handoff import handoff
 from engine.instance import init_instance
 from engine.ledger import Ledger, LedgerError
 from engine.runs import check_settings, end_run, start_run
-from engine.stock_ranking import RULES
+from engine.stock_ranking import RULES, available
 from engine.storage import open_storage
 from engine.util import pretty_json
 from tests.stock_panels import made_up
@@ -64,6 +70,18 @@ def test_only_a_session_drawn_from_the_set_is_offered_it_and_another_reads_what_
         with pytest.raises(tools.ToolError):
             tools.call_tool(inst, record["id"], "rank_stocks", {})
     assert "rank_stocks" not in tools.tools_for("finder", {"store": "intraday", "stock_ranking": RULES})
+
+
+def test_the_set_can_be_drawn_where_there_is_a_stock_table_with_dividends(tmp_path, monkeypatch):
+    inst = instance(tmp_path / "inst")
+    s = load_sets(inst)["finders_stocks"]
+    assert for_instance(inst, s) == (s, [])
+    storage = open_storage(inst)
+    assert available(storage, load_index(storage), "2022-01-01") and not available(storage, load_index(storage), "2020-01-01")
+    monkeypatch.setattr(stock_ranking, "available", lambda *args: False)
+    with pytest.raises(NotOffered, match="stock_ranking"):
+        for_instance(inst, s)
+    assert "stock_ranking" not in start(inst)
 
 
 def test_settings():
@@ -148,6 +166,14 @@ def test_from_a_test_to_a_card_that_only_sessions_with_the_tool_meet(tmp_path, m
         assert call("search_ledger", {"id": "stk-0001"}, other)["status"] == "rejected"
     for name in (run, second, fresh):
         end_run(inst, name)
+
+    # what the owner reads of the session has them
+    view = _ledger_view(inst, run, Budget(10, 10))
+    assert view["signals_registered"] == [] and [s["signal_id"] for s in view["stock_signals_registered"]] == ["stk-0001"]
+    assert signals_registered(view) == 1
+    handoff(inst, run, None)
+    page = "".join(f.read_text() for f in inst.reports_dir.rglob("*") if f.is_file())
+    assert "stock_signals/stk-0001/card.json" in page and "def when(data)" in page and "def score(s)" in page
 
 
 @needs_sandbox

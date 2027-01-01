@@ -13,7 +13,7 @@ from .gates.findings import read as findings
 from .gates.risk import lines as risk_lines
 from .gates.tested import labels, read_verdict
 from .gates.whole_day import lines as whole_day_lines
-from .ledger import LedgerError, _check_id, _run_of_trial, read_ledger
+from .ledger import SIGNAL_FOLDERS, LedgerError, _check_id, _run_of_trial, read_ledger
 from .owner import MISSING, Page, display, quote_lines
 from .ranking.for_sessions import signal_rule, since_submitted
 from .runs import research_settings
@@ -399,7 +399,8 @@ def _finder(page, ledger, rid, cards, reports):
     logs = {}
     for card in cards:
         sid = _check_id(card["signal_id"])
-        page.section(sid, f"signals/{sid}/card.json", 3)
+        folder = f"{SIGNAL_FOLDERS.get(sid[:4], 'signals')}/{sid}"
+        page.section(sid, f"{folder}/card.json", 3)
         for key in ("title", "predicts", "reason", "notes", "outcome", "status"):
             page.field(key.capitalize(), card.get(key))
         for correction in card.get("corrections") or []:
@@ -417,7 +418,10 @@ def _finder(page, ledger, rid, cards, reports):
             page.field("Missing trials", behind["missing"])
         page.field("Most similar", card.get("most_similar", MISSING) or "none")
         page.field("Duplicate", card.get("duplicate_of") or ("no" if card.get("status") else MISSING))
-        _code(page, ledger, f"signals/{sid}")
+        _code(page, ledger, folder)
+        if card.get("when"):                     # of one that ranks single stocks
+            page.line("\nThe days that count")
+            page.block(card["when"], "python")
         _measurements(page, card)
 
     for report in reports:
@@ -428,7 +432,8 @@ def _finder(page, ledger, rid, cards, reports):
         if trial["tool"] == "register_signal" and trial["status"] == "rejected":
             page.section(f"Rejected registration {trial['id']}", f"trials/{rid}.jsonl", 3)
             page.field("Category", (trial.get("rejection") or {}).get("check"))
-    return [c["signal_id"] for c in cards if not c.get("duplicate_of") and c.get("status") != "duplicate"]
+    # no strategy can be built on one that ranks single stocks yet
+    return [c["signal_id"] for c in cards if c["signal_id"].startswith("sig-") and not c.get("duplicate_of") and c.get("status") != "duplicate"]
 
 
 def _store_cap(ledger, store):
@@ -667,7 +672,7 @@ def handoff(inst: Instance, run_id: str | None, role: str | None) -> int:
         rid = _check_id(run["id"])
         page = Page(f"Handoff for {rid}")
         if run["role"] == "finder":
-            cards = [c for c in ledger.signals() if c.get("run") == rid]
+            cards = [c for c in (*ledger.signals(), *ledger.stock_signals()) if c.get("run") == rid]
             reports = [r for r in ledger.nothing_found() if r.get("run") == rid]
             _finder_summary(page, run, cards, reports)
             _store_confirmations(page, run["store"], [c for c in ledger.signals() if c.get("store") == run["store"]])

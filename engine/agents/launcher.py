@@ -307,6 +307,11 @@ def _sha256(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def signals_registered(summary: dict) -> int:
+    """How many signals a session registered, those that rank single stocks included."""
+    return len(summary.get("signals_registered") or []) + len(summary.get("stock_signals_registered") or [])
+
+
 def _ledger_view(inst: Instance, run_id: str, budget: Budget) -> dict:
     """What the run left in the ledger: calls by tool and status, trials, cards, the report."""
     ledger = Ledger(inst.ledger_dir)
@@ -317,9 +322,9 @@ def _ledger_view(inst: Instance, run_id: str, budget: Budget) -> dict:
         tool[t["status"]] += 1
         tool["trials"] += int(t.get("trials", 0))
     totals = ledger.run_totals(run_id)
-    signals = [{"signal_id": c["signal_id"], "status": c.get("status"), "title": c.get("title"),
-                "outcome": c.get("outcome"), "trial_id": c.get("trial_id"), "duplicate_of": c.get("duplicate_of")}
-               for c in ledger.signals() if c.get("run") == run_id]
+    signals, stock_signals = ([{"signal_id": c["signal_id"], "status": c.get("status"), "title": c.get("title"),
+                                "outcome": c.get("outcome"), "trial_id": c.get("trial_id"), "duplicate_of": c.get("duplicate_of")}
+                               for c in cards if c.get("run") == run_id] for cards in (ledger.signals(), ledger.stock_signals()))
     reports = [r["report_id"] for r in ledger.nothing_found() if r.get("run") == run_id]
     strategies = []
     for spec in ledger.strategies():
@@ -350,6 +355,7 @@ def _ledger_view(inst: Instance, run_id: str, budget: Budget) -> dict:
         "budget": dict(budget.as_dict(), calls_left=max(0, budget.max_tool_calls - totals["calls"]),
                        trials_left=max(0, budget.max_trials - totals["trials"])),
         "signals_registered": signals,
+        **({"stock_signals_registered": stock_signals} if record.get("stock_ranking") else {}),
         "nothing_found_reported": bool(reports),
         "nothing_found_reports": reports,
         "backtests": by_tool.get("run_research_backtest", {}).get("ok", 0),
@@ -660,7 +666,7 @@ def run_agent(inst: Instance, role: str, store: str, assignment: str | Path, var
         raise AgentError("the run could not be started: "
                          + (f"{type(interrupted).__name__}: {interrupted}" if interrupted else detail))
     outcome = (f"{len(summary.get('evaluations', []))} evaluation(s)" if role == "evaluator"
-               else f"{len(summary.get('signals_registered', []))} signal(s) registered")
+               else f"{signals_registered(summary)} signal(s) registered")
     say(f"{run_id}: {summary['ended']}" + (f" ({summary['detail']})" if summary["detail"] else "")
         + f"; {summary.get('tool_calls', {}).get('total', 0)} tool calls, {summary.get('trials', 0)} trials, "
         + outcome)

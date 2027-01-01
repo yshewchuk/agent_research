@@ -10,9 +10,10 @@ from datetime import date, timedelta
 import pytest
 import yaml
 
+from engine import stock_ranking
 from engine.agents.launcher import NEEDS_RECORD, NEEDS_WEB, resolve_assignment, without_marks
-from engine.assignments import (COLUMNS, FILE, draw, draw_for, drawn_from, enough_sessions, for_instance, load_sets, on_store, report,
-                                write_round)
+from engine.assignments import (COLUMNS, FILE, NotOffered, draw, draw_for, drawn_from, enough_sessions, for_instance, load_sets,
+                                load_shares, on_store, report, write_round)
 from engine.cli import main
 from engine.config import ConfigError, Instance
 from engine.curated import save_index
@@ -25,6 +26,7 @@ from engine.upgrade import apply_upgrade, format_report, inspect_instance
 from tests.stores import set_config
 
 NAMES = ("developers_daily", "developers_five_minute", "finders_daily", "finders_five_minute")
+STOCKS = "finders_stocks"                                 # drawn only where the owner gives it a share
 MARKS = {"published": {NEEDS_WEB}, "adds": {NEEDS_RECORD}}          # of the blocks of `begin`
 UNIVERSE = yaml.safe_load((TEMPLATES / "config" / "universe.research.yaml").read_text())
 FUNDS = {*UNIVERSE["tradeable"], *UNIVERSE["non_traded"]}
@@ -60,10 +62,10 @@ def rows(s):
 
 # ---------- the shipped sets ----------
 
-@pytest.mark.parametrize("name", NAMES)
+@pytest.mark.parametrize("name", (*NAMES, STOCKS))
 def test_every_text_is_whole_and_names_no_fund(inst, name):
     s = load_sets(inst)[name]
-    fixed, texts = {3, 4} if name == "developers_daily" else {3}, set()
+    fixed, texts = {"developers_daily": {3, 4}, STOCKS: {4}}.get(name, {3}), set()
     for row in rows(s):
         text, marks = without_marks(marked := s.text(row))
         assert len(row) in fixed and s.always <= set(row)
@@ -120,6 +122,17 @@ def test_the_five_minute_finders_are_asked_for_what_their_menu_offers(inst):
         assert windows[kind] == {"bars", "to_close", "overnight"}
     assert "stock_groups" not in s.factors["data"] and "forward_group_return" not in windows
     assert not re.search(r"\d:\d\d|o'clock|morning|afternoon|midday|noon|\blunch|first hour|last hour", " ".join(s.text(row) for row in rows(s)))
+
+
+def test_the_stock_finders_are_asked_for_what_their_tool_offers(inst):
+    s = load_sets(inst)[STOCKS]
+    asked = [int(n) for words in s.factors["how_far"].values() for n in re.findall(r"\d+", words)]
+    assert tuple(asked) == stock_ranking.HORIZONS and tuple(s.factors["predict"]) == stock_ranking.KINDS
+    assert s.name == stock_ranking.ASSIGNMENT_SET and load_shares(inst, load_sets(inst), "finder").keys() == {"finders_daily", "finders_five_minute"}
+    r = draw(s, 24, 3)
+    assert all(len(row) == 4 for row in r.rows) and (r.pairs, r.never_met) == (78, 0)
+    with pytest.raises(NotOffered, match="stock_ranking"):
+        for_instance(inst, s)                             # a new instance has no stocks
 
 
 def test_the_general_finder_texts_name_no_fund_and_carry_only_the_mark_for_the_record():
@@ -576,7 +589,7 @@ def test_an_upgrade_keeps_the_owners_sets(inst):
         block("funds", gold="gold")(about)
     change(inst, mine)
     before = yaml.safe_load((inst.config_dir / FILE).read_text())
-    assert "sets: developers_daily, developers_five_minute, finders_five_minute (too long to show)" in format_report(inspect_instance(inst))
+    assert "sets: developers_daily, developers_five_minute, finders_five_minute, finders_stocks (too long to show)" in format_report(inspect_instance(inst))
     apply_upgrade(inst)
     assert yaml.safe_load((inst.config_dir / FILE).read_text()) == before
     (inst.config_dir / FILE).unlink()
