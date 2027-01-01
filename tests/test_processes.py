@@ -80,7 +80,8 @@ def test_each_task_has_a_process_and_the_results_are_the_same(inputs, config):
         assert not started
         walks = [walk_forward(inputs, make_source, declared, train_bars=60, test_bars=40, gap=2, grid=grid, parallel=3,
                               apart=where_, **options) for where_ in (apart, None)]
-        assert len(started) == walks[0].simulations and threading.get_ident() not in started
+        # a run for each of the grid's settings and one for each test block: no setting is run again for a later window
+        assert len(started) == 4 + len(walks[0].blocks) < walks[0].simulations and threading.get_ident() not in started
         near = [nearby_parameters(inputs, make_source, declared, parallel=3, apart=where_, **options)
                 for where_ in (apart, None)]
     (a, b), blocks = walks, zip(walks[0].blocks, walks[1].blocks)
