@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 from botocore.exceptions import ClientError, EndpointConnectionError, ReadTimeoutError
 
-from engine import stock_files, storage
+from engine import kept_files, storage
 from engine.config import Instance
 from tests.stores import set_config
 
@@ -22,19 +22,20 @@ BUCKET, FOLDER = "a-private-bucket", "a-private-folder"
 def room_on_the_disk(monkeypatch):
     """What is kept does not depend on how full the disk of the tests is. For every test of a module that imports it."""
     usage = collections.namedtuple("usage", "total used free")(2 ** 41, 2 ** 40, 2 ** 40)
-    monkeypatch.setattr(stock_files.shutil, "disk_usage", lambda _: usage)
+    monkeypatch.setattr(kept_files.shutil, "disk_usage", lambda _: usage)
 
 
 class Remote:
-    """The client. `got`: the key of every object that was fetched, in order. `left`: how many more requests are
+    """The client. `got`: the key of every object that was fetched, in order. `asked`: that of every request. `left`: how many more requests are
     answered before the line goes down; None: all."""
 
     def __init__(self, lake: Path, rate: float | None = None):
         self.lake, self.rate = lake, rate                  # bytes a second
-        self.got, self.down, self.breaks, self.left, self.lock = [], False, 0, None, threading.Lock()
+        self.got, self.asked, self.down, self.breaks, self.left, self.lock = [], [], False, 0, None, threading.Lock()
 
     def _reach(self, key: str) -> None:
         with self.lock:
+            self.asked.append(key.removeprefix(f"{FOLDER}/"))
             if self.left is not None:
                 self.down, self.left = self.left <= 0, max(0, self.left - 1)
             if self.down:
@@ -61,7 +62,7 @@ class Remote:
     def put_object(self, Bucket, Key, Body, **_):
         file = self.lake / Key.removeprefix(f"{FOLDER}/")
         file.parent.mkdir(parents=True, exist_ok=True)
-        file.write_bytes(Body)
+        file.write_bytes(Body if isinstance(Body, bytes) else Body.read())
 
     def list_objects_v2(self, Bucket, Prefix, **_):
         self._reach(Prefix)

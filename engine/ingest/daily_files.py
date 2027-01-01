@@ -133,7 +133,7 @@ def texts(storage: Storage, source: str, last_of: tuple[str, ...] = ()) -> dict[
     wanted = [{p for p in f["parts"] if p not in last_of or last[p] == i} for i, f in enumerate(files)]
 
     def read(i: int) -> dict[str, str]:
-        return json.loads(gzip.decompress(storage.get(files[i]["key"]))) if wanted[i] else {}
+        return json.loads(gzip.decompress(storage.get(files[i]["key"], files[i]["sha256"]))) if wanted[i] else {}
 
     found: dict[str, list[str]] = {}
     with ThreadPoolExecutor(READERS) as pool:

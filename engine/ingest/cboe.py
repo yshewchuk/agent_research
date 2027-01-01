@@ -200,8 +200,8 @@ def parse_history(body: bytes, name: str) -> list[tuple[date, float]]:
     return out
 
 
-def raw_bytes(storage: Storage, key: str) -> bytes:
-    return gzip.decompress(storage.get(key))
+def raw_bytes(storage: Storage, key: str, sha256: str | None = None) -> bytes:
+    return gzip.decompress(storage.get(key, sha256))
 
 
 def latest_files(manifest: dict) -> list[tuple[str, dict]]:
@@ -275,7 +275,7 @@ def curated(storage: Storage) -> tuple[pd.DataFrame | None, dict[str, dict], lis
     for name, f in latest_files(json.loads(storage.get(MANIFEST_KEY))):
         if name not in INDICES:
             continue
-        rows = parse_history(raw_bytes(storage, f["key"]), name)
+        rows = parse_history(raw_bytes(storage, f["key"], f["sha256"]), name)
         inputs.append(f"{f['key']}:{f['sha256']}")
         seen, days, values = set(), [], []
         for day, value in rows:

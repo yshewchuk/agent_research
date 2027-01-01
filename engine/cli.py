@@ -22,6 +22,7 @@ from .agents import AgentError
 from .agents.cli import add_parsers as add_agent_parsers
 from .assignments import (STORES, draw, draw_for, for_instance, left_out, load_sets, on_store, report as round_report, report_whole,
                           write_round, write_sessions)
+from . import downloads
 from .cache import Cache, CacheLimitExceeded
 from .calibration import build_calibration_store
 from .config import ENV_VAR, ConfigError, Instance, resolve_instance
@@ -1080,6 +1081,7 @@ def cmd_tool(args) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    downloads.of_command(args.command)
     try:
         return int(args.func(args) or 0)
     except (ConfigError, InitError, RepoCheckError, StorageError, MassiveError, CacheLimitExceeded, RunnerError,

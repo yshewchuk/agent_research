@@ -6,10 +6,11 @@ from __future__ import annotations
 from datetime import date, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from . import cli, ledger_copies, paper, paper_page, registered, series
+from . import cli, housekeeping, ledger_copies, paper, paper_page, registered, series
 from .cache import Cache
 from .config import ConfigError, Instance, resolve_instance
 from .curated import load_index
+from .downloads import counted_as
 from .ingest import cboe, eodhd_daily, intraday, market_days, orats, prices, treasury, yahoo
 from .ingest.eodhd_sample import sample_settings
 from .ingest.funds import ingest_funds
@@ -242,8 +243,9 @@ class Daily:
         if fund_files is None or report.hard_errors:
             self.attention.append("paper update skipped")
             return
-        self.step("Paper update", lambda: self.record(clock))
-        self.step("Paper page", lambda: self.show(clock))
+        with counted_as("paper"):
+            self.step("Paper update", lambda: self.record(clock))
+            self.step("Paper page", lambda: self.show(clock))
 
     def copy_ledger(self, clock):
         storage = open_storage(self.inst)
@@ -255,6 +257,16 @@ class Daily:
         good = ledger_copies.own_good(self.inst, storage)
         self.page.field("Last good ledger copy", f"{good[-1].when}, {len(good)} kept {ledger_copies.place(storage)}"
                         if good else "none")
+
+    def housekeeping(self, clock):
+        """Room on this machine and bytes over the line. Nothing but copies and leftovers is ever removed here."""
+        now = clock()
+        self.page.field("Kept files", housekeeping.tidy(self.inst, open_storage(self.inst), now))
+        text, warning = housekeeping.downloads(self.inst, now)
+        self.page.field("Downloaded", text)
+        use, warnings = housekeeping.disk_use(self.inst, now)
+        self.page.field("Disk", use)
+        self.attention.extend([warning] * bool(warning) + warnings)
 
     def score_registered(self, clock):
         """Check and score what sessions registered and the step after them has left, if the instance asks for it. A process of
@@ -309,6 +321,7 @@ def run(inst: Instance, *, dry_run=False, clock=paper.now) -> int:
             update.step("Listing of ledger copies", update.last_copy)
         # it can take long and has a lock of its own, so the next update or copy need not wait for it
         update.step(SCORES, lambda: update.score_registered(clock))
+        update.step("Housekeeping", lambda: update.housekeeping(clock))
         return update.finish()
     except BlockingIOError:
         print("A daily update, a ledger copy or an ingest of daily series is already running for this instance. Nothing changed.")

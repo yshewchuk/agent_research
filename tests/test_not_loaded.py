@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from engine import evaluation, tools
-from engine.cache import STOCK_FILES
+from engine.cache import KEPT_FILES
 from engine.ledger import Ledger
 from engine.runs import end_run, open_run
 from engine.storage import Unreachable, s3
@@ -24,7 +24,7 @@ TEXTS = {"title": "Made up", "predicts": "the next move", "reason": "made up"}
 
 def forget(inst):
     """As on a machine that has kept nothing."""
-    for name in (STOCK_FILES, GROUPS_FOLDER, ORDERS_FOLDER, VALUES):
+    for name in (KEPT_FILES, GROUPS_FOLDER, ORDERS_FOLDER, VALUES):
         shutil.rmtree(inst.cache_dir / name, ignore_errors=True)
 
 

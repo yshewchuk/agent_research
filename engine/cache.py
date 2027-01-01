@@ -13,24 +13,25 @@ from .config import Instance
 from .storage import Storage
 
 
-STOCK_FILES = "stock_files"            # has a limit of its own, and is no part of the cache's (engine/stock_files.py)
+KEPT_FILES = "kept_files"              # has a limit of its own, and is no part of the cache's (engine/kept_files.py)
 
 
 class CacheLimitExceeded(Exception):
     pass
 
 
-def dir_size(path: Path) -> int:
-    """The bytes of every file under `path`, links left out. Asked for each file of a working copy, so it is kept quick:
+def dir_size(path: Path, but: Path | None = None) -> int:
+    """The bytes of every file under `path`, links left out, and the folder `but`. Asked for each file of a working copy, so it is kept quick:
     the cache holds thousands of small files (tools/kept_values.py)."""
-    total, folders = 0, [str(path)]
+    total, folders, leave = 0, [str(path)], str(but)
     while folders:
         with contextlib.suppress(OSError):
             with os.scandir(folders.pop()) as listing:
                 for entry in listing:
                     with contextlib.suppress(OSError):              # removed since it was listed
                         if entry.is_dir(follow_symlinks=False):
-                            folders.append(entry.path)
+                            if entry.path != leave:
+                                folders.append(entry.path)
                         elif not entry.is_symlink():
                             total += entry.stat().st_size
     return total
@@ -55,7 +56,7 @@ class Cache:
         self._lock = threading.Lock()
 
     def size(self) -> int:
-        return dir_size(self.dir) - dir_size(self.dir / STOCK_FILES)
+        return dir_size(self.dir, self.dir / KEPT_FILES)
 
     def check(self, extra: int = 0) -> None:
         if self.size() + extra > self.limit:

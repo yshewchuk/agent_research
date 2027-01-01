@@ -167,7 +167,7 @@ def test_rebuild_only_changed_month_even_when_empty(source, monkeypatch):
     assert snapshot == {k: storage.get(k) for k in storage.list("curated")}
     reads = []
     get = storage.get
-    monkeypatch.setattr(storage, "get", lambda k: reads.append(k) or get(k))
+    monkeypatch.setattr(storage, "get", lambda k, *sha256: reads.append(k) or get(k, *sha256))
     assert build_curated(storage)["bars_5m"] == 0
     assert not any(k.endswith(".gz") for k in reads)
     more = "2024-06-04"
@@ -553,7 +553,7 @@ def test_old_manifest_complete_months_late_day_short_day_and_malformed(source, m
 
     reads = []
     real_get = storage.get
-    monkeypatch.setattr(storage, "get", lambda k: reads.append(k) or real_get(k))
+    monkeypatch.setattr(storage, "get", lambda k, *sha256: reads.append(k) or real_get(k, *sha256))
     fake.requests.clear()
     assert download("2024-01-01", "2024-03-31") == {"downloaded_files": 0, "gaps": {}}
     assert not fake.requests

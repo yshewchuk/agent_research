@@ -122,16 +122,37 @@ The files of single days hold prices and volume as traded, because the stocks wi
 
 The reader uses the downloader's manifest hashes when present and verifies them when reading raw files. Otherwise it hashes the raw files directly. When an input changes the builder rechecks histories across year boundaries and writes only years with changed records. It reads all histories again for that, about 14 ms of processor time for each stock with 20 years (measured on 500 stocks, so some 70 seconds for 5,000; the dividends have since added about 2 ms), and nothing when no file was added. Local temporary disk holds CSVs and yearly records. Each year's Parquet file is sorted by date then ID. Prices, shares and traded value are 64-bit, returns are 32-bit, and repeated labels use dictionary encoding. An engine reader can project only the fields it needs, read batches in year order and carry the final partial day into the next batch. The optional [stock group tool](series.md#stock-groups) uses only anonymous arrays in a separate sandbox job.
 
-### The copy on this machine
+### The copies on this machine
 
-Each group test and each ranking reads the files of several years. Where the lake is in remote storage, a file is fetched the first time a session needs it and then kept in the instance's `cache/stock_files/` (`engine/stock_files.py`). Later calls of any session read it from there, also while the connection is down. The index is kept when a run starts, so the run goes on with the same table when a new version is built, as long as the files it needs are kept or have not changed. A file that changed before any session had fetched it is gone, and the call fails.
+A remote lake is paid by the byte, and its connection can fail. So the instance keeps what it reads more than once in `cache/kept_files/` (`engine/kept_files.py`): the curated store, and the raw files and manifests that the daily build reads back. That covers every dataset and not the stock table alone. Files that are read once stay out: `raw/external/`, one-minute bars, bulk downloads and the copies of the ledger.
 
-- A file is named by the checksum that the index gives for it and is compared with it at every read. One that does not match is removed and fetched again.
-- When two sessions need the same file, one fetches it and the other waits.
-- After a new version of the table, the files that neither it nor an open run names are removed. A run that began more than two days ago counts as ended.
-- The folder holds 2 GB at most, and the files unused for longest go first. It is no part of `cache_limit_mb`. Nothing more is kept when less than 5 GB would be left free on the disk.
-- Only root can enter the folder, and no job in the sandbox can read it. `research purge-data` removes it with the rest of the cache.
+- **Is it still the same file?** A file is kept under its checksum and compared with it at every read. Where an index or a manifest names the checksum, the file is read from the disk without a request. Otherwise the storage is first asked for the checksum of what it holds now, which costs one small request and no download. A file that does not match is removed and fetched again.
+- **What this machine writes** is kept as it is written, so the next build and the next session do not fetch it.
+- **One fetch at a time.** When two processes need the same file, one fetches it and the other waits.
+- **A run keeps its table.** It goes on with the index it started with when a new version is built, as long as the files it needs are kept or have not changed. A file that changed before anybody had fetched it is gone, and the call fails.
+- **Files of one index only.** Every file of a working copy is compared with the checksum in the index. Where a build is replacing files at that moment and the old ones are not kept, the copy is begun again from a fresh index, once. Then it stops and says that the store is being rebuilt. No failure of a signal or strategy is recorded.
+- **Private.** Only root can enter the folder, and no job in the sandbox can read it. The cap is applied when a working copy is made, as before.
 
-A lake on this machine is read where it lies. So is that of a trial's throwaway instance, which keeps no copy either.
+What goes, and when:
+
+| What | When it is removed |
+|---|---|
+| An old version of a raw file | as soon as a newer one is kept |
+| An old version of a file of the store | at the next clean-up, once a new index is there too, unless the index of an open run names it, or one that was read within the hour. A run that began more than two days ago counts as ended. |
+| A file that nobody used | after 14 days |
+| The files unused for longest | when the folder would pass `kept_files_limit_mb` (4 GB unless you set it), but none that an open run may still read |
+| Half-written files of a stopped machine | at the next clean-up |
+
+A clean-up takes place at most once an hour when a session or a check starts, and in every daily update. Nothing more is kept when less than 5 GB would be left free on the disk. A full or failing disk costs a download and never a result. 4 GB leave room for all that is read regularly with a full stock table, and for a second version of that table while open runs still use the old one.
+
+A lake on this machine is read where it lies. So is that of a trial's throwaway instance, which keeps no copy either. `research purge-data` removes the folder with the rest of the cache.
+
+`research daily` ends with three lines about this. None of them names a file of the lake.
+
+- **Kept files**: what the folder takes, and what was removed. The update also removes the working copies that a stopped machine left behind, but never one of an open run.
+- **Downloaded**: what came from the remote lake in the last 24 hours and this month, the kind of command that fetched most, and how much was read from the disk instead. The counts lie in `reports/downloads.json`.
+- **Disk**: what the instance takes by part, how much it grew since the day before, what the [prepared sandboxes](../README.md#runner-setup) take, and what is free. The ledger, the reports and the transcripts of sessions are never removed by themselves, so this line shows when they need your attention.
+
+`downloads_warn_gb`, `disk_free_warn_gb` and `disk_growth_warn_gb` in `config/data.yaml` set when a line also appears under "Needs attention".
 
 Run `uv run python -m tests.study_stock_table` on Linux to reproduce the synthetic warning, dividend and performance measurements. The timing starts with local raw files already present. Peak process memory includes generating them, and the read measures a local scan immediately after writing.

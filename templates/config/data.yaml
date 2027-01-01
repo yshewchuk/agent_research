@@ -59,7 +59,12 @@ strategy_ranking:
 #   most_load: 0.7            # of the last minute, for each processor, before each check
 #   wait_minutes: 10          # for both; then the rest is left to the next session's step or the daily update
 #   tries: 3                  # of a check that breaks off; then the daily report names the strategy
-cache_limit_mb: 2048          # size limit for <instance>/cache, without stock_files/ (2 GB at most, docs/stock-table.md)
+cache_limit_mb: 2048          # size limit for <instance>/cache, without kept_files/
+kept_files_limit_mb: 4096     # the same for kept_files/, what this machine keeps of a remote lake (docs/stock-table.md, "The copies on this machine")
+# `research daily` says under "Needs attention" when
+downloads_warn_gb: 5          # more than this came from a remote lake in 24 hours
+disk_free_warn_gb: 50         # less than this is free on the disk
+disk_growth_warn_gb: 2        # the instance grew by more than this in a day
 massive:
   base_url: "https://api.massive.com"
   max_concurrent_requests: 5

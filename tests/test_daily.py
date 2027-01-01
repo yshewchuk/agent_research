@@ -43,7 +43,8 @@ def world(tmp_path, monkeypatch):
     w = World(tmp_path, monkeypatch)
     set_config(w.inst, "universe", tradeable=list(FUNDS[:3]), non_traded=["DDD"], benchmark_fund="CCC")
     set_config(w.inst, "costs", cash_rate_source=None)
-    set_config(w.inst, "data", history_start=str(SEEN), market_days_start=str(START),
+    set_config(w.inst, "runner", runtime_dir="")
+    set_config(w.inst, "data", history_start=str(SEEN), market_days_start=str(START), disk_free_warn_gb=0,
                intraday={"history_start": str(START)}, series={"events": True, "cboe": {"indices": ["VIX"]}})
     w.massive = FakeMassive(holidays=set(weekdays(SEEN, START)) - set(sessions_between(SEEN, START)))
     w.minutes = Aggregates()
@@ -91,6 +92,7 @@ def test_evening_then_before_open(world, capsys):
     page = world.latest.read_text()
     assert capsys.readouterr().out == page
     assert "Current through" in page and str(START) in page and "ORATS" not in page
+    assert "**Kept files**  0 MB of at most 4.0 GB" in page and "**Downloaded**  0 MB in 24 hours" in page and "**Disk**  " in page
     assert "Forward tracking" in (world.inst.reports_dir / "paper/latest.md").read_text()
     assert (world.inst.reports_dir / "data_quality_curated.md").exists()
     assert record(world, sid).days[0]["in_time"]

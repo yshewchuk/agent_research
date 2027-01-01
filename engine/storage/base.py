@@ -29,6 +29,14 @@ class Unreachable(StorageError):
     so it names the kind of error and no bucket, key or address."""
 
 
+class BeingRebuilt(Unreachable):
+    """A build is replacing the files of a store, so that they do not belong together. For a reader that is as if the storage
+    could not be reached: nothing is wrong with what was asked, and a few minutes later it works."""
+
+    def __init__(self):
+        super().__init__("the data store is being rebuilt; try again in a few minutes")
+
+
 def normalize_key(key: str, allow_empty: bool = False) -> str:
     if not isinstance(key, str):
         raise OutsideLakeError("key must be a string")
@@ -62,7 +70,7 @@ class Storage(ABC):
     """Guarded storage. Subclasses implement the underscore methods, which only ever
     receive keys that have passed the guard."""
 
-    kept = None        # of a remote one: the stock table's files that this machine keeps (engine/stock_files.py)
+    kept = None        # of a remote one: the files that this machine keeps of it (engine/kept_files.py)
 
     # --- public, guarded API ---
     def put(self, key: str, data: bytes) -> str:
@@ -71,13 +79,26 @@ class Storage(ABC):
         sha = hashlib.sha256(data).hexdigest()
         self._put(key, data, sha)
         self._verify(key, sha, len(data))
+        if self.kept is not None and self.kept.takes(key):
+            self.kept.keep(key, sha, data)
         return sha
 
     def put_file(self, key: str, path: str | Path) -> str:
         return self.put(key, Path(path).read_bytes())
 
-    def get(self, key: str) -> bytes:
-        return self._get(normalize_key(key))
+    def get(self, key: str, sha256: str | None = None) -> bytes:
+        """What is stored under `key`. `sha256`: the checksum that an index or a manifest gives for it, in 64 hexadecimal digits. A version that this
+        machine keeps under it is read from the disk without a request. Without one, or where that version is not kept, the
+        backend is asked for the checksum of what it holds now, and that version is read from the disk or fetched. So what
+        comes back need not be the version asked for: a caller that depends on it compares, as it would without a copy."""
+        key = normalize_key(key)
+        if self.kept is None or not self.kept.takes(key):
+            return self._get(key)
+        if sha256 is None or not self.kept.has(key, sha256):
+            sha256 = self._stored_sha256(key)
+            if sha256 is None:                       # the backend cannot say, or has no such object
+                return self._get(key)
+        return self.kept.get(key, sha256, lambda: self._get(key))
 
     def holds(self, key: str, sha256: str) -> bool:
         """Whether what is stored under `key` has this checksum. The backend is asked for the one it keeps, where it

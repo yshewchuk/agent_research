@@ -30,7 +30,7 @@ from .ingest.funds import MANIFEST_KEY as FUNDS_MANIFEST
 from .ingest.intraday import MANIFEST_KEY as INTRADAY_MANIFEST, revision_order as intraday_revision_order
 from .ingest.market_days import MANIFEST_KEY as MARKET_MANIFEST
 from .sessions import BAR, EXCHANGE_TZ, regular_mask, trade_dates
-from .storage import Storage
+from .storage import BeingRebuilt, Storage
 from .util import pretty_json, sha256_hex
 
 CURATED_ROOT = "curated"
@@ -100,14 +100,12 @@ def index_key(root: str = CURATED_ROOT) -> str:
     return f"{root}/index.json"
 
 
-def load_index_document(storage: Storage, root: str = CURATED_ROOT, seen: Callable[[bytes], None] | None = None) -> tuple[dict, str | None]:
+def load_index_document(storage: Storage, root: str = CURATED_ROOT) -> tuple[dict, str | None]:
     """The index, and the SHA-256 of the document it was read from (None when the store has no
-    index yet). The hash says which state of the store something was built from. `seen` is given the document."""
+    index yet). The hash says which state of the store something was built from."""
     k = index_key(root)
     if storage.exists(k):
         raw = storage.get(k)
-        if seen is not None:
-            seen(raw)
         return json.loads(raw), sha256_hex(raw)
     return {"build_version": BUILD_VERSION, "files": []}, None
 
@@ -182,10 +180,22 @@ def month_partition(df: pd.DataFrame) -> pd.Series:
 
 # ---------- reading ----------
 
+def read_entry(storage: Storage, entry: dict) -> bytes:
+    """The file of this entry of a store's index. BeingRebuilt where the store has another one by now, or none: files that
+    one index does not name are never read together."""
+    try:
+        raw = storage.get(entry["key"], entry.get("sha256"))
+    except FileNotFoundError as e:                       # a build removes the files that it replaces under another name
+        raise BeingRebuilt from e
+    if "sha256" in entry and sha256_hex(raw) != entry["sha256"]:
+        raise BeingRebuilt
+    return raw
+
+
 def read_dataset(storage: Storage, dataset: str, root: str = CURATED_ROOT, index: dict | None = None,
                  day_numbers: bool = False) -> pd.DataFrame:
     index = index or load_index(storage, root)
-    frames = [read_parquet_bytes(storage.get(e["key"]))
+    frames = [read_parquet_bytes(read_entry(storage, e))
               for e in sorted(index["files"], key=lambda e: e["partition"]) if e["dataset"] == dataset]
     if not frames:
         return empty_frame(dataset, day_numbers)
@@ -194,8 +204,9 @@ def read_dataset(storage: Storage, dataset: str, root: str = CURATED_ROOT, index
 
 # ---------- raw parsing ----------
 
-def _load_raw(storage: Storage, key: str) -> dict:
-    return json.loads(gzip.decompress(storage.get(key)))
+def _load_raw(storage: Storage, file: dict) -> dict:
+    """The raw file of this entry of a manifest."""
+    return json.loads(gzip.decompress(storage.get(file["key"], file["sha256"])))
 
 
 def _ms_to_date(series: pd.Series) -> list[date]:
@@ -254,7 +265,7 @@ def _intraday_month(storage: Storage, month: str, items, extended_hours: bool) -
     for ticker, entry in sorted(items, key=lambda x: (x[0], intraday_revision_order(x[1]))):
         if entry["from"][:7] == month:
             coverage.setdefault(ticker, []).append([entry["from"], entry["to"]])
-        rows = [dict(row, T=ticker) for page in _load_raw(storage, entry["key"])["pages"]
+        rows = [dict(row, T=ticker) for page in _load_raw(storage, entry)["pages"]
                 for row in (page.get("results") or [])]
         if not rows:
             continue
@@ -365,7 +376,7 @@ def build_curated(storage: Storage, full: bool = False, root: str = CURATED_ROOT
         if old and old["inputs_sha256"] == fp and not full:
             new_entries.append(old)
             continue
-        frames = [bars_frame(_load_raw(storage, e["key"]).get("results") or [], "T",
+        frames = [bars_frame(_load_raw(storage, e).get("results") or [], "T",
                              fixed_date=date.fromisoformat(ds)) for ds, e in items]
         df = _concat(frames, "market_daily")
         sub_index = {"files": []}
@@ -469,7 +480,7 @@ def _build_massive_funds(storage: Storage, index: dict, root: str, full: bool, c
     if full or set(current("bars_daily").values()) != {fp} or not bar_files:
         frames = []
         for t, f in bar_files:
-            rows = [r for p in _load_raw(storage, f["key"])["pages"] for r in (p.get("results") or [])]
+            rows = [r for p in _load_raw(storage, f)["pages"] for r in (p.get("results") or [])]
             frames.append(bars_frame(rows, None, ticker=t))
         df = _concat(frames, "bars_daily")
         report["bars_daily"] = write_dataset(storage, index, root, "bars_daily", df, year_partition, fp)
@@ -481,7 +492,7 @@ def _build_massive_funds(storage: Storage, index: dict, root: str, full: bool, c
             continue
         rows = []
         for t, f in latest:
-            for p in _load_raw(storage, f["key"])["pages"]:
+            for p in _load_raw(storage, f)["pages"]:
                 rows.extend(p.get("results") or [])
         report[kind] = write_dataset(storage, index, root, kind, _reference_frame(kind, rows), year_partition, fp)
 
@@ -498,7 +509,7 @@ def _build_yahoo_funds(storage: Storage, index: dict, root: str, full: bool, cur
         return
     parts: dict[str, list[pd.DataFrame]] = {"bars_daily": [], "splits": [], "dividends": []}
     for t, f in latest:
-        bars, splits, dividends = yahoo.chart_frames(yahoo.raw_document(storage, f["key"]), t,
+        bars, splits, dividends = yahoo.chart_frames(yahoo.raw_document(storage, f["key"], f["sha256"]), t,
                                                      through=date.fromisoformat(f["to"]))
         parts["bars_daily"].append(bars)
         parts["splits"].append(splits)

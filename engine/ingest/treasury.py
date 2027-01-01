@@ -258,7 +258,7 @@ def curated(storage: Storage) -> tuple[pd.DataFrame | None, dict[str, dict], lis
     first: dict[str, dict[date, dict[str, float]]] = {}
     for curve, year, f in _files(storage):
         days = first.setdefault(curve, {})
-        for day, values in parse_rates(gzip.decompress(storage.get(f["key"])), curve, year).items():
+        for day, values in parse_rates(gzip.decompress(storage.get(f["key"], f["sha256"])), curve, year).items():
             days.setdefault(day, values)                     # as first released
     if not first:
         return None, {}, []
