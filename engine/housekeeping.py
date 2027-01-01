@@ -18,6 +18,7 @@ from .cache import KEPT_FILES, Cache, dir_size
 from .config import Instance
 from .downloads import HOUR, Downloads
 from .ledger import Ledger
+from .runner import RunnerConfig
 from .storage import Storage
 
 GB = 1024 ** 3
@@ -91,7 +92,11 @@ def disk_use(inst: Instance, now: datetime) -> tuple[str, list[str]]:
     if grown is not None and grown > (most := _limit(inst, "disk_growth_warn_gb")) * GB:
         warn.append(f"the instance grew by more than {most:g} GB")
     change = "" if grown is None else f", {'+' if grown >= 0 else '-'}{size_text(abs(grown))} since {datetime.fromtimestamp(max(earlier), timezone.utc):%Y-%m-%d}"
-    return f"{size_text(total)}{change} ({', '.join(f'{name} {size_text(size)}' for name, size in parts.items())}); {size_text(free)} free", warn
+    sandboxes, automatic = "", RunnerConfig.from_instance(inst).automatic
+    if automatic is not None:                                # outside the instance, and perhaps another's as well
+        sandboxes = f"prepared sandboxes {size_text(dir_size(automatic.root))}; "
+    return (f"{size_text(total)}{change} ({', '.join(f'{name} {size_text(size)}' for name, size in parts.items())}); "
+            f"{sandboxes}{size_text(free)} free"), warn
 
 
 def _yesterday(now: datetime) -> str:

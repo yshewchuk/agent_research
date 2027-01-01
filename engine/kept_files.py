@@ -93,7 +93,7 @@ class KeptFiles:
         """Whole, or not at all. Where it cannot be kept nothing is lost but the next reader's time."""
         folder = self.folder / key
         part = folder / f"{sha256}.{uuid.uuid4().hex}.part"
-        with contextlib.suppress(OSError):
+        with contextlib.suppress(OSError, ValueError):           # the latter of a run's record that cannot be read
             with self._alone(self.folder):                       # one at a time, so that all together never pass the limit
                 self._make(folder)
                 if not self._make_room(len(raw)):
@@ -113,7 +113,7 @@ class KeptFiles:
         """Remove what nobody needs any more, and give the bytes that are left: versions that a newer one has replaced and no
         open run's index names, what was unused for 14 days, and what a stopped machine left half written."""
         left = 0
-        with contextlib.suppress(OSError), self._alone(self.folder):
+        with contextlib.suppress(OSError, ValueError), self._alone(self.folder):
             (self.folder / TIDIED).touch()
             files, now, newest = list(self._files()), time.time_ns(), {}
             for f in files:

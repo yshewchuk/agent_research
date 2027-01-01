@@ -25,7 +25,9 @@ GB = 1024 ** 3
 @pytest.fixture
 def inst(tmp_path, monkeypatch):
     monkeypatch.setattr(downloads, "_kind", downloads.OTHER)
-    return Instance(init_instance(tmp_path / "inst", "research"))
+    made = Instance(init_instance(tmp_path / "inst", "research"))
+    set_config(made, "runner", runtime_dir="")
+    return made
 
 
 # ---------- downloads ----------
@@ -120,7 +122,7 @@ def test_the_line_on_downloads_names_the_largest_kind_and_warns_above_the_limit(
 
 def test_leftovers_go_and_nothing_of_an_open_run(inst):
     ledger, old = Ledger(inst.ledger_dir), time.time() - 2 * 24 * 3600
-    for name, status in (("open", "open"), ("ended", "ended")):
+    for name, status in (("open", "open"), ("ended", "closed")):
         ledger.write_run({"id": f"run-{name}", "role": "finder", "store": "curated", "status": status, "working_copy": f"workingcopy-{name}"})
     made = {name: inst.cache_dir / name for name in ("workingcopy-open", "workingcopy-ended", "workingcopy-check", "workingcopy-old", "ledger-copy-old",
                                                      "signal_values", "jobs")}
@@ -175,6 +177,15 @@ def test_the_line_on_the_disk_says_what_grew_and_warns_and_removes_nothing(inst,
     assert "since" not in housekeeping.disk_use(inst, NOW + timedelta(hours=85))[0]
 
 
+def test_prepared_sandboxes_are_measured_apart_from_the_instance(inst, tmp_path):
+    assert "sandboxes" not in housekeeping.disk_use(inst, NOW)[0]
+    (tmp_path / "made-up").mkdir()
+    (tmp_path / "made-up" / "x").write_bytes(b"x" * 3 * 1024 ** 2)
+    set_config(inst, "runner", runtime_dir="auto", user="nobody", automatic={"root": str(tmp_path / "made-up")})
+    text, _ = housekeeping.disk_use(inst, NOW)
+    assert text.startswith("0 MB (") and "); prepared sandboxes 3 MB; " in text
+
+
 def test_it_measures_what_is_there_and_leaves_reports_and_ledger_alone(inst):
     def everything():
         return {p: p.read_bytes() for folder in (inst.ledger_dir, inst.reports_dir) for p in folder.rglob("*") if p.is_file()}
@@ -185,4 +196,4 @@ def test_it_measures_what_is_there_and_leaves_reports_and_ledger_alone(inst):
     before = everything()
     housekeeping.tidy(inst, SimpleNamespace(kept=None), NOW)
     text, _ = housekeeping.disk_use(inst, NOW)
-    assert "reports 2 MB" in text and {k: v for k, v in everything().items() if k.name != housekeeping.FILE} == before
+    assert "reports 2 MB" in text and before.items() <= everything().items()

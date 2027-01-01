@@ -75,6 +75,7 @@ class Downloads:
 
     def _read(self) -> dict:
         try:
-            return json.loads(self.file.read_text())
-        except (OSError, ValueError):                        # none yet, or damaged: counted from now on
-            return {}
+            found = json.loads(self.file.read_text())
+        except (OSError, ValueError):
+            found = None
+        return found if isinstance(found, dict) else {}      # none yet, or damaged: counted from now on

@@ -43,6 +43,7 @@ def world(tmp_path, monkeypatch):
     w = World(tmp_path, monkeypatch)
     set_config(w.inst, "universe", tradeable=list(FUNDS[:3]), non_traded=["DDD"], benchmark_fund="CCC")
     set_config(w.inst, "costs", cash_rate_source=None)
+    set_config(w.inst, "runner", runtime_dir="")
     set_config(w.inst, "data", history_start=str(SEEN), market_days_start=str(START), disk_free_warn_gb=0,
                intraday={"history_start": str(START)}, series={"events": True, "cboe": {"indices": ["VIX"]}})
     w.massive = FakeMassive(holidays=set(weekdays(SEEN, START)) - set(sessions_between(SEEN, START)))
