@@ -311,7 +311,7 @@ def run(inst: Instance, *, dry_run=False, clock=paper.now) -> int:
         update.step(SCORES, lambda: update.score_registered(clock))
         return update.finish()
     except BlockingIOError:
-        print("A daily update or a ledger copy is already running for this instance. Nothing changed.")
+        print("A daily update, a ledger copy or an ingest of daily series is already running for this instance. Nothing changed.")
         return 1
 
 

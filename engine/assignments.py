@@ -26,6 +26,7 @@ from pathlib import Path
 import yaml
 
 from . import intraday, stock_groups
+from .agents.features import every_session_has
 from .agents.launcher import NEEDS_RECORD, NEEDS_WEB
 from .config import ConfigError, Instance
 from .curated import load_index
@@ -283,7 +284,8 @@ def _offered(inst: Instance, s: AssignmentSet) -> set[str]:
     except RunError:
         return kinds                                 # nothing downloaded or built yet: no session could start
     cap, last = (str(day) if root == "curated" else day for day in (cap, last))
-    offered = offered_series(inst, storage, root, cap, (cap, last) if cap != last else None, MORE in settings)["offered"]
+    more = every_session_has(inst, s.role, s.store, MORE, settings)
+    offered = offered_series(inst, storage, root, cap, (cap, last) if cap != last else None, more)["offered"]
     kinds.update(e["source"] for e in offered)
     if (s.role, s.store) == ("finder", "curated") and settings[STOCK_GROUPS] and stock_groups.available(load_index(storage), cap):
         kinds.add(STOCK_GROUPS)

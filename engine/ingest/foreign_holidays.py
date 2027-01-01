@@ -32,7 +32,7 @@ from .. import series as series_rules
 from .events import UNIT, counts, sessions_between
 
 SOURCE = "foreign_holidays"
-VERSION = 1                 # of the rules below, as in prices.py
+VERSION = 2                 # of the rules below, as in prices.py
 FIRST_DAY = date(2000, 1, 1)       # the lists were checked from here on
 EXCHANGES = {"TOKYO": ("XTKS", "the Tokyo exchange"), "LONDON": ("XLON", "the London exchange"), "FRANKFURT": ("XFRA", "the Frankfurt exchange"),
              "HONG_KONG": ("XHKG", "the Hong Kong exchange"), "SEOUL": ("XKRX", "the Seoul exchange"),
@@ -53,7 +53,7 @@ def closed_days(code: str, last: date) -> frozenset[date]:
     import exchange_calendars as xc
 
     calendar = xc.get_calendar(code, start=FIRST_DAY.isoformat(), end=last.isoformat())
-    weekdays = pd.date_range(calendar.first_session, last, freq="B")
+    weekdays = pd.date_range(FIRST_DAY, last, freq="B")           # Tokyo opened on 4 January 2000
     unplanned = {day.isoformat() for day in _unplanned(code)} - set(PLANNED.get(code, ())) | set(SURPRISES.get(code, ()))
     return frozenset(day.date() for day in weekdays.difference(calendar.sessions) if day.date().isoformat() not in unplanned)
 

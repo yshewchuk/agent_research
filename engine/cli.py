@@ -614,7 +614,12 @@ def cmd_ingest_treasury(args) -> int:
 def cmd_ingest_daily_source(args) -> int:
     inst, now = resolve_instance(args.instance), datetime.now(timezone.utc)
     through = last_completed(now)
-    s = ingest_daily_source(inst, args.what, open_storage(inst), Cache(inst), through, now.date())
+    try:
+        with inst.alone():                       # the daily update holds the instance itself and calls `ingest_daily_source`
+            s = ingest_daily_source(inst, args.what, open_storage(inst), Cache(inst), through, now.date())
+    except BlockingIOError:
+        raise SourceError("a daily update, a ledger copy or another ingest is at work for this instance; nothing was asked for. "
+                          "Run this again when it is done") from None
     print(f"{args.what.capitalize()} up to the session of {through}: {s['downloaded_files']} raw files stored, {s['unchanged']} parts "
           f"unchanged, {s['up_to_date']} up to date.")
     if s["behind"]:

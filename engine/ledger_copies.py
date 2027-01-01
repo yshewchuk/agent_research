@@ -266,7 +266,7 @@ def cmd_make(args) -> int:
             if gone := tidy(inst, storage):
                 print(f"Older copies removed: {gone}.")
     except BlockingIOError:
-        raise CopyError("a daily update or another copy is at work for this instance; a daily update ends with a copy") from None
+        raise CopyError("a daily update, another copy or an ingest is at work for this instance; a daily update ends with a copy") from None
     return 0
 
 

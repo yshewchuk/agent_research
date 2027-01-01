@@ -7,10 +7,12 @@
 - anything else, such as a spot rate (`.FOREX`): its day ends at another hour than ours. A day is asked for once the next
   session is over, and is readable from that session on. Rows of a weekend are left out.
 
-Value. An index that begins at 100 and is chained from the daily changes of the adjusted close, so a split or a payout is no
-jump. EODHD adjusts the whole history anew at each payout, and sometimes corrects a day. An index value never changes for
-that: a download adds days only, each by its change from the oldest day that it shares with the days on record (it reaches
-OVERLAP days back), so a corrected day is made good by the next one.
+Value. An index that begins at 100 on its first day from 2000 on and is chained from the daily changes of the adjusted
+close, so a split or a payout is no jump. EODHD adjusts the whole history anew at each payout, and sometimes corrects
+a day. An index value never changes for that: a download adds days only, each by its change from the oldest day that
+it shares with the days on record (it reaches OVERLAP days back), so a corrected day is made good by the next one.
+
+Days before 2000 are left out (FIRST_DAY): there EODHD's spot rates have gaps of months and levels that do not join on.
 
 Impossible days. A day is left out when its value is further from the last one kept than any market of its kind has moved in
 a day (FAR), unless the day before was left out too and agrees with it: then the level has changed. Only days up to the one
@@ -37,7 +39,8 @@ from .eodhd import EodhdClient, check_csv, rows
 from .events import sessions_between
 
 SOURCE = "prices"
-VERSION = 1                 # of the rules below: raise it when one changes, and the curated zone is built again
+VERSION = 2                 # of the rules below: raise it when one changes, and the curated zone is built again
+FIRST_DAY = date(2000, 1, 1)
 OVERLAP = 10                # calendar days asked for again with the new ones
 FAR = {True: math.log(1.5), False: math.log(1.25)}      # listed in the US or not: a move of this size, up or down
 CODE_RE = re.compile(r"^[A-Za-z0-9_\-]{1,20}\.[A-Z]{1,10}\Z")
@@ -89,14 +92,14 @@ def last_day(code: str, through: date) -> date:
 
 
 def readings(text: str, code: str) -> dict[date, float]:
-    """{day: adjusted close}, in order. A day without a price above zero is left out, and so is a weekend."""
+    """{day: adjusted close}, in order, from FIRST_DAY on. A day without a price above zero is left out, and so is a weekend."""
     found = {}
     for row in rows(text):
         try:
             day, value = date.fromisoformat(row["date"]), float(row["adjusted_close"])
         except (KeyError, ValueError):
             continue
-        if day.weekday() < 5 and math.isfinite(value) and value > 0:
+        if day >= FIRST_DAY and day.weekday() < 5 and math.isfinite(value) and value > 0:
             found[day] = value
     return dict(sorted(found.items()))
 

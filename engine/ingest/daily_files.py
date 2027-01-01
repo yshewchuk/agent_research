@@ -9,6 +9,7 @@ of each part how far it reaches (`through`).
 from __future__ import annotations
 
 import gzip
+import http.client
 import json
 import time
 from collections.abc import Callable, Iterator
@@ -41,8 +42,8 @@ class PublicFiles:
         for attempt in range(self.max_attempts):
             try:
                 resp = self.transport.get(url, {"User-Agent": USER_AGENT})
-            except TransportError as e:
-                resp, last = None, f"network error ({e})"
+            except (TransportError, http.client.HTTPException) as e:         # the second: an answer cut short
+                resp, last = None, f"network error ({e if isinstance(e, TransportError) else type(e).__name__})"
             if resp is not None:
                 if resp.status == 200:
                     try:

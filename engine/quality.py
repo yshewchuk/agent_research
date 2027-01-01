@@ -11,7 +11,7 @@ import numpy as np
 import pandas as pd
 
 from .curated import empty_frame, read_parquet_bytes
-from .sessions import BAR, regular_mask, schedule
+from .sessions import BAR, regular_mask, schedule, sessions_between
 from .storage import Storage
 
 HARD = ("duplicate_rows", "non_positive_prices", "series_known_before_date", "series_duplicate_days")
@@ -33,6 +33,11 @@ class Report:
 
 def _s(v) -> str:
     return v.isoformat() if hasattr(v, "isoformat") else str(v)
+
+
+def _joined(a: date, b: date) -> bool:
+    """Whether no session of the exchange lies between two days."""
+    return not sessions_between(a + timedelta(days=1), b - timedelta(days=1))
 
 
 def run_checks(bars: pd.DataFrame, splits: pd.DataFrame, dividends: pd.DataFrame, jump_threshold: float) -> Report:
@@ -207,7 +212,8 @@ def check_series(r: Report, series: pd.DataFrame, catalogue: dict, max_gap_days:
             move = np.log(values.to_numpy(dtype=float))
             move = move[1:] - move[:-1]
             undone = np.flatnonzero((np.abs(move[:-1]) > SPIKE) & (np.abs(move[:-1] + move[1:]) < np.abs(move[:-1]) / 4))
-            if len(undone):
+            undone = [i for i in undone if _joined(days[i], days[i + 1]) and _joined(days[i + 1], days[i + 2])]
+            if undone:
                 r.findings["series_undone_moves"].append(f"{name}: {len(undone)} days, " + ", ".join(_s(days[i + 1]) for i in undone[:3])
                                                          + (" ..." if len(undone) > 3 else ""))
         bad = g[~values.map(math.isfinite)]

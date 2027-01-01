@@ -206,7 +206,7 @@ A day is published two business days later, so its value is read from the second
 
 ### Currencies, gold and oil
 
-`research ingest prices` needs `EODHD_API_KEY` and `series.prices.download: true`. It asks for one daily history for each line of `series.prices.codes`, which maps a series' name to EODHD's code. Add a line to add a series; no code is needed. Each is an index that begins at 100 and follows the daily changes of the adjusted close, so splits and payouts are no jumps, and a later adjustment changes no earlier value.
+`research ingest prices` needs `EODHD_API_KEY` and `series.prices.download: true`. It asks for one daily history for each line of `series.prices.codes`, which maps a series' name to EODHD's code. Add a line to add a series; no code is needed. Each is an index that begins at 100 on its first day from 2000 on (before that EODHD's spot rates have gaps of months) and follows the daily changes of the adjusted close, so splits and payouts are no jumps, and a later adjustment changes no earlier value.
 
 | Series | What it is | Known |
 |---|---|---|

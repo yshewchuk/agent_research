@@ -2,6 +2,7 @@
 (engine/ingest/prices.py, auctions.py, stress.py, foreign_holidays.py, and daily_files.py, which they share). Every file and answer
 here is made up, in the shape that the source uses."""
 import gzip
+import http.client
 import json
 from datetime import date, datetime, timedelta, timezone
 from urllib.parse import parse_qs, urlparse
@@ -119,6 +120,15 @@ def test_a_spot_rate_is_asked_for_a_day_late_and_read_from_the_next_session(lake
     known = of(frame, "USDKRW", "known_date")
     assert {str(d)[8:]: str(k)[8:] for d, k in known.items()} == {"16": "17", "17": "18", "18": "22", "21": "22"}       # no weekend
     assert entries["USDKRW"]["known"] == prices.KNOWN_NEXT
+
+
+def test_a_rate_begins_in_2000_whatever_came_before(lake):
+    """Before that a spot rate can change its level a million times over and have no value for months."""
+    rows = [(date(1989, 11, 10), 2.6e-3), (date(1989, 11, 13), 2600.0), (date(1999, 12, 31), 9.5), (date(2000, 1, 3), 9.4), (date(2000, 1, 4), 4.7 * 2.02)]
+    daily_prices(lake, Fake({"USDKRW": eod(*rows)}), date(2000, 1, 5), {"USDKRW": "USDKRW.FOREX"})
+    frame, entries, _ = prices.curated(lake[0])
+    assert of(frame, "USDKRW").tolist() == pytest.approx([100, 101]) and entries["USDKRW"]["first_day"] == "2000-01-03"
+    assert "left_out" not in entries["USDKRW"]
 
 
 @pytest.mark.parametrize("code, moves, out", [
@@ -291,6 +301,7 @@ def test_planned_closures_are_counted_down_to_and_surprises_are_not():
 
 
 @pytest.mark.parametrize("code, day, planned", [
+    ("XTKS", "2000-01-03", True), ("XFRA", "2000-01-03", False),       # before Tokyo's first session of the year
     ("XHKG", "2018-02-16", True), ("XHKG", "2015-09-03", True), ("XHKG", "2017-08-23", False), ("XHKG", "2023-09-01", False),
     ("XTAI", "2015-07-10", False), ("XTAI", "2005-09-01", False), ("XTAI", "2016-02-08", True),
     ("XTKS", "2020-10-01", False), ("XTKS", "2019-05-01", True), ("XKRX", "2017-10-02", True), ("XLON", "2011-04-29", True)])
@@ -310,6 +321,10 @@ def test_public_files_are_asked_for_again_or_the_failure_is_explained():
     sleeps = []
     assert files_client(Fake({"x": [503, TransportError("down"), b"\xef\xbb\xbfDate"]}), sleeps).get("https://x", "file", "a.b") == "Date"
     assert sleeps == [2.0, 4.0]
+    cut = http.client.IncompleteRead(b"Da", 9)                         # an answer cut short
+    assert files_client(Fake({"x": [cut, b"Date"]})).get("https://x", "file", "a.b") == "Date"
+    with pytest.raises(SourceError, match=r"giving up on file after 4 attempts: network error \(IncompleteRead\)"):
+        files_client(Fake({"x": cut})).get("https://x", "file", "a.b")
     for answer, message in ((302, r"no file at this address \(HTTP 302\); a.b in config/data.yaml holds it"),
                             (500, "giving up on file after 4 attempts: HTTP 500"), (b"\xff\xfe\xfa", "file is not text")):
         with pytest.raises(SourceError, match=message):
@@ -344,6 +359,11 @@ def test_the_commands_from_download_to_report(research_instance, monkeypatch, ca
     settings = {"events": False, "foreign_holidays": True, "prices": {"download": True, "codes": CODES}}
     set_config(research_instance, "data", series=settings)
     for source, said in (("prices", "Prices up to the session of 2021-12-31: 1 raw files stored"), ("auctions", "Auctions up to"), ("stress", "Stress up to")):
+        with research_instance.alone():                                # a daily update is at work
+            assert cli.main(["ingest", source, *at]) != 0
+        refused = capsys.readouterr()
+        assert "a daily update, a ledger copy or another ingest is at work" in refused.err and not refused.out
+        assert not storage.exists(daily_files.manifest_key(source))
         assert cli.main(["ingest", source, *at]) == 0 and said in capsys.readouterr().out
     assert cli.main(["build-curated", *at]) == 0
     index = load_index(storage)
@@ -370,6 +390,18 @@ def test_the_data_check_names_the_days_whose_move_was_undone():
         r = Report()
         check_series(r, table, {"GOLD": series_rules.entry("w", "u", source, days[0], days[-1])})
         assert r.findings["series_undone_moves"] == found and not r.hard_errors
+
+
+@pytest.mark.parametrize("days, found", [
+    (("2022-01-14", "2022-01-18", "2022-01-19"), True), (("2022-01-14", "2022-01-17", "2022-01-18"), True),       # the 17th: a holiday
+    (("2022-01-05", "2022-01-06", "2022-01-20"), False), (("2022-01-05", "2022-01-20", "2022-01-21"), False),
+    (("2022-01-05", "2022-01-06", "2022-01-10"), False)])
+def test_a_move_is_undone_the_next_day_only_if_no_session_lies_between(days, found):
+    days = [date.fromisoformat(d) for d in days]
+    table = pd.DataFrame({"ticker": "USDKRW", "date": days, "known_date": days, "value": [100.0, 110.0, 100.0]})
+    r = Report()
+    check_series(r, table, {"USDKRW": series_rules.entry("w", "u", "prices", days[0], days[-1])})
+    assert r.findings["series_undone_moves"] == ([f"USDKRW: 1 days, {days[1]}"] if found else [])
 
 
 # ---------- a session with them and one without ----------
