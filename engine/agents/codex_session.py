@@ -250,7 +250,7 @@ def run_session(api: Codex, model: str, effort: str, role_text: str, prompt: str
         raise
     try:
         api.check()
-        home = make_home(api, private, model, effort, role_text, server, sorted(names), startup, budget.max_minutes)
+        home = make_home(api, private, model, effort, role_text, server, sorted(names), startup, budget.session_minutes)
         record = Record(home)
         env = environment(home)
         if api.stand_in:                                 # so that even a made-up login is renewed on this machine only
@@ -269,7 +269,7 @@ def run_session(api: Codex, model: str, effort: str, role_text: str, prompt: str
                 lines.put(None)
 
         threading.Thread(target=listen, daemon=True).start()
-        deadline = clock + budget.max_minutes * 60
+        deadline = clock + budget.session_minutes * 60
         stopped, patience, shortened = True, AFTER_RESULT_SECONDS, 0      # stopped by us, unless Codex ends by itself
         while True:
             now = time.monotonic()
@@ -296,7 +296,7 @@ def run_session(api: Codex, model: str, effort: str, role_text: str, prompt: str
                 ended, detail = "gate_failure", f"Codex did not record what the session was given within {startup:g} seconds of starting"
                 break
             elif now >= deadline:
-                ended, detail = "time_limit", f"the session ran past its limit of {budget.max_minutes:g} minutes and was stopped"
+                ended, detail = "time_limit", budget.ran_out()
                 lost = not open_calls and (failed or now - since >= STALLED)
                 break
             elif record.replies >= turns and record.asked_last and not open_calls and answered >= record.asked:

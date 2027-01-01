@@ -114,7 +114,7 @@ def _session_limits(ctx: RunContext) -> dict:
         more.update(web_searches=agents.web_searches, web_pages=agents.web_pages)
     return {"tool_calls": budget.max_tool_calls, "trials": budget.max_trials, "minutes": budget.max_minutes,
             "turns": ctx.record.get("max_turns") or budget.max_turns, **more,
-            "note": "for the whole session; each reply's `budget` says how many calls and trials are left"}
+            "note": "for the whole session; each reply's `budget` says how many calls, trials and minutes are left"}
 
 
 def _study_limits(ctx: RunContext) -> dict:

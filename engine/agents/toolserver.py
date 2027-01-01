@@ -14,7 +14,7 @@ run's trial log (a `request_tool` call to the ledger's tool requests instead). T
 - anything that would tell the agent where it is has been removed: the chart's file path (the
   picture is attached as an image instead), the engine's own failure messages, and any
   occurrence of the instance's, the repository's or the runner's paths;
-- `budget` says how many tool calls and trials the run has left.
+- `budget` says how many tool calls and trials the run has left, and how many minutes the session.
 
 The budget is enforced here and not left to the agent. `per_run.max_tool_calls` and
 `per_run.max_trials` come from the instance's config/budgets.yaml, and what has been used
@@ -22,7 +22,10 @@ comes from the ledger, so restarting the server does not reset anything. Once ei
 up, the tools that spend trials (explore, chart, test_signal, check_constraints,
 run_research_backtest) are rejected with check `budget`; the tools that close a run or only
 read still answer, and so does request_tool, which uses up neither. A rejected call is written to
-the trial log like any other.
+the trial log like any other. The same happens when the session's time for new work is over (session_time.py).
+A call that is still running then is answered with that refusal at once, so that the agent can hand in. Its work
+goes on unseen until it is done, and is then logged like any other, or until the session ends. Only an evaluation
+is waited for.
 
 Standard output carries the protocol and nothing else. Everything the server has to say for
 itself goes to standard error.
@@ -35,11 +38,13 @@ import contextlib
 import ctypes
 import json
 import logging
+import os
 import re
 import sys
 import threading
 from copy import deepcopy
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
 import anyio
@@ -76,12 +81,14 @@ from ..tools.signals import MAX_CORRECTION, MAX_CORRECTIONS, MAX_SOURCE_LENGTH, 
 from ..tools.strategies import MAX_IDEA_LENGTH, MAX_IDEAS, MAX_TRIES
 from ..tools.what_it_did import SETTING as DETAILS
 from . import ROLE_TOOLS, SERVER_NAME, AgentError, strength_texts
+from .session_time import CUT_OFF, HANDING_IN, SessionTime
 from .settings import Budget, load_budget
 
 log = logging.getLogger("research.toolserver")
 
 # refused once the budget is used up
 SPENDING_TOOLS = ("stock_group", "rank_stocks", "explore", "chart", "test_signal", "check_constraints", "run_research_backtest", "evaluate")
+TIME = "time"                                             # what is used up when the session's time for new work is over
 ENGINE_FAILURES = ("EngineError", "RunnerError")          # error types whose text is the engine's, not the code's
 MAX_PARALLEL_CALLS = 4
 M_TRIM_THRESHOLD, M_MMAP_THRESHOLD = -1, -3               # malloc.h
@@ -950,7 +957,9 @@ class ToolSession:
         self.record = record
         self.tool_names = tools_for(self.role, record)
         self.budget: Budget = load_budget(inst)
+        self.time = SessionTime.of(inst.reports_dir / "runs" / run_id)
         self.scrubber = Scrubber(inst)
+        self.cut_off = False                   # whether a call was given up when the time was over
         self._lock = threading.Lock()
         self._in_flight = 0                    # spending calls admitted and not yet logged
         self._charts = threading.Lock()        # one drawing at a time
@@ -960,13 +969,27 @@ class ToolSession:
     def remaining(self) -> dict:
         totals = self.ledger.run_totals(self.run_id)
         return {"calls_left": max(0, self.budget.max_tool_calls - totals["calls"]),
-                "trials_left": max(0, self.budget.max_trials - totals["trials"])}
+                "trials_left": max(0, self.budget.max_trials - totals["trials"]),
+                **({"minutes_left": self.time.minutes_left()} if self.time else {})}
+
+    def _used_up(self, what: str) -> str:
+        return self.time.over_message(self.role) if what == TIME else BUDGET_MESSAGES[self.role].format(what=what)
+
+    def _spending_calls(self) -> list[dict]:
+        return [t for t in self.ledger.trials(self.run_id) if t["tool"] in SPENDING_TOOLS]
+
+    def time_for(self, name: str) -> float | None:
+        """How many seconds the agent waits for a call of this tool at most; None: as long as it takes. An evaluation
+        is not cut off: it can be started only once, and its result is itself what is handed in."""
+        return self.time.left() if self.time and name in SPENDING_TOOLS and name not in HANDING_IN and not self.time.over() else None
 
     def _admit(self) -> str | None:
         """Reserve room for one spending call. Returns what is used up, or None when admitted.
         Calls still running are counted as one call and one trial each, so several calls sent
         at once cannot all slip under the limit together. The last call admitted may still take
         the trial count past the limit, since one test_signal call can count more than one."""
+        if self.time and self.time.over():
+            return TIME
         with self._lock:
             left = self.remaining()
             if left["calls_left"] - self._in_flight <= 0:
@@ -976,8 +999,8 @@ class ToolSession:
             self._in_flight += 1
             return None
 
-    def _budget_rejection(self, name: str, args, what: str) -> dict:
-        rejection = {"check": "budget", "message": BUDGET_MESSAGES[self.role].format(what=what)}
+    def _budget_rejection(self, name: str, args, what: str, before: str = "") -> dict:
+        rejection = {"check": "budget", "message": before + self._used_up(what)}
         entry = {"role": self.role, "tool": name, "store": self.record.get("store"), "cap": self.record.get("cap"),
                  "outcome": None, "status": "rejected", "trials": 0, "code_ran": False, "signal_id": None,
                  "measurements": None, "seconds": 0.0, "rejection": rejection}
@@ -988,7 +1011,8 @@ class ToolSession:
 
     # ----- one call -----
 
-    def call(self, name: str, args) -> ToolReply:
+    def call(self, name: str, args, cut_off: bool = False) -> ToolReply:
+        """`cut_off`: the same call has been running until the time was over, and this is its answer."""
         if name not in self.tool_names:
             if self.role == "evaluator":
                 return self._failure("unknown", f"unknown tool, choose from {', '.join(self.tool_names)}")
@@ -996,8 +1020,11 @@ class ToolSession:
         spending = name in SPENDING_TOOLS
         image = None
         try:
-            used_up = self._admit() if spending else None
-            if used_up:
+            used_up = self._admit() if spending and not cut_off else None
+            if cut_off:
+                self.cut_off = True
+                doc = self._budget_rejection(name, args, TIME, CUT_OFF)
+            elif used_up:
                 doc = self._budget_rejection(name, args, used_up)
             else:
                 try:
@@ -1016,6 +1043,8 @@ class ToolSession:
             hint = None if self.role == "evaluator" else run_together(args, doc.get("status") == "ok")
             if hint:
                 doc["hint"] = hint
+            if self.time and name in HANDING_IN and doc.get("status") == "ok":
+                self.time.handed_in(name)
             doc = self._for_the_agent(doc)
         except Exception:  # noqa: BLE001 - whatever went wrong, the agent gets a plain reply and the log gets the rest
             log.exception("tool %s failed outside the engine's own handling", name)
@@ -1056,9 +1085,16 @@ class ToolSession:
         if doc.get("status") != "ok" or self.role != "evaluator" and doc.get("tool") not in ENGINE_WEB_TOOLS:
             doc = self.scrubber.clean(doc)
         left = self.remaining()
-        if left["calls_left"] == 0 or left["trials_left"] == 0:
-            what = "tool calls" if left["calls_left"] == 0 else "trials"
-            left["note"] = BUDGET_MESSAGES[self.role].format(what=what)
+        over = self.time is not None and self.time.over()
+        used_up = over or left["calls_left"] == 0 or left["trials_left"] == 0
+        if used_up:
+            left["note"] = self._used_up(TIME if over else "tool calls" if left["calls_left"] == 0 else "trials")
+        if self.time and not over:
+            said = [self.time.notice(self.role, self._spending_calls)]
+            if doc.get("tool") in SPENDING_TOOLS and not used_up:
+                said.append(self.time.may_not_finish(doc["tool"], self._spending_calls))
+            if any(said):
+                left["time_note"] = " ".join(filter(None, said))
         doc["budget"] = left
         return doc
 
@@ -1086,8 +1122,12 @@ def build_server(session: ToolSession) -> Server:
             give_small_blocks_back()
 
     async def on_call_tool(ctx, params: types.CallToolRequestParams) -> types.CallToolResult:
-        args = params.arguments if params.arguments is not None else {}
-        reply = await anyio.to_thread.run_sync(carry_out, params.name, args, limiter=limiter)
+        args, reply = params.arguments if params.arguments is not None else {}, None
+        wait = session.time_for(params.name)
+        with anyio.move_on_after(wait):
+            reply = await anyio.to_thread.run_sync(carry_out, params.name, args, limiter=limiter, abandon_on_cancel=wait is not None)
+        if reply is None:                            # the time is over, and the agent needs what is left of it to hand in
+            reply = await anyio.to_thread.run_sync(partial(session.call, params.name, args, cut_off=True), limiter=limiter)
         content: list = [types.TextContent(type="text", text=reply.text())]
         if reply.image is not None:
             content.append(types.ImageContent(type="image", data=base64.b64encode(reply.image).decode("ascii"),
@@ -1134,6 +1174,8 @@ def run_server(instance: str, run_id: str) -> int:
         return 2
     log.info("serving the %s tools of %s: %s", session.role, run_id, ", ".join(session.tool_names))
     anyio.run(serve, session)
+    if session.cut_off:
+        os._exit(0)                                  # the session is over, and the work of a call given up does not hold it up
     return 0
 
 

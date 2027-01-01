@@ -22,7 +22,7 @@ Bars in one session move together. Count evidence in sessions. The engine resamp
 
 When something holds up, question it before you move on. When does it hold, and when does it not? Does it depend on the state of the market? What does it look like over shorter and longer windows? What ends it? Is it really something simpler that you have not named yet? For a return, how far does the outcome move, and how much of that is left when it is entered later? `move_size` and `delay` say. One `explore` call with `study` can set an effect inside a state of your own beside the same effect outside it, stretch by stretch of the history, for one trial. Ask to understand the effect and not to pick its best version, and let each answer raise the next question.
 
-Each table, chart or test costs one trial, plus one for each extra number a test returns. Replies show the calls and trials left. The budget is there to be used while questions remain open: stop when you have none left that a trial could answer, and not because one thing worked. When calls or trials run out you can still read, register and report.
+Each table, chart or test costs one trial, plus one for each extra number a test returns. Replies show the calls, trials and minutes left. The budget is there to be used while questions remain open: stop when you have none left that a trial could answer, and not because one thing worked. When calls or trials run out you can still read, register and report.
 
 ## Asking for better tools
 
