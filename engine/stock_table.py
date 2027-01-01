@@ -227,7 +227,9 @@ def _dividends(rows, factors, scale, rounding):
     can explain is no dividend. Nothing lets that ratio fall, so a fall is an error of the source,
     and for some rows afterwards a rise has to be twice as large as it: the error may be taken back,
     or the series be noisy. A large payment that neither the open nor the close shows is an error too.
+    Across missing sessions a payment is a fraction of a close that is not there, so it stays unknown.
     """
+    gap = rows["sessions_since"] > 1
     paid = 1 - _divide(factors, scale)
     noise = rounding + SMALLEST_DIVIDEND
     bar = noise
@@ -239,8 +241,9 @@ def _dividends(rows, factors, scale, rounding):
     cents = _divide(0.005, rows["close"])          # a fall within closes rounded to cents is nothing to report
     with np.errstate(invalid="ignore"):
         fell = np.fmin(rows["close_return"], rows["overnight_return"]) <= -paid / 2
-        impossible = known & ((paid < -noise - cents - _previous(cents)) | (paid > LARGE_DIVIDEND) & ~fell)
-    rows["dividend"] = np.where(known & ~impossible, np.where(paid > bar, paid, 0), np.nan)
+        impossible = known & ((paid < -noise - cents - _previous(cents)) | (paid > LARGE_DIVIDEND) & ~gap & ~fell)
+    known &= ~impossible & ~(gap & (paid > bar))
+    rows["dividend"] = np.where(known, np.where(paid > bar, paid, 0), np.nan)
     rows["dividend_flagged"] = impossible
 
 
