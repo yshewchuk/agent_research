@@ -1124,6 +1124,7 @@ class StrategyProcess:
         self._asked, self._bar_used = time.monotonic(), None
         if self._asked >= self._look_at:
             self._time_left()
+            self._bar_used = None       # that look was for the whole simulation: `_wait` begins the count for the bar
         body = json.dumps(request).encode("utf-8")
         frame = HEADER.pack(len(body)) + body
         view = memoryview(frame + payload if payload else frame)

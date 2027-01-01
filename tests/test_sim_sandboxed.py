@@ -349,6 +349,20 @@ def test_a_strategy_that_the_machine_holds_for_longer_than_its_limit_finishes(tm
         assert source.decide(6, holdings) == {}
 
 
+@needs_sandbox
+def test_a_look_at_the_whole_simulation_does_not_begin_the_count_for_the_bar(runner):
+    inputs, _ = random_market(9, n=60)
+    holdings = Holdings({"AAA": 0}, 1.0, 1.0, {"AAA": 0.0})
+    with sandbox_factory(runner, "PARAMS = {}\ndef decide(data, state, params):\n    return {}\n", inputs.market)[0]({}) as source:
+        assert source.decide(4, holdings) == {}
+        process, counted_from = source._process, []
+        wait = process._wait
+        process._wait = lambda *given: (counted_from.append(process._bar_used), wait(*given))
+        process._look_at, process._bar_used = 0.0, -1000.0              # a look is due, and the bar before took long
+        assert source.decide(5, holdings) == {}
+        assert process._look_at > 0 and counted_from[0] is None         # it looked, and the wait begins the count
+
+
 # ---------- failures ----------
 
 FAILURES = {
