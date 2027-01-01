@@ -92,6 +92,7 @@ def test_evening_then_before_open(world, capsys):
     page = world.latest.read_text()
     assert capsys.readouterr().out == page
     assert "Current through" in page and str(START) in page and "ORATS" not in page
+    assert "**Kept files**  0 MB of at most 4.0 GB" in page and "**Downloaded**  0 MB in 24 hours" in page and "**Disk**  " in page
     assert "Forward tracking" in (world.inst.reports_dir / "paper/latest.md").read_text()
     assert (world.inst.reports_dir / "data_quality_curated.md").exists()
     assert record(world, sid).days[0]["in_time"]
