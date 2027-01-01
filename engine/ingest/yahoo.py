@@ -259,8 +259,8 @@ def envelope(ticker: str, request: dict, doc: dict) -> bytes:
                       sort_keys=True).encode()
 
 
-def raw_document(storage: Storage, key: str) -> dict:
-    return json.loads(gzip.decompress(storage.get(key)))["pages"][0]
+def raw_document(storage: Storage, key: str, sha256: str | None = None) -> dict:
+    return json.loads(gzip.decompress(storage.get(key, sha256)))["pages"][0]
 
 
 def count_bars(doc: dict) -> int:

@@ -78,9 +78,13 @@ def open_storage(inst: Instance) -> Storage:
             if _placeholder(s3.get(k)):
                 raise ConfigError(f"storage.s3.{k} is not set in {inst.config_dir / 'storage.yaml'}")
         client = build_s3_client(s3, inst.secret("AWS_ACCESS_KEY_ID"), inst.secret("AWS_SECRET_ACCESS_KEY"))
-        storage = S3Storage(client, s3["bucket"], s3["lake_folder"], bool(s3.get("use_sha256_checksum", True)))
-        if not inst.load_config("instance").get("trial_copy_of"):
-            from ..stock_files import StockFiles          # here: it reads the lake through this module
-            storage.kept = StockFiles(inst.cache_dir, inst.ledger_dir)
+        from ..downloads import Downloads                 # here: the cache, which both use, reads the lake through this module
+        from ..kept_files import KeptFiles
+
+        owner = inst.load_config("instance").get("trial_copy_of")           # whose lake it is, where this is a throwaway copy
+        count = Downloads(Path(owner or inst.path) / "reports").add
+        storage = S3Storage(client, s3["bucket"], s3["lake_folder"], bool(s3.get("use_sha256_checksum", True)), count)
+        if not owner:
+            storage.kept = KeptFiles(inst.cache_dir, inst.ledger_dir, inst.kept_files_limit_bytes, count)
         return storage
     raise ConfigError("storage.backend must be 'local' or 's3'")

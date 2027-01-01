@@ -249,7 +249,7 @@ def _batch_order(key):
 
 
 def _verified(storage, inputs, key):
-    data = storage.get(key)
+    data = storage.get(key, inputs[key])
     if sha256_hex(data) != inputs[key]:
         raise ValueError(f"EODHD checksum mismatch for {key}")
     return data

@@ -41,6 +41,7 @@ from pathlib import Path
 
 from . import paper
 from .config import ConfigError, Instance, resolve_instance
+from .downloads import counted_as
 from .evaluation import EvaluationError, evaluate_strategy
 from .gates import claim_of, read
 from .instance import REPO_ROOT
@@ -52,6 +53,7 @@ from .ranking.strategies import expect, strategy_list
 from .ranking.strategy_model import RANGE
 from .runner import NotReady
 from .runs import engine_commit
+from .storage import Unreachable
 
 SETTING = "strength_at_registration"         # in config/data.yaml
 FOLDER = SETTING                             # under reports/: the log of the steps, and the tries
@@ -236,7 +238,8 @@ def _follow(inst: Instance, ledger: Ledger, sid: str) -> str:
 def _check(inst: Instance, ledger: Ledger, spec: dict) -> dict:
     sid = spec["strategy_id"]
     if _evaluation(ledger, spec) is None:
-        evaluate_strategy(inst, sid, release=False)          # never a final test: only the owner orders one
+        with counted_as("check"):
+            evaluate_strategy(inst, sid, release=False)      # never a final test: only the owner orders one
     evaluation = _evaluation(ledger, spec)
     return ledger.add_strengths([strategy_line(inst, spec, evaluation, _follow(inst, ledger, sid))])[0]
 
@@ -283,6 +286,10 @@ def _work(inst: Instance, ledger: Ledger, settings: Settings, seen: set[str], sa
         except (NotReady, KeyboardInterrupt):            # neither says anything of this strategy
             _note_tries(inst, tries)
             raise
+        except Unreachable as e:                         # nor does this, and the others need the data as well
+            _note_tries(inst, tries)
+            say(f"{len(left)} left for the next step: {_error(e)}")
+            return False
         except Exception as e:  # noqa: BLE001 - one strategy must not stop the others
             tries[sid] = before + 1
             say(f"{sid}: not finished, try {before + 1} of {settings.tries}: {_error(e)}")

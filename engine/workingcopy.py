@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import contextlib
-import functools
 import json
 from dataclasses import dataclass, field
 from datetime import date
@@ -17,7 +16,6 @@ import pyarrow.parquet as pq
 from .cache import Cache
 from .config import Instance
 from .curated import load_index_document, schema_for
-from .stock_files import keep_index
 from .storage import Storage
 
 DEFAULT_DATASETS = ("bars_daily", "splits", "dividends")
@@ -84,7 +82,7 @@ def build_working_copy(
     datasets. A series is cut at the cap like everything else, on its known date. `start` leaves
     out none of its rows: the last value from before the first bar is what that bar reads."""
     root = STORE_ROOTS[store]
-    index, index_sha256 = load_index_document(storage, root, functools.partial(keep_index, storage) if store == "curated" else None)
+    index, index_sha256 = load_index_document(storage, root)
     cache.check()
     path = cache.new_workdir()
     wc = WorkingCopy(path=path, cap=cap, store=store, index_sha256=index_sha256)
@@ -99,7 +97,7 @@ def build_working_copy(
                         and e["date_max"] < start.isoformat():
                     continue
                 cache.check(int(e["bytes"]) * 4)
-                table = pq.read_table(pa.BufferReader(storage.get(e["key"])))
+                table = pq.read_table(pa.BufferReader(storage.get(e["key"], e.get("sha256"))))
                 mask = pc.less_equal(table["known_date"], _cap_scalar(cap, table.schema.field("known_date").type))
                 table = table.filter(mask)
                 if start is not None and ds != SERIES_DATASET and "date" in table.column_names:

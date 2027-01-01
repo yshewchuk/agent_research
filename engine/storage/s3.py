@@ -5,7 +5,7 @@ import base64
 import hashlib
 import time
 from collections.abc import Callable
-from typing import Any
+from typing import Any, BinaryIO
 
 from botocore.exceptions import ClientError, ConnectionError, HTTPClientError, IncompleteReadError
 
@@ -22,8 +22,28 @@ def _of_the_line(e: Exception) -> bool:
     return isinstance(e, (ConnectionError, HTTPClientError, IncompleteReadError))
 
 
+class _Counted:
+    """The body of an answer. `count` is told how much of it came over the line, also when that broke off."""
+
+    def __init__(self, body: BinaryIO, count: Callable[[str, int], None]):
+        self._body, self._count, self._size = body, count, 0
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self._count("fetched", self._size)
+        self._body.close()
+
+    def read(self, size: int) -> bytes:
+        piece = self._body.read(size)
+        self._size += len(piece)
+        return piece
+
+
 class S3Storage(Storage):
-    def __init__(self, client: Any, bucket: str, lake_folder: str, use_sha256_checksum: bool = True):
+    def __init__(self, client: Any, bucket: str, lake_folder: str, use_sha256_checksum: bool = True,
+                 count: Callable[[str, int], None] = lambda what, size: None):
         if not bucket:
             raise StorageError("bucket is not configured")
         folder = normalize_key(lake_folder or "")
@@ -31,6 +51,7 @@ class S3Storage(Storage):
         self.bucket = bucket
         self.folder = folder
         self.use_sha256 = use_sha256_checksum
+        self._count = count
 
     def _patiently(self, read: Callable[[], Any]) -> Any:
         wait, end = FIRST_WAIT, None
@@ -78,11 +99,15 @@ class S3Storage(Storage):
                 raise ChecksumMismatch(f"sha256 mismatch on read-back after upload of {key}")
 
     def _get(self, key):
-        return self._patiently(lambda: self._open(key).read())
+        def read():
+            with self._open(key) as body:
+                return b"".join(iter(lambda: body.read(1 << 20), b""))
+
+        return self._patiently(read)
 
     def _open(self, key):
         try:
-            return self.client.get_object(Bucket=self.bucket, Key=self._full(key))["Body"]
+            return _Counted(self.client.get_object(Bucket=self.bucket, Key=self._full(key))["Body"], self._count)
         except ClientError as e:
             if e.response.get("Error", {}).get("Code") in ("NoSuchKey", "404"):
                 raise FileNotFoundError(key) from e

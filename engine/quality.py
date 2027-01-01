@@ -167,9 +167,9 @@ def check_intraday(r: Report, storage: Storage, index: dict, daily: pd.DataFrame
         r.add(name, [])
     r.summary["bars_5m"] = 0
     reference = {(row.ticker, row.date): row for row in daily.itertuples()}
-    files = {e["partition"]: e["key"] for e in index["files"] if e["dataset"] == "bars_5m"}
+    files = {e["partition"]: (e["key"], e.get("sha256")) for e in index["files"] if e["dataset"] == "bars_5m"}
     for part, info in sorted(index["intraday"].items()):
-        bars = read_parquet_bytes(storage.get(files[part])) if part in files else empty_frame("bars_5m")
+        bars = read_parquet_bytes(storage.get(*files[part])) if part in files else empty_frame("bars_5m")
         r.summary["bars_5m"] += len(bars)
         _check_month(r, bars, info, reference, price_tolerance, volume_tolerance)
 

@@ -225,8 +225,8 @@ def envelope(ticker: str, doc: dict) -> bytes:
                        "pages": [doc]}, sort_keys=True).encode()
 
 
-def raw_document(storage: Storage, key: str) -> dict:
-    return json.loads(gzip.decompress(storage.get(key)))["pages"][0]
+def raw_document(storage: Storage, key: str, sha256: str | None = None) -> dict:
+    return json.loads(gzip.decompress(storage.get(key, sha256)))["pages"][0]
 
 
 def _span(doc: dict) -> tuple[str | None, str | None, int]:
@@ -326,7 +326,7 @@ def curated(storage: Storage, closes: pd.DataFrame | None = None) -> tuple[pd.Da
         return None, {}, []
     parts, entries, inputs = [], {}, []
     for ticker, f in latest_files(json.loads(storage.get(MANIFEST_KEY))):
-        parts.append(frames(raw_document(storage, f["key"]), ticker))
+        parts.append(frames(raw_document(storage, f["key"], f["sha256"]), ticker))
         inputs.append(f"{f['key']}:{f['sha256']}")
     parts = [p for p in parts if len(p)]
     if not parts:

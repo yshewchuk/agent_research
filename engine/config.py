@@ -113,6 +113,10 @@ class Instance:
     def cache_limit_bytes(self) -> int:
         return int(float(self.data_settings.get("cache_limit_mb", 2048)) * 1024 * 1024)
 
+    @property
+    def kept_files_limit_bytes(self) -> int:
+        return int(float(self.data_settings.get("kept_files_limit_mb", 4096)) * 1024 * 1024)
+
     # environment (instance .env, then process environment as fallback)
     @property
     def env(self) -> dict[str, str]:
