@@ -401,6 +401,21 @@ def test_a_session_about_single_stocks_is_given_exactly_our_tools(command, tmp_p
     assert "rank_stocks" in json.dumps(model.requests[0])
 
 
+def test_a_session_that_cannot_keep_its_time_lets_the_next_one_start(made, tmp_path, monkeypatch):
+    inst, api = made(codex_stub.install(tmp_path / "bin"))
+
+    def full(*args):
+        raise OSError("no space left")
+
+    with monkeypatch.context() as m:
+        m.setattr(launcher.session_time, "begin", full)
+        summary = run_agent(inst, "finder", "disguised", "finder_open.md", model=MODEL, bench_api=api, say=lambda text: None)
+    assert summary["ended"] == "error" and "no space left" in summary["detail"]
+    assert codex._starting.acquire(timeout=0)
+    codex._starting.release()
+    assert hold(inst, api, ["Done."])[0]["ended"] == "finished"
+
+
 def test_nothing_that_lies_around_gets_in(command, made, tmp_path, monkeypatch):
     """Settings, texts, skills and hooks where Codex looks for a user's and a project's, and beside the login."""
     inst, api = made(command)

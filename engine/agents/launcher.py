@@ -620,7 +620,12 @@ def run_agent(inst: Instance, role: str, store: str, assignment: str | Path, var
             definitions = tool_definitions(role, store, record)
             bench_api.wait_turn(cancel)
         clock = time.monotonic()             # preparing the run took none of the agent's time
-        session_time.begin(out_dir, clock, budget)                 # where the tool server reads it
+        try:
+            session_time.begin(out_dir, clock, budget)             # where the tool server reads it
+        except BaseException:
+            if codex:
+                bench_api.started()                                # so that the next session gets its turn
+            raise
         if codex:
             ended, detail, exit_code = run_codex(
                 bench_api, model, effort, role_text, prompt, servers["mcpServers"][SERVER_NAME], definitions, work, private,
