@@ -58,6 +58,29 @@ def test_ratio_panel_adds_a_second_panel_below(tmp_path):
             render_chart(tmp_path / "bad.png", DAY_KEYS, False, series, ratio=bad)
 
 
+def test_panels_give_each_series_a_height_of_its_own_over_the_same_days(tmp_path):
+    n = 300
+    keys = np.arange(18000, 18000 + n)
+    count = np.where(np.arange(n) % 21 < 6, 5.0 - np.arange(n) % 21, np.nan)
+    below = np.sin(np.arange(n) / 20) - 2                            # below zero throughout
+    series = [("AAA close", random_walk(n, 1)), ("STRESS", below), ("AUCTION.10Y.TO", count), ("LATE", np.r_[np.full(200, np.nan), random_walk(100, 4)]),
+              ("E", random_walk(n, 5) * 1000), ("NONE", np.full(n, np.nan))]
+    size = render_chart(tmp_path / "c.png", keys, True, series, panels=True, log=True, title="Six panels")
+    image = imread(tmp_path / "c.png")
+    assert (size["width"], size["height"]) == (image.shape[1], image.shape[0]) == (1200, 1554)
+    last, spans = 0, []
+    for colour in SERIES_COLOURS[:5]:                                 # from top to bottom, none over another
+        rows = [y for y, row in enumerate(image) if near(row[None], colour)]
+        assert len(rows) and rows[0] > last
+        spans.append(rows[-1] - rows[0])
+        last = rows[-1]
+    assert near(image, SERIES_COLOURS[5]) == 0 and spans[0] > 1.8 * max(spans[1:])
+    assert render_chart(tmp_path / "two.png", keys, True, series[:2], panels=True)["height"] == 738
+    for more in ({"rebase": True}, {"ratio": (0, 1)}):
+        with pytest.raises(ChartError, match="without rebase and ratio"):
+            render_chart(tmp_path / "x.png", keys, True, series[:2], panels=True, **more)
+
+
 def test_rebasing_log_axis_and_gaps():
     values = np.array([np.nan, 4.0, 8.0, -2.0, 0.0, 16.0, np.inf])
     (_name, plain), = prepare([("x", values)], rebase=False, log=False)

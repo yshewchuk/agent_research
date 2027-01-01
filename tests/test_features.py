@@ -27,9 +27,9 @@ from tests.test_ledger_search import MadeUp, asking, ids
 from tests.test_stock_group_tool import instance
 from tests.test_strength_select import signal
 
-DETAILS, SHIFT, STRENGTH, FIGURE = FEATURES
-(HELD_UP,) = FINDER_FEATURES
-LINES = {DETAILS: True, SHIFT: True, STRENGTH: "strength", FIGURE: True}               # in research.yaml
+DETAILS, SHIFT, STRENGTH, FIGURE, MORE = FEATURES
+HELD_UP, _ = FINDER_FEATURES
+LINES = {DETAILS: True, SHIFT: True, STRENGTH: "strength", FIGURE: True, MORE: True}               # in research.yaml
 BY_ROLE = {"developer": FEATURES, "finder": FINDER_FEATURES}
 FIVE = dict(discovery_start="2024-01-02", signal_test_start="2024-01-10", strategy_test_start="2024-01-19")
 
@@ -256,8 +256,10 @@ def test_the_web_command_counts_the_sessions_of_each_draw(tmp_path, capsys):
             name: {"setting": BY_ROLE[role][name][not has], "chosen": "drawn", "share": share} for name, (has, share) in drew.items()}}}
 
     write(inst, run(1, backtest_details=(True, 0.5), strategy_signals=(False, 0.5)) | run(2, backtest_details=(True, 0.5))
-          | run(3, backtest_details=(False, 0.5), backtest_time_shift=(True, 1.0)) | run(4, "finder", held_up_shown=(True, 0.5)))
+          | run(3, backtest_details=(False, 0.5), backtest_time_shift=(True, 1.0), more_series=(False, 0.5))
+          | run(4, "finder", held_up_shown=(True, 0.5), more_series=(True, 0.5)))
     assert main(["agent", "web-access", "--instance", str(inst.path)]) == 0
     assert capsys.readouterr().out.splitlines()[-2:] == [
-        "Developer sessions that drew other features (docs/simulator.md): backtest_details 2 with, 1 without; strategy_signals 0 with, 1 without",
-        "Finder sessions that drew other features (docs/simulator.md): held_up_shown 1 with, 0 without"]
+        "Developer sessions that drew other features (docs/simulator.md): backtest_details 2 with, 1 without; strategy_signals 0 with, 1 without; "
+        "more_series 0 with, 1 without",
+        "Finder sessions that drew other features (docs/simulator.md): held_up_shown 1 with, 0 without; more_series 1 with, 0 without"]

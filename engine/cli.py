@@ -28,7 +28,8 @@ from .config import ENV_VAR, ConfigError, Instance, resolve_instance
 from .curated import FUNDS_SOURCES, build_curated, load_index, read_dataset
 from .evaluation import EvaluationError, calibrate_evaluator, calibration_text, evaluate_strategy
 from .gates.findings import NO_TESTS_LEFT, NOT_RELEASED
-from .ingest import cboe, orats, treasury
+from .ingest import auctions, cboe, orats, prices, stress, treasury
+from .ingest.daily_files import PublicFiles, SourceError
 from .ingest.eodhd import BASE_URL as EODHD_BASE_URL, KEEP_CALLS, EodhdClient, EodhdError
 from .ingest.eodhd_intraday import ingest_eodhd_intraday
 from .ingest.eodhd_sample import ingest_eodhd_sample, sample_settings
@@ -50,7 +51,7 @@ from .runnercheck import check_runner, format_report
 from .registered import add_parsers as add_registered_parsers
 from .runs import ROLES, RunError, end_run, list_runs, start_run
 from .series import SeriesError, catalogue as series_catalogue, series_settings
-from .sessions import EXCHANGE_TZ
+from .sessions import EXCHANGE_TZ, last_completed
 from .storage import OutsideLakeError, StorageError, open_storage
 from .tools import SOME_RUNS_ONLY, TOOL_NAMES, ToolError, call_tool
 from .upgrade import UpgradeError, apply_upgrade, format_report as format_upgrade_report, inspect_instance
@@ -101,6 +102,25 @@ def make_orats_client(inst: Instance) -> orats.OratsClient:
                           "Read ORATS's terms first: docs/series.md has the clauses on storage, keeping the data "
                           "after cancelling, and sharing")
     return orats.OratsClient(inst.secret("ORATS_API_KEY"), base_url=s.get("base_url") or orats.BASE_URL)
+
+
+def make_files_client(inst: Instance) -> PublicFiles:
+    return PublicFiles()
+
+
+DAILY_SOURCES = {m.SOURCE: m for m in (prices, auctions, stress)}
+
+
+def ingest_daily_source(inst: Instance, source: str, storage, cache: Cache, through: date, today: date) -> dict:
+    """Bring one of DAILY_SOURCES up to the session `through` (engine/ingest/daily_files.py)."""
+    settings = series_settings(inst)[source]
+    if source == auctions.SOURCE:
+        return auctions.ingest_auctions(make_files_client(inst), storage, cache, settings, through, today)
+    if source == stress.SOURCE:
+        return stress.ingest_stress(make_files_client(inst), storage, cache, settings, through, today)
+    if settings.get("download") is not True:
+        raise ConfigError("prices are not downloaded from EODHD until series.prices.download is true in config/data.yaml")
+    return prices.ingest_prices(_eodhd(inst)[0], storage, cache, prices.codes_of(settings), through, today)
 
 
 def market_days_start(inst: Instance) -> date:
@@ -184,6 +204,12 @@ def build_parser() -> argparse.ArgumentParser:
     o.add_argument("--to", metavar="DATE", help="last trade date wanted (default: yesterday, UTC)")
     o.add_argument("--refresh", action="store_true", help="ask again for every fund, as a new dated file")
     o.set_defaults(func=cmd_ingest_orats)
+    for name, about in (("prices", "currencies, gold and oil from EODHD, one call for each code"),
+                        ("auctions", "announced auctions of US Treasury notes and bonds"),
+                        ("stress", "the OFR Financial Stress Index and its parts")):
+        d = isub.add_parser(name, help=f"{about} (series: read, never held)")
+        _add_instance(d)
+        d.set_defaults(func=cmd_ingest_daily_source)
     e = isub.add_parser("eodhd-sample", help="a yearly sample of US stocks from EODHD, failed companies included")
     _add_instance(e)
     e.add_argument("--refetch-before", metavar="DATE",
@@ -585,6 +611,22 @@ def cmd_ingest_treasury(args) -> int:
     return 0
 
 
+def cmd_ingest_daily_source(args) -> int:
+    inst, now = resolve_instance(args.instance), datetime.now(timezone.utc)
+    through = last_completed(now)
+    try:
+        with inst.alone():                       # the daily update holds the instance itself and calls `ingest_daily_source`
+            s = ingest_daily_source(inst, args.what, open_storage(inst), Cache(inst), through, now.date())
+    except BlockingIOError:
+        raise SourceError("a daily update, a ledger copy or another ingest is at work for this instance; nothing was asked for. "
+                          "Run this again when it is done") from None
+    print(f"{args.what.capitalize()} up to the session of {through}: {s['downloaded_files']} raw files stored, {s['unchanged']} parts "
+          f"unchanged, {s['up_to_date']} up to date.")
+    if s["behind"]:
+        print(f"Not there yet, ask again later: {', '.join(s['behind'])}")
+    return 0
+
+
 def cmd_ingest_orats(args) -> int:
     inst = resolve_instance(args.instance)
     client = make_orats_client(inst)
@@ -672,8 +714,9 @@ def cmd_ingest_eodhd_intraday(args) -> int:
 
 def build_store(inst, storage, full=False):
     extended = _intraday_settings(inst).get("extended_hours", False)
-    return build_curated(storage, full=full, funds_source=funds_source(inst),
-                         extended_hours=extended, events=series_settings(inst)["events"])
+    settings = series_settings(inst)
+    return build_curated(storage, full=full, funds_source=funds_source(inst), extended_hours=extended,
+                         events=settings["events"], foreign_holidays=settings["foreign_holidays"])
 
 
 def cmd_build_curated(args) -> int:
@@ -1041,7 +1084,7 @@ def main(argv: list[str] | None = None) -> int:
         return int(args.func(args) or 0)
     except (ConfigError, InitError, RepoCheckError, StorageError, MassiveError, CacheLimitExceeded, RunnerError,
             RunError, LedgerError, ToolError, SetupError, AgentError, EvaluationError, YahooError, UpgradeError,
-            cboe.CboeError, orats.OratsError, treasury.TreasuryError, EodhdError, SeriesError, ValueError) as e:
+            cboe.CboeError, orats.OratsError, treasury.TreasuryError, EodhdError, SeriesError, SourceError, ValueError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
 

@@ -66,7 +66,7 @@ class Instance:
 
     @contextlib.contextmanager
     def alone(self) -> Iterator[None]:
-        """One daily update or ledger copy at a time; BlockingIOError when another is at work. The directory
+        """One daily update, ledger copy or ingest of daily series at a time; BlockingIOError when another is at work. The directory
         itself is locked: no lock file to create, remove or leave behind."""
         lock = os.open(self.path, os.O_RDONLY | os.O_DIRECTORY)
         try:

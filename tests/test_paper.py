@@ -18,6 +18,7 @@ from engine.sim.accounting import build_inputs, simulate
 from engine.sim.decisions import InProcessSource
 from tests.paperkit import (CASH, FIRST, FUNDS, HOLD, HOLDOUT, START, SWITCH, World, bars, closes_of, revised,
                             timeless)
+from tests.stores import made_up_entry
 from tests.synth import two_fund_market
 
 GROUP = '''def signal(data):
@@ -592,6 +593,27 @@ def test_a_series_whose_newest_value_is_not_there_yet(world):
     world.evening(d[2], series=until(d[2]))
     assert [n["kind"] for n in world.record(waits).notes] == ["problem"] and not world.record(goes).notes
     assert world.record(waits).days[1]["signals"]["sig-0001"] == (len(all_days) - 2) % 7
+
+
+def test_a_series_that_pauses_by_definition_waits_for_the_day_it_was_worked_out_for(world):
+    """It has a value for six sessions, then none for three: no gap is a delay, and only its catalogue entry says whether the
+    newest session has been looked at."""
+    world.signal('def signal(data):\n    return data.ref("COUNT").fillna(9) - 3\n')
+    sid = world.strategy(SWITCH)
+    d = days_from(9)
+    days = sessions_between(FIRST, d[-1])
+    values = pd.DataFrame([{"ticker": "COUNT", "date": day, "known_date": day, "value": 5.0 - i % 9} for i, day in enumerate(days) if i % 9 < 6])
+
+    def evening(day, worked_out):
+        entry = {**made_up_entry(values), "last_day": str(worked_out), "pauses": True}
+        return world.evening(day, series=values[values["date"] <= day], catalogue={"COUNT": entry})[0]
+
+    for before, day in zip([HOLDOUT, *d], d):
+        if day != d[0]:
+            assert f"no value for COUNT on {day} yet" in evening(day, before).text
+        assert evening(day, day).text == f"1 session added, through {day}"
+    assert len({day.isoformat() for day in d} - set(values["date"].astype(str))) == 3
+    assert not any(n["kind"] == "revision" for n in world.record(sid).notes)
 
 
 def test_a_series_several_days_behind_holds_back_only_the_newest_session(world):

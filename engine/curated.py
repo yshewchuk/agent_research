@@ -313,16 +313,17 @@ def _build_intraday(storage: Storage, index: dict, root: str, full: bool, extend
 
 
 def build_curated(storage: Storage, full: bool = False, root: str = CURATED_ROOT,
-                  funds_source: str = "massive", *, extended_hours: bool = False, events: bool = False) -> dict:
+                  funds_source: str = "massive", *, extended_hours: bool = False, events: bool = False,
+                  foreign_holidays: bool = False) -> dict:
     """Build every curated dataset from the raw zone. Datasets and months whose raw inputs
     are unchanged since the last build are left as they are, unless full=True.
 
     funds_source: where the fund datasets (bars_daily, splits, dividends) come from, "massive"
     or "yahoo" (`funds_source` in config/data.yaml). Whole-market days and five-minute bars always come from Massive.
 
-    events: also build the calendar and scheduled-event series (`series.events` in
-    config/data.yaml). The downloaded series (Cboe, ORATS, the Treasury) are built whenever the raw zone holds
-    them."""
+    events, foreign_holidays: also build the calendar and scheduled-event series, and the holidays of foreign
+    exchanges (the lines of those names under `series` in config/data.yaml). The downloaded series are built
+    whenever the raw zone holds them."""
     index = load_index(storage, root)
     if index.get("build_version") != BUILD_VERSION and index["files"]:
         full = True  # the transformation changed since these files were written
@@ -379,7 +380,7 @@ def build_curated(storage: Storage, full: bool = False, root: str = CURATED_ROOT
     built = _build_intraday(storage, index, root, full, extended_hours)
     if index.get("intraday"):
         report["bars_5m"] = built
-    built = build_series(storage, index, root, full, events, current)
+    built = build_series(storage, index, root, full, events, current, foreign_holidays)
     if built is not None:
         report["series_daily"] = built
     inputs = eodhd_stocks.inputs(storage)
@@ -414,20 +415,21 @@ def adjusted_closes(storage: Storage, index: dict, root: str) -> pd.DataFrame | 
     return pd.DataFrame({s: market.column(s, "close") for s in market.symbols}, index=pd.to_datetime(market.days).date)
 
 
-def build_series(storage: Storage, index: dict, root: str, full: bool, events: bool, current) -> int | None:
+def build_series(storage: Storage, index: dict, root: str, full: bool, events: bool, current, holidays: bool = False) -> int | None:
     """Build `series_daily` and the catalogue from every source the raw zone holds, and the event
-    series when `events` is on (they span the store's daily bars). Returns the number of files
-    written, or None when nothing changed. A store with no series has no such dataset at all."""
-    from .ingest import cboe, events as event_series, orats, orats_check, treasury
+    series when `events` is on, and those of foreign holidays when `holidays` is (they span the store's
+    daily bars). Returns the number of files written, or None when nothing changed. A store with no series has
+    no such dataset at all."""
+    from .ingest import auctions, cboe, events as event_series, foreign_holidays, orats, orats_check, prices, stress, treasury
 
-    span = _bars_span(index) if events else None
+    bars = _bars_span(index)
+    computed = [m for m, on in ((event_series, events), (foreign_holidays, holidays)) if on and bars]
     inputs = [f"cboe:{x}" for x in cboe.inputs(storage)] + [f"orats:{x}" for x in orats.inputs(storage)]
-    inputs += [f"treasury:{x}" for x in treasury.inputs(storage)]
+    inputs += [f"{m.SOURCE}:{x}" for m in (treasury, prices, auctions, stress) for x in m.inputs(storage)]
     if orats.inputs(storage):                     # its readings are checked against the funds' prices
-        prices = sorted({f"{e['dataset']}:{e['inputs_sha256']}" for e in index["files"] if e["dataset"] in PRICES})
-        inputs.append(f"orats_check:{orats_check.VERSION}:{','.join(prices)}")
-    if span:
-        inputs.append(f"events:{span[0]}:{span[1]}:{event_series.fingerprint()}")
+        funds = sorted({f"{e['dataset']}:{e['inputs_sha256']}" for e in index["files"] if e["dataset"] in PRICES})
+        inputs.append(f"orats_check:{orats_check.VERSION}:{','.join(funds)}")
+    inputs += [f"{m.SOURCE}:{bars[0]}:{bars[1]}:{m.fingerprint()}" for m in computed]
     had = any(e["dataset"] == "series_daily" for e in index["files"]) or "series" in index
     if not inputs:
         if had:                                   # the sources are gone: so are their series
@@ -443,13 +445,9 @@ def build_series(storage: Storage, index: dict, root: str, full: bool, events: b
         return None
     frames, catalogue = [], {}
     for frame, entries, _ in (cboe.curated(storage), orats.curated(storage, adjusted_closes(storage, index, root)),
-                              treasury.curated(storage)):
+                              *(m.curated(storage) for m in (treasury, prices, auctions, stress)),
+                              *((*m.build(*bars), None) for m in computed)):
         if frame is not None and len(frame):
-            frames.append(frame)
-        catalogue.update(entries)
-    if span:
-        frame, entries = event_series.build(*span)
-        if frame is not None:
             frames.append(frame)
         catalogue.update(entries)
     df = _concat(frames, "series_daily")

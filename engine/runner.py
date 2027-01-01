@@ -329,7 +329,11 @@ class JobData:
         `also`. A job is given no other series, so which ones a piece of code read is known from its
         text, or, in explore and chart, from what it asked for (engine/tools/exploring.py)."""
         named = series_named(code, self.series_names)
-        wanted = [name for name in self.series_names if name in named or name in also]
+        return self.reading([name for name in self.series_names if name in named or name in also])
+
+    def reading(self, wanted: list[str]) -> "JobData":
+        """The same tables, with only these of the series, in the order they have here."""
+        wanted = [name for name in self.series_names if name in wanted]
         if wanted == self.series_names:
             return self
         keep_codes = [i for i, name in enumerate(self.series_names) if name in wanted]

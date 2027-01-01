@@ -10,7 +10,7 @@ from . import cli, ledger_copies, paper, paper_page, registered, series
 from .cache import Cache
 from .config import ConfigError, Instance, resolve_instance
 from .curated import load_index
-from .ingest import cboe, eodhd_daily, intraday, market_days, orats, treasury, yahoo
+from .ingest import cboe, eodhd_daily, intraday, market_days, orats, prices, treasury, yahoo
 from .ingest.eodhd_sample import sample_settings
 from .ingest.funds import ingest_funds
 from .ingest.manifest import Manifest
@@ -134,6 +134,12 @@ class Daily:
             dates.extend(last.get(n) for n in names)
         self.coverage("Treasury", dates, downloaded, due)
 
+    def daily_source(self, source):
+        result = cli.ingest_daily_source(self.inst, source, self.storage, self.cache, self.end, self.today)
+        self.page.field(source.capitalize(), f"{_count(result['downloaded_files'], 'new file')}, through {result['through']}")
+        if result["behind"]:
+            self.attention.append(f"{source.capitalize()} behind")
+
     def has_stocks(self):
         try:
             self.inst.secret("EODHD_API_KEY")
@@ -160,7 +166,7 @@ class Daily:
         """The same plan for a preview and a download. Check each source independently."""
         if "intraday" in self.inst.data_settings:
             yield "Five-minute bars", self.minutes
-        asked = self.step("Series", lambda: series.wanted(self.inst)) or []
+        asked = self.step("Series", lambda: series.all_wanted(self.inst)) or []
         indices = [n for n in asked if n in cboe.INDICES]
         if "cboe" in asked:
             configured = self.step("Cboe", lambda: cli.cboe_indices(self.inst)) or []
@@ -177,6 +183,10 @@ class Daily:
         settings = self.step("ORATS", lambda: series.series_settings(self.inst))
         if settings and settings["orats"].get("download") is True:
             yield "ORATS", lambda: self.histories(orats, cli._tickers(self.inst, None), "ORATS")
+        for name, source in cli.DAILY_SOURCES.items():
+            if (settings and settings[name].get("download") is True if source is prices else
+                    name in asked or any(n.startswith(source.PREFIX) for n in asked)):
+                yield name.capitalize(), lambda name=name: self.daily_source(name)
         if self.step("Stocks", self.has_stocks):
             yield "Stocks", self.stocks
 
@@ -301,7 +311,7 @@ def run(inst: Instance, *, dry_run=False, clock=paper.now) -> int:
         update.step(SCORES, lambda: update.score_registered(clock))
         return update.finish()
     except BlockingIOError:
-        print("A daily update or a ledger copy is already running for this instance. Nothing changed.")
+        print("A daily update, a ledger copy or an ingest of daily series is already running for this instance. Nothing changed.")
         return 1
 
 
