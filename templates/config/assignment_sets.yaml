@@ -13,9 +13,9 @@
 #   leave_out     blocks that do not go together, a line for each: {job: return, funds: [us, intl]} never brings the
 #                 job `return` together with one of those two groups of funds
 # A block that speaks of something not every store has names it: {needs: orats, words: ...}. A factor can have `needs`
-# too, for all of its blocks. It is one of cboe, events, orats, treasury (series, docs/series.md), stock_groups, and
-# real_market: the kinds of funds and the dates, which a made-up market lacks. Where sessions are not offered it, the
-# block is left out of the round, and so is a factor without any block left.
+# too, for all of its blocks. It is one of cboe, events, orats, treasury, prices, auctions, foreign_holidays, stress (series,
+# docs/series.md), stock_groups, and real_market: the kinds of funds and the dates, which a made-up market lacks. Where
+# sessions are not offered it, the block is left out of the round, and so is a factor without any block left.
 #
 # Words may hold two marks, which are taken out before the agent reads the text. {needs_web}: the session always has web
 # access (docs/web-access.md), so the block needs real_market. {needs_record}: the session always sees earlier work.

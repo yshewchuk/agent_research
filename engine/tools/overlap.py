@@ -180,7 +180,7 @@ def _run(ctx, sid: str, inputs, local, settings) -> Days:
 
 def _folder(ctx: RunContext, settings: Mapping) -> Path:
     """The folder of this run's data, cap, account and engine, made when it is not there."""
-    data, digest = ctx.data, hashlib.sha256()
+    data, digest = ctx.whole_data, hashlib.sha256()
     for table in (data.bars, data.splits, data.dividends, data.series):
         for name in sorted(table):
             digest.update(name.encode() + np.ascontiguousarray(table[name]).tobytes())

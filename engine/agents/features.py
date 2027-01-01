@@ -51,6 +51,12 @@ def for_every_session(inst: Instance, store: str) -> dict:
     return {name: {"setting": FEATURES[name][share < 1]} for name, share in _on_a_page(inst, store).items()}
 
 
+def every_session_has(inst: Instance, role: str, store: str, name: str, settings: dict) -> bool:
+    """Whether every session of the role on the store has this feature: by its share where it is drawn, else by research.yaml."""
+    share = _shares(inst, role, store).get(name)
+    return name in settings if share is None else share == 1
+
+
 def may_draw_strength(inst: Instance, store: str) -> bool:
     """Whether some developer sessions on the store choose signals by strength, and others do not."""
     return 0 < _on_a_page(inst, store).get("strategy_signals", 0) < 1
@@ -63,9 +69,9 @@ def had(features: dict) -> dict[str, bool]:
 
 def counts(inst: Instance) -> Iterator[str]:
     """How many sessions drew each feature: a line for developers and one for finders, each from the first such session on."""
-    found = Counter((name, has) for run in Ledger(inst.ledger_dir).runs() if (about := run.get("features"))
+    found = Counter((run["role"], name, has) for run in Ledger(inst.ledger_dir).runs() if (about := run.get("features"))
                     for name, has in had(about).items() if 0 < about[name]["share"] < 1)
-    for who, known in (("Developer", FEATURES), ("Finder", FINDER_FEATURES)):
-        if of := [name for name in known if found[name, True] + found[name, False]]:
-            yield (f"{who} sessions that drew other features (docs/simulator.md): "
-                   + "; ".join(f"{name} {found[name, True]} with, {found[name, False]} without" for name in of))
+    for role, known in (("developer", FEATURES), ("finder", FINDER_FEATURES)):
+        if of := [name for name in known if found[role, name, True] + found[role, name, False]]:
+            yield (f"{role.capitalize()} sessions that drew other features (docs/simulator.md): "
+                   + "; ".join(f"{name} {found[role, name, True]} with, {found[role, name, False]} without" for name in of))

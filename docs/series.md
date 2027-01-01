@@ -4,7 +4,7 @@ A series is one number per day that is not a fund's bar: a volatility index, a f
 
 ## Turning series on
 
-1. In `config/data.yaml`, the section `series` says what is downloaded and built. `events: true` builds the scheduled events with the curated zone. The files of Cboe and the US Treasury need no credentials. The ORATS download is off until you turn it on (see [ORATS](#orats)).
+1. In `config/data.yaml`, the section `series` says what is downloaded and built. `events: true` builds the scheduled events with the curated zone. The public files (`cboe`, `treasury`, `auctions`, `stress`) need no credentials. The downloads of [ORATS](#orats) and of [prices](#currencies-gold-and-oil) are off until you turn them on.
 2. Download, build and check:
    ```sh
    uv run research ingest cboe
@@ -14,7 +14,15 @@ A series is one number per day that is not a fund's bar: a volatility index, a f
    ```
 3. In `config/universe.yaml`, `series` lists what a run may read, by name or by whole source: `series: [cboe, events]` or `series: [VIX, OPEX.TO]`. It is empty in the template, so an instance has no series until its owner lists some. Of a source's per-fund series, a run gets those of its own universe's funds.
 
-`list_universe` then shows a run the series it is offered. A long text that several of them share, such as when a source's values become known, is given once under `texts`, and each series names it (`"known": "text 1"`).
+### More series for a share of the sessions
+
+`more_series` in the same file is a second list, in the same form. Only runs with the setting `more_series` are offered it, and only they may ask `chart` for `panels`, which gives each series a panel and a value axis of its own. Set `more_series: true` in `config/research.yaml` for every run, or draw it for a share of the finder and of the developer sessions ([features](simulator.md#features-for-a-share-of-the-sessions)). The other sessions are told nothing of either.
+
+A registered signal that reads one of these series works everywhere all the same: in every developer session, in the checks, on paper and in the daily update. A run without the setting holds the series in its copy of the data for the code of such signals alone, and its record names them under `for_signals`. Code of its own that asks for one is refused, as for any series that is not offered. A source moved from `more_series` to `series` is there for everyone.
+
+### In a run
+
+`list_universe` shows a run the series it is offered. A long text that several of them share, such as when a source's values become known, is given once under `texts`, and each series names it (`"known": "text 1"`).
 
 ## One door
 
@@ -40,7 +48,7 @@ Write the name out in full in a signal. A job is given only the series its code 
 
 In `explore` and `chart` a name may also be put together from parts, such as a fund's symbol and an ending. The first run of the code then finds out which offered series it asks for: made-up numbers stand in for them, so that the code goes on to ask for the rest, and nothing it returns is used. The engine hands those series over and runs the code again. If it then asks for more (the made-up numbers may have stopped it early), a third and last run is given every series the run offers. It is one call and one trial, and the trial log records the series the code asked for or read, never those it was only offered.
 
-`explore`, `chart` and `test_signal` take code that reads series. `chart` also plots one directly: `{"series": [{"ref": "VIX"}]}`. A strategy's `decide` is given no series. It reaches one through a registered signal that reads it.
+`explore`, `chart` and `test_signal` take code that reads series. `chart` also plots one directly: `{"series": [{"ref": "VIX"}]}`, and with `"panels": true` under a fund's price ([where offered](#more-series-for-a-share-of-the-sessions)). A strategy's `decide` is given no series. It reaches one through a registered signal that reads it.
 
 **On five-minute bars** a daily value is there from the session after the one in which it became known, and holds for every bar of that session. A count of days to an event is therefore the one of the session before: `OPEX.TO` reads 1 on expiry day.
 
@@ -170,6 +178,44 @@ The Federal Reserve and Bureau of Labor Statistics days are a table in `engine/i
 
 One limit: the counts use the exchange calendar as it turned out, so an unscheduled closure shortens the counts before it by one day.
 
+### Foreign holidays
+
+On with `series.foreign_holidays: true`. Nothing is downloaded: the holidays are those of the package exchange_calendars. Seven exchanges, each with three series in trading days of the US exchange: `TOKYO_CLOSED`, `LONDON_CLOSED`, `FRANKFURT_CLOSED`, `HONG_KONG_CLOSED`, `SEOUL_CLOSED`, `TAIPEI_CLOSED`, `SAO_PAULO_CLOSED`.
+
+| Series | On each US session |
+|---|---|
+| `X_CLOSED.TO` | sessions to the next one on which that exchange is closed |
+| `X_CLOSED.SINCE` | sessions since the last one |
+| `X_CLOSED.LENGTH` | how many US sessions in a row that next closure lasts, or the one under way |
+
+Closures that came unannounced are left out of all three: typhoons in Hong Kong and Taipei, Tokyo's failed trading system of 2020-10-01 and London's closure for the Queen's funeral. The rule is that a closure the package keeps in a list of its own, outside its holiday rules, was not known, unless `engine/ingest/foreign_holidays.py` names it as planned. Two things remain. A holiday declared only weeks ahead, as Korea does at times and for elections, is counted down to from the start. And for a year whose list of closures around the New Year the package does not have yet, Taipei's rules stand in. Shanghai and Mumbai are left out, as the package knows their holidays only through 2026.
+
+### Treasury auctions
+
+`research ingest auctions` reads two public files of the Treasury: the [history of auctions](https://fiscaldata.treasury.gov/datasets/treasury-securities-auctions-data/) since 2006, which runs months behind, and the [tentative schedule](https://home.treasury.gov/policy-issues/financing-the-government/quarterly-refunding) for the half year ahead. `AUCTION.2Y`, `AUCTION.5Y`, `AUCTION.7Y`, `AUCTION.10Y` and `AUCTION.30Y` each have a `.TO` and a `.SINCE`, like the scheduled events. An issue that is reopened counts with its original maturity. Inflation-linked and floating-rate issues are left out.
+
+**Known from the announcement.** An auction is announced up to eight days before it is held, usually three to eight. `.TO` has a value only from the announcement to the auction, for the newest days too, although the schedule names them earlier. Everywhere else it is empty, and the data check expects that.
+
+**A hole at the start.** When the first schedule you download begins after the last auction in the history, the auctions in between are in neither file. `.SINCE` is then empty from there to the next auction on record, and `.TO` where a nearer auction may be missing. Both fill in once the history has caught up. Every schedule is kept, so this happens once, unless the download stops for months.
+
+### Financial stress
+
+`research ingest stress` downloads the [Financial Stress Index](https://www.financialresearch.gov/financial-stress-index/) of the US Office of Financial Research: `STRESS`, and four of the parts that add up to it, `STRESS.CREDIT`, `STRESS.FUNDING`, `STRESS.SAFE` and `STRESS.EM`. Its parts for shares and volatility are left out. Daily since 2000-01-03; 0 is the average level. The credit part is the nearest thing to credit spreads among the sources here.
+
+A day is published two business days later, so its value is read from the second session after it. Publication began on 2017-10-25, and the values before were calculated later, each from data up to its own day. A day keeps its value as first downloaded: of a later file only the new days are stored.
+
+### Currencies, gold and oil
+
+`research ingest prices` needs `EODHD_API_KEY` and `series.prices.download: true`. It asks for one daily history for each line of `series.prices.codes`, which maps a series' name to EODHD's code. Add a line to add a series; no code is needed. Each is an index that begins at 100 on its first day from 2000 on (before that EODHD's spot rates have gaps of months) and follows the daily changes of the adjusted close, so splits and payouts are no jumps, and a later adjustment changes no earlier value.
+
+| Series | What it is | Known |
+|---|---|---|
+| `DOLLAR`, `EURO`, `YEN`, `POUND`, `AUD`, `CAD`, `GOLD` | funds listed in the US, as stand-ins for what they hold: UUP, FXE, FXY, FXB, FXA, FXC, GLD | the same day, like a bar |
+| `OIL` | USO. It holds futures and replaces them as they run out, and over long spans it has lost against the oil price | the same day |
+| `USDCNY`, `USDKRW`, `USDMXN`, `USDBRL` | spot rates, how much one US dollar buys | the next session, as their day ends at another hour |
+
+**Impossible days are left out**, by a rule that sees only the days before: a US fund more than half above or a third below its last value, anything else a quarter above or a fifth below, unless the next day agrees with the new level. The catalogue names them under `left_out`. The bounds are wide so that real shocks stay (the won moved 10% in a day in October 2008). A wrong day within them cannot be told from a shock on the day itself, so it stays, and `research check-data` lists the days whose move of more than 4% was undone the next day. That is also why the dollar is a fund here: EODHD's own dollar index jumps 5.8% on 2008-12-15, which did not happen.
+
 ### ORATS
 
 Three series for each fund, from ORATS's [Data API](https://orats.com/docs/historical-data-api), `GET /datav2/hist/summaries` ("end of day SMV summary history"). One request returns a fund's whole history, which begins on 2007-01-03 for SPY. Field names are ORATS's own, from its [definitions](https://orats.com/docs/definitions).
@@ -198,8 +244,8 @@ To download, put your token in the instance's `.env` as `ORATS_API_KEY`, set `se
 
 ## The data check
 
-`research check-data` adds a section on series. A value known before the day it describes, or two values for one day, is a hard error. These are listed for you to explain: a gap of more than `quality.series_max_gap_days` days (7 in the template), a value outside the range the catalogue gives, and a series without a catalogue entry or an entry without values.
+`research check-data` adds a section on series. A value known before the day it describes, or two values for one day, is a hard error. These are listed for you to explain: a gap of more than `quality.series_max_gap_days` days (7 in the template), a value outside the range the catalogue gives, a large move in a [price series](#currencies-gold-and-oil) that the next day undid, and a series without a catalogue entry or an entry without values.
 
 ## Adding a source
 
-Write a module in `engine/ingest/` that stores the raw files with a manifest and has two functions: `inputs(storage)`, naming the raw files and their hashes, and `curated(storage)`, returning the rows, the catalogue entries and the inputs. Add it to `build_series` in `engine/curated.py`. Decide the known date first, and take the later day when in doubt. If the source revises its figures, store the figure as first released.
+Write a module in `engine/ingest/` that stores the raw files with a manifest and has two functions: `inputs(storage)`, naming the raw files and their hashes, and `curated(storage)`, returning the rows, the catalogue entries and the inputs. Add it to `build_series` in `engine/curated.py`. Name it in `SOURCES` in `engine/series.py`. `engine/ingest/daily_files.py` has what small sources share: a client for public files and the raw files of the new days. Decide the known date first, and take the later day when in doubt. If the source revises its figures, store the figure as first released.

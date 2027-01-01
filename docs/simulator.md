@@ -470,7 +470,7 @@ Both are in the trial's record too. `search_ledger` leaves `what_it_did` out of 
 ### Features for a share of the sessions
 
 The lines `backtest_details`, `backtest_time_shift`, [`strategy_signals`](ranking.md#choosing-signals-by-strength) and [`strength_shown`](ranking-strategies.md#the-figure-that-developers-see)
-of `config/research.yaml` hold for every developer run or for none, and [`held_up_shown`](ranking.md#what-finders-are-told-of-earlier-signals) for every finder run.
+of `config/research.yaml` hold for every developer run or for none, and [`held_up_shown`](ranking.md#what-finders-are-told-of-earlier-signals) for every finder run. [`more_series`](series.md#more-series-for-a-share-of-the-sessions) holds for both.
 `developer_features` and `finder_features` in `config/agents.yaml` give each to a share of the sessions instead, so that sessions with and without it can be compared later:
 
     developer_features:
@@ -478,8 +478,10 @@ of `config/research.yaml` hold for every developer run or for none, and [`held_u
       backtest_time_shift: 0.5
       strategy_signals: 0.5          # the share that chooses signals by strength
       strength_shown: 0.5
+      more_series: 0.5
     finder_features:
       held_up_shown: 0.5
+      more_series: 0.5
 
 - `research agent run` draws for each such session as it starts, each feature by itself, from 0 (none) to 1 (all). A feature that is named goes by its share,
   whatever `research.yaml` says; one that is not named stays as that file says. `least_strength` always comes from there.

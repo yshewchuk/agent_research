@@ -18,7 +18,7 @@ def purge_data(inst: Instance, storage: Storage, ledger_copies: bool = False) ->
         with inst.alone():                      # or a copy that is being made could lose its file and be noted as good
             return _purge(inst, storage, True)
     except BlockingIOError:
-        raise CopyError("a daily update or a ledger copy is at work for this instance; nothing was removed") from None
+        raise CopyError("a daily update, a ledger copy or an ingest is at work for this instance; nothing was removed") from None
 
 
 def _purge(inst: Instance, storage: Storage, ledger_copies: bool) -> dict[str, int]:

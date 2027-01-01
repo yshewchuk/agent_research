@@ -11,7 +11,10 @@ volatility, the trading days to the next option expiry. Every source comes in th
   its source, its first and last day, when its values become known and, where the publisher
   computed early values after the fact, the day publication began;
 - `series:` in config/universe.yaml, beside `non_traded`: the series a run of this instance may
-  read, as names (`VIX`) or whole sources (`cboe`, `events`, `orats`, `treasury`).
+  read, as names (`VIX`) or whole sources (SOURCES). `more_series:` beside it, in the same form, is
+  offered only to the runs that have the setting `more_series` (config/research.yaml, or drawn for a
+  share of the sessions: engine/agents/features.py). The others hold those series for the code of
+  registered signals alone (`for_signals` in the run's record) and are told nothing of them.
 
 Values from before publication began. Some publishers calculated early values afterwards, when
 they launched a series. Those values keep the same rule, so they can be used, although nobody
@@ -39,11 +42,14 @@ import re
 from datetime import date, timedelta
 
 DATASET = "series_daily"
+SOURCES = ("cboe", "events", "orats", "treasury", "prices", "auctions", "foreign_holidays", "stress")
+COMPUTED = ("events", "foreign_holidays")     # built with the curated zone, when their line in data.yaml says true
+MORE = "more_series"                          # the list in universe.yaml, and the setting of a run that is offered it
 # a series' name: capitals, digits, dot, dash and underscore, up to 24 characters. A source's
 # name is lower case, so the two cannot be confused in config/universe.yaml.
 NAME_RE = re.compile(r"^[A-Z0-9][A-Z0-9._\-]{0,23}\Z")
 SOURCE_RE = re.compile(r"^[a-z][a-z0-9_]{0,23}\Z")
-CATALOGUE_FIELDS = ("what", "unit", "source", "first_day", "last_day", "known", "published_from", "note", "fund")
+CATALOGUE_FIELDS = ("what", "unit", "source", "first_day", "last_day", "known", "published_from", "note", "fund", "pauses")
 SHOWN_FIELDS = ("what", "unit", "source", "first_day", "known", "published_from", "note")
 SLACK = {"days": 7, "day_numbers": 5}       # how far short of the block's end a series may stop
 
@@ -65,32 +71,38 @@ def check_name(name: str) -> str:
     return name
 
 
-def wanted(inst) -> list[str]:
-    """`series:` of config/universe.yaml: names and sources, as written. Absent or empty: none."""
+def wanted(inst, key: str = "series") -> list[str]:
+    """`series:` of config/universe.yaml, or `more_series:`: names and sources, as written. Absent or empty: none."""
     from .config import ConfigError
 
-    given = inst.load_config("universe").get("series") or []
+    given = inst.load_config("universe").get(key) or []
     if not isinstance(given, list) or not all(isinstance(x, str) for x in given):
-        raise ConfigError("universe.yaml: 'series' must be a list of series names or sources, e.g. [cboe, events]")
+        raise ConfigError(f"universe.yaml: '{key}' must be a list of series names or sources, e.g. [cboe, events]")
     bad = [x for x in given if not (NAME_RE.match(x) or SOURCE_RE.match(x))]
     if bad:
-        raise ConfigError(f"universe.yaml: 'series' holds {bad[0]!r}, which is neither a series name (capitals) "
+        raise ConfigError(f"universe.yaml: '{key}' holds {bad[0]!r}, which is neither a series name (capitals) "
                           "nor a source (lower case)")
     return list(dict.fromkeys(given))
 
 
+def all_wanted(inst) -> list[str]:
+    """What some run of this instance may read: `series` and then `more_series`."""
+    return list(dict.fromkeys([*wanted(inst), *wanted(inst, MORE)]))
+
+
 def series_settings(inst) -> dict:
-    """`series` of config/data.yaml, checked: {"events": bool, "cboe": {...}, "orats": {...}, "treasury": {...}}."""
+    """`series` of config/data.yaml, checked: {source: its section, or true or false for one of COMPUTED}."""
     from .config import ConfigError
 
     section = inst.data_settings.get("series") or {}
-    if not isinstance(section, dict) or any(not isinstance(section.get(k) or {}, dict)
-                                            for k in ("cboe", "orats", "treasury")):
-        raise ConfigError("config/data.yaml: series must hold `events`, and the sections `cboe`, `orats` and `treasury`")
-    if not isinstance(section.get("events", False), bool):
-        raise ConfigError("config/data.yaml: series.events must be true or false")
-    return {"events": section.get("events", False), "cboe": section.get("cboe") or {},
-            "orats": section.get("orats") or {}, "treasury": section.get("treasury") or {}}
+    sections = [s for s in SOURCES if s not in COMPUTED]
+    if not isinstance(section, dict) or any(not isinstance(section.get(k) or {}, dict) for k in sections):
+        raise ConfigError(f"config/data.yaml: series must hold {' and '.join(f'`{k}`' for k in COMPUTED)}, and the sections "
+                          + ", ".join(f"`{k}`" for k in sections))
+    for key in COMPUTED:
+        if not isinstance(section.get(key, False), bool):
+            raise ConfigError(f"config/data.yaml: series.{key} must be true or false")
+    return {k: section.get(k, False) if k in COMPUTED else section.get(k) or {} for k in SOURCES}
 
 
 def catalogue(index: dict) -> dict[str, dict]:
@@ -100,14 +112,17 @@ def catalogue(index: dict) -> dict[str, dict]:
 
 
 def entry(what: str, unit: str, source: str, first_day, last_day, known: str = SAME_DAY, published_from=None,
-          note: str | None = None, fund: str | None = None) -> dict:
-    """One catalogue entry. Days are 'YYYY-MM-DD', or day numbers in a made-up store."""
+          note: str | None = None, fund: str | None = None, pauses: bool = False) -> dict:
+    """One catalogue entry. Days are 'YYYY-MM-DD', or day numbers in a made-up store. `pauses`: the series has no value on
+    many sessions, as its definition says, so a gap is no fault; `last_day` is then the last day it was worked out for."""
     out = {"what": what, "unit": unit, "source": source, "first_day": _text(first_day), "last_day": _text(last_day),
            "known": known, "published_from": None if published_from is None else _text(published_from)}
     if note:
         out["note"] = note
     if fund:
         out["fund"] = fund
+    if pauses:
+        out["pauses"] = True
     return out
 
 
@@ -199,5 +214,5 @@ def names_in_store(inst, storage, store: str) -> list[str] | None:
     from .workingcopy import STORE_ROOTS
 
     found = catalogue(load_index(storage, STORE_ROOTS[store]))
-    asked = wanted(inst) if store == "curated" else None
+    asked = all_wanted(inst) if store == "curated" else None
     return candidates(found, asked, inst.all_tickers)[0]

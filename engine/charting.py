@@ -2,8 +2,10 @@
 
 One picture, light background, up to six series on ONE value axis. Series of different size
 are made comparable by rebasing them to 100, never by a second axis; a ratio of two series
-gets its own panel underneath. Colours are a fixed, ordered set chosen to stay apart for
-colour-blind readers; every line is also named at its right-hand end, so a series is never
+gets its own panel underneath. With `panels` every series has a panel and a value axis of its
+own, one below the other over the same days, for series that no common scale could show
+together. Colours are a fixed, ordered set chosen to stay apart for colour-blind readers; every
+line is also named at its right-hand end, or above its own panel, so a series is never
 identified by colour alone.
 """
 from __future__ import annotations
@@ -20,6 +22,9 @@ WIDTH_IN, HEIGHT_IN, RATIO_PANEL_IN = 10.0, 5.6, 2.0
 # fixed order; a series keeps its colour whatever else is on the chart
 SERIES_COLOURS = ("#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17")
 SURFACE, INK, INK_SECONDARY, GRID, AXIS = "#ffffff", "#191919", "#666666", "#e7e7e7", "#c2c2c2"
+# with `panels`, in inches: the first panel, each of the others, the gap above those (it holds their name), and the
+# margins. Six series make a picture 1,554 pixels high: below 1,568, above which a picture may be shrunk for a model
+FIRST_IN, PANEL_IN, GAP_IN, TOP_IN, BOTTOM_IN = 3.2, 1.4, 0.3, 0.75, 0.5
 PX = 72.0 / DPI          # one pixel, in points
 
 
@@ -164,14 +169,15 @@ def load_matplotlib() -> None:
 
 def render_chart(path: str | Path, keys: np.ndarray, calendar: bool, series: list[tuple[str, np.ndarray]],
                  rebase: bool = False, log: bool = False, ratio: tuple[int, int] | None = None,
-                 title: str | None = None, minutes: bool = False) -> dict:
+                 title: str | None = None, minutes: bool = False, panels: bool = False) -> dict:
     """Draw the series against their days and write a PNG. Returns {"width", "height"} in pixels.
 
     keys: one day key per bar (days since 1970-01-01 when `calendar`, else the store's day
     numbers). series: (name, one value per bar). ratio: positions of two series; their ratio
     (first over second, from the values as given, before rebasing) is drawn in a panel below.
     minutes: the keys are five-minute bar ends in minutes since 1970-01-01 (New York time); the
-    x axis is then labelled as such.
+    x axis is then labelled as such. panels: each series in a panel of its own, without `rebase` and `ratio`; `log` holds
+    for the panels whose values are all positive.
     """
     import matplotlib
     matplotlib.use("Agg", force=False)
@@ -185,26 +191,39 @@ def render_chart(path: str | Path, keys: np.ndarray, calendar: bool, series: lis
     keys = np.asarray(keys, dtype=np.int64)
     if any(len(v) != len(keys) for _n, v in series):
         raise ChartError("every series needs one value per bar")
-    drawn = prepare(series, rebase, log)
+    if panels and (rebase or ratio):
+        raise ChartError("panels go without rebase and ratio")
+    drawn = prepare(series, rebase, log and not panels)
     if not any(np.isfinite(v).any() for _n, v in drawn):
         raise ChartError("there is nothing to plot: no series has a usable value"
                          + (" (a log axis shows only positive values)" if log else ""))
     x = keys.astype("datetime64[m]") if minutes else keys.astype("datetime64[D]") if calendar else keys
 
-    height = HEIGHT_IN + (RATIO_PANEL_IN if ratio else 0.0)
+    height = (TOP_IN + FIRST_IN + (len(drawn) - 1) * (GAP_IN + PANEL_IN) + BOTTOM_IN if panels else
+              HEIGHT_IN + (RATIO_PANEL_IN if ratio else 0.0))
     fig = Figure(figsize=(WIDTH_IN, height), dpi=DPI, facecolor=SURFACE)
     FigureCanvasAgg(fig)
-    if ratio:
-        grid = fig.add_gridspec(2, 1, height_ratios=[HEIGHT_IN - 1.2, RATIO_PANEL_IN], hspace=0.16)
-        ax = fig.add_subplot(grid[0])
-        ax_ratio = fig.add_subplot(grid[1], sharex=ax)
+    ax_ratio = None
+    if panels:
+        axes, top = [], height - TOP_IN
+        for i in range(len(drawn)):
+            tall = PANEL_IN if i else FIRST_IN
+            axes.append(fig.add_axes((0.075, (top - tall) / height, 0.9, tall / height), sharex=axes[0] if i else None))
+            top -= tall + GAP_IN
     else:
-        ax, ax_ratio = fig.add_subplot(111), None
-    fig.subplots_adjust(left=0.075, right=0.80, top=0.90 if ratio else 0.87, bottom=0.085 if ratio else 0.11)
+        if ratio:
+            grid = fig.add_gridspec(2, 1, height_ratios=[HEIGHT_IN - 1.2, RATIO_PANEL_IN], hspace=0.16)
+            ax = fig.add_subplot(grid[0])
+            ax_ratio = fig.add_subplot(grid[1], sharex=ax)
+        else:
+            ax = fig.add_subplot(111)
+        fig.subplots_adjust(left=0.075, right=0.80, top=0.90 if ratio else 0.87, bottom=0.085 if ratio else 0.11)
+        axes = [ax] * len(drawn)
 
-    _style_axis(ax, calendar)
     ends = []
-    for i, (name, v) in enumerate(drawn):
+    for i, (ax, (name, v)) in enumerate(zip(axes, drawn)):
+        if panels or not i:
+            _style_axis(ax, calendar)
         colour = SERIES_COLOURS[i]
         ax.plot(x, v, color=colour, linewidth=2 * PX, solid_joinstyle="round", solid_capstyle="round", zorder=3)
         finite = np.flatnonzero(np.isfinite(v))
@@ -213,14 +232,22 @@ def render_chart(path: str | Path, keys: np.ndarray, calendar: bool, series: lis
             ax.plot([x[last]], [v[last]], marker="o", markersize=8 * PX, markerfacecolor=colour,
                     markeredgecolor=SURFACE, markeredgewidth=2 * PX, linestyle="none", zorder=4)
             ends.append((float(v[last]), name, colour))
-    _value_axis(ax, [v for _n, v in drawn], log)
-    unit = []
-    if rebase:
-        unit.append("each series rebased to 100 at its first value")
-    if log:
-        unit.append("log scale")
-    if unit:
-        ax.set_ylabel(", ".join(unit), color=INK_SECONDARY, fontsize=9)
+        if panels:
+            logged = log and len(finite) > 0 and bool((v[finite] > 0).all())
+            _value_axis(ax, [v], logged, bins=4 if i else 7)
+            note = " (log scale)" if logged else "" if len(finite) else " (no values)"
+            ax.set_title(name + note, loc="left", color=INK, fontsize=9, pad=4, parse_math=False)
+            if ax is not axes[-1]:
+                ax.tick_params(axis="x", labelbottom=False, length=0)
+    if not panels:
+        _value_axis(ax, [v for _n, v in drawn], log)
+        unit = []
+        if rebase:
+            unit.append("each series rebased to 100 at its first value")
+        if log:
+            unit.append("log scale")
+        if unit:
+            ax.set_ylabel(", ".join(unit), color=INK_SECONDARY, fontsize=9)
 
     bottom = ax_ratio if ax_ratio is not None else ax
     if ax_ratio is not None:
@@ -247,11 +274,12 @@ def render_chart(path: str | Path, keys: np.ndarray, calendar: bool, series: lis
         bottom.xaxis.set_major_formatter(ScalarFormatter(useOffset=False))
         bottom.set_xlabel("day number", color=INK_SECONDARY, fontsize=9)
 
-    heading = _plain(title) if title else (drawn[0][0] if len(drawn) == 1 else "")
+    heading = _plain(title) if title else (drawn[0][0] if len(drawn) == 1 and not panels else "")
     if heading:
-        fig.text(0.075, 0.955, heading, color=INK, fontsize=12, fontweight="bold", ha="left", va="center",
-                 parse_math=False)
-    _end_labels(fig, ax, ends)
+        fig.text(0.075, 1 - 0.3 / height if panels else 0.955, heading, color=INK, fontsize=12, fontweight="bold",
+                 ha="left", va="center", parse_math=False)
+    if not panels:                          # there each panel has its name above it
+        _end_labels(fig, ax, ends)
 
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)

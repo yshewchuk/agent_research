@@ -7,8 +7,10 @@ data. Each is a job in the sandbox, and from one session to the next only the fe
 A kept value is used only where a new job is bound to give the same. It lies under checksums of everything the job is
 given and run with: a folder for what the signals of a session share (`_shared`), and a file for what is the signal's
 own (`_own`). When any of it changes, so does the name, and nothing is found under it. The run's cap is part of it, and
-so is every number of the data behind it, so two caps never share a value. A file begins with a checksum of its name and
-its content: one that is damaged, or lies where it does not belong, is worked out again.
+so is every number of the data behind it, so two caps never share a value. Of the series (engine/series.py) a name covers
+those that the signal's code names, as a job is given no other. So sessions that are offered different series share the
+values, and a new source has nothing worked out again. A file begins with a checksum of its name and its content: one
+that is damaged, or lies where it does not belong, is worked out again.
 
 A signal whose code fails is not kept, so the next session tries it again. Nor is one that reads the clock or draws
 random numbers (`_repeats`): another day may give it other values.
@@ -59,6 +61,7 @@ GROUPS_FOLDER = "stock_group_series"
 # times (`Cache.check`), so many more would be felt there
 GROUPS_LIMIT = 100 * 1024 * 1024
 GROUPS_SHARE = 0.1        # and no more than this share of `cache_limit_mb`, where that is less
+SERIES = ("series", "series_names")     # of JobData: each signal is given its own (`_own`)
 SEAL = 32                 # bytes of the checksum a file begins with
 VARIES = {"now", "today", "utcnow", "random", "sample", "samples"}     # how allowed code reaches the clock or chance
 # the engine's code between the tables and the sandbox, by content. Read once, like the rest of the code
@@ -97,7 +100,7 @@ class KeptValues:
     def _work_out(self, card, group, code) -> np.ndarray | None:
         ctx = self._ctx
         try:
-            data = ctx.signal_data(card)
+            data = ctx.signal_data(card, ctx.whole_data)
         except GroupError:
             return None
         run = ctx.runner.run("signal", code, data, tag=ctx.run_id, group=group)
@@ -109,6 +112,9 @@ class KeptValues:
         if self._folder is None or not _repeats(code):
             return None
         own = {"code": sha256_hex(code.encode()), "group": group}
+        given = self._ctx.whole_data.naming(code)
+        if given.series_names:
+            own["series"] = checksum(given, SERIES)
         if definitions := card.get("stock_groups"):
             if self._stock_files is None:
                 return None
@@ -321,17 +327,18 @@ def _repeats(code: str) -> bool:
 # ---------- what the values of every signal of a run rest on ----------
 
 def _shared(ctx: RunContext, sandbox: list) -> dict:
-    return {"store": ctx.store, "cap": ctx.cap, "data": checksum(ctx.data),
+    parts = [name for name in vars(ctx.whole_data) if name not in SERIES]
+    return {"store": ctx.store, "cap": ctx.cap, "data": checksum(ctx.whole_data, parts),
             "sandbox": sandbox, "limits": ctx.runner.config.limits.as_dict(),
             "engine": ENGINE, "machine": _machine()}
 
 
-def checksum(data: JobData) -> str:
-    """Of all that a job can be given: every column of every table, and everything else JobData holds (the funds, the
-    kind of store, the names of the series, ...). What JobData gains later is in it without a change here."""
+def checksum(data: JobData, parts=None) -> str:
+    """Of all that a job can be given, or of these `parts`: every column of every table, and everything else JobData holds
+    (the funds, the kind of store, the names of the series, ...). What JobData gains later is in it without a change here."""
     digest = hashlib.sha256()
     for name, held in sorted(vars(data).items()):
-        if name == "_market":                     # worked out from the rest
+        if name == "_market" or parts is not None and name not in parts:       # the market is worked out from the rest
             continue
         if not isinstance(held, Mapping):
             digest.update(canonical_json([name, held]))
