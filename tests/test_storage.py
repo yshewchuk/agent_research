@@ -7,7 +7,7 @@ from botocore.exceptions import ClientError, EndpointConnectionError
 from moto import mock_aws
 
 from engine.storage import ChecksumMismatch, LocalStorage, OutsideLakeError, S3Storage, Unreachable, build_s3_client, s3
-from tests.remote_lake import BUCKET, FOLDER, Remote
+from tests.remote_lake import BUCKET, FOLDER, Clock, Remote
 
 BAD_KEYS = ["../x", "a/../../x", "/etc/passwd", "a//b", "./a", "", "a\\b", "..", "a/./b"]
 
@@ -217,20 +217,6 @@ def test_sts_does_not_use_the_s3_endpoint(monkeypatch):
         build_s3_client({"region": "us-east-1", "role_arn": "arn:aws:iam::" + "123456789012" + ":role/r",
                          "endpoint_url": "https://s3.example.invalid"}, "k", "s")
     assert seen["sts"] is None
-
-
-class Clock:
-    """Time that passes only while somebody waits."""
-
-    def __init__(self):
-        self.now, self.waits = 0.0, []
-
-    def monotonic(self):
-        return self.now
-
-    def sleep(self, seconds):
-        self.waits.append(seconds)
-        self.now += seconds
 
 
 @pytest.fixture

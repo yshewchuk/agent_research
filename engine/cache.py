@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import os
 import shutil
 import threading
@@ -10,6 +11,9 @@ from pathlib import Path
 
 from .config import Instance
 from .storage import Storage
+
+
+STOCK_FILES = "stock_files"            # has a limit of its own, and is no part of the cache's (engine/stock_files.py)
 
 
 class CacheLimitExceeded(Exception):
@@ -32,6 +36,17 @@ def dir_size(path: Path) -> int:
     return total
 
 
+@contextlib.contextmanager
+def held(folder: Path):
+    """Hold the folder's lock."""
+    fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
 class Cache:
     def __init__(self, inst: Instance):
         self.dir = inst.cache_dir
@@ -40,7 +55,7 @@ class Cache:
         self._lock = threading.Lock()
 
     def size(self) -> int:
-        return dir_size(self.dir)
+        return dir_size(self.dir) - dir_size(self.dir / STOCK_FILES)
 
     def check(self, extra: int = 0) -> None:
         if self.size() + extra > self.limit:

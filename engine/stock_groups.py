@@ -15,13 +15,13 @@ import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
-from .curated import load_index_document
 from .lookahead import DEFAULT_BANDS, choose_cutoffs, test_bands
 from .runner import JobData
 from .sandbox.stock_groups import SCORES, Program
+from .stock_files import index_of, read_year
 from .stock_table import DATASET
 from .stops import is_limit, stopped
-from .storage import Storage
+from .storage import Storage, Unreachable
 from .util import canonical_json, sha256_hex
 
 
@@ -119,10 +119,7 @@ class Panels:
             entry = entries.get(f"year={year}")
             if entry is None:
                 continue
-            raw = self.storage.get(entry["key"])
-            if sha256_hex(raw) != entry["sha256"]:
-                raise ValueError("the stock table changed")
-            current = pq.ParquetFile(pa.BufferReader(raw))
+            current = pq.ParquetFile(pa.BufferReader(read_year(self.storage, entry)))
             history.append((end, current))
             rows = _read(current, fields, self.keys[start:end])
             if rows is None:
@@ -155,9 +152,7 @@ def compute(storage, index_sha256, runner, tag, keys, definition, bands):
         if "stocks" in definition:
             daily, last, screen = _of_a_score().daily_return(storage, index_sha256, runner, tag, keys, definition, bands)
             return daily, 0, last, screen
-        index, digest = load_index_document(storage)
-        if digest != index_sha256:
-            raise GroupError()
+        index = index_of(storage, index_sha256)
         if definition["minimum"] < 2:
             raise GroupError()
         program = Program(definition["code"], definition["combine"])
@@ -169,6 +164,8 @@ def compute(storage, index_sha256, runner, tag, keys, definition, bands):
         if not result.ok or panels.last is None:
             raise GroupError(result.error["type"] if is_limit(result.error) else None)
         return result.arrays["daily"], panels.flagged, panels.last, {"seed": seed, "cutoffs": cuts}
+    except Unreachable:
+        raise
     except Exception as exc:
         raise GroupError(stopped(exc)) from None
 

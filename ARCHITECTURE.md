@@ -202,7 +202,7 @@ The research engine is the fixed core of the system: the data stores, the runner
 - **Quality checks at ingestion.** Gaps, outliers and corporate actions are checked, and each build has a version that is recorded on every result.
 - **Builds are repeatable.** The same raw files give the same curated files.
 - **Ingest early.** The Massive plan covers a rolling ten years, so the oldest day of history is lost for each day ingestion is delayed.
-- **Local disk is a cache.** It has a size limit and is never the only copy.
+- **Local disk is a cache.** It has a size limit and is never the only copy. The files of the daily stock table are kept there after the first fetch, with [a limit of their own](docs/stock-table.md#the-copy-on-this-machine).
 - **Its own folder.** The lake uses one folder in the bucket. The engine's credentials are limited to that folder, so it cannot read or delete anything else stored there.
 - **Ledger backup.** `research daily` makes a copy of the ledger in the same bucket, checked by reading it back ([how](docs/ledger-copies.md)). It holds measurements and not data rows.
 

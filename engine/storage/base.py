@@ -62,6 +62,8 @@ class Storage(ABC):
     """Guarded storage. Subclasses implement the underscore methods, which only ever
     receive keys that have passed the guard."""
 
+    kept = None        # of a remote one: the stock table's files that this machine keeps (engine/stock_files.py)
+
     # --- public, guarded API ---
     def put(self, key: str, data: bytes) -> str:
         """Write and verify by checksum. Returns the sha256 hex digest."""

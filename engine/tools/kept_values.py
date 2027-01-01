@@ -17,7 +17,7 @@ random numbers (`_repeats`): another day may give it other values.
 
 The daily series of a stock group is kept in the same way, a file each, because every call that reads one would work
 it out from the stock table again. Its name covers what it rests on (`KeptGroups._name`), and before one is used the
-year files behind it are compared with their checksums (`Storage.holds`), as working it out does. The file holds one number a
+year files behind it are compared with their checksums (`year_holds` in engine/stock_files.py), as working it out does. The file holds one number a
 day and nothing about a single stock. A series is there only once `compute` in engine/stock_groups.py has worked it
 out, with its look-ahead check, or `rank_stocks`, with the same: it keeps the daily returns of the best stocks by its
 score. The tool `stock_group` itself never uses one: each of its calls is a trial with a check of its own. Nor do
@@ -33,7 +33,6 @@ from __future__ import annotations
 
 import ast
 import contextlib
-import fcntl
 import functools
 import hashlib
 import io
@@ -49,13 +48,14 @@ import pyarrow as pa
 from .. import runtimes
 from .. import stock_ranking as measuring
 from ..cache import dir_size
-from ..curated import load_index_document
+from ..cache import held as _held
 from ..runner import ENGINE_SIDE, SANDBOX_FILES, JobData, RunnerError, _contents
 from ..runner_setup import SetupError
 from ..runs import RunContext
+from ..stock_files import index_of, year_holds
 from ..stock_groups import GroupError
 from ..stock_table import DATASET as STOCKS
-from ..storage import Storage, open_storage
+from ..storage import Storage, Unreachable, open_storage
 from ..util import canonical_json, sha256_hex
 
 FOLDER = "signal_values"
@@ -135,6 +135,8 @@ class KeptValues:
         numbers then cannot be worked out, and a kept value would hide that."""
         try:
             files = _year_files(self._ctx, open_storage(self._ctx.inst))
+        except Unreachable:
+            raise
         except Exception:  # noqa: BLE001 - whatever is wrong with the store, as in engine/stock_groups.py
             return None
         last = f"year={str(self._ctx.cap)[:4]}"
@@ -181,7 +183,7 @@ class KeptGroups:
         self._rests_on: dict | None = None        # None: nothing is kept, and everything is worked out
         if ctx.role not in ("finder", "developer"):
             return
-        with contextlib.suppress(Exception):      # whatever is wrong, working the series out says so, as without a cache
+        try:
             self._storage = open_storage(ctx.inst)
             files = _year_files(ctx, self._storage)
             if files is None:
@@ -195,6 +197,10 @@ class KeptGroups:
                 "stocks": sorted([f["partition"], f["sha256"]] for f in self._files),
                 "lookahead_bands": ctx.settings["lookahead_bands"], "engine": [ENGINE, GROUPS_ENGINE],
                 "sandbox": self._sandbox, "limits": ctx.runner.config.limits.as_dict(), "machine": _machine()}
+        except Unreachable:
+            raise
+        except Exception:  # noqa: BLE001 - whatever is wrong, working the series out says so, as without a cache
+            pass
 
     def read(self, definition: dict) -> np.ndarray | None:
         """The group's number for each day, or None when it has to be worked out."""
@@ -233,7 +239,9 @@ class KeptGroups:
         """Whether the year files are what the index says, which working a series out would find too. Looked at once for
         all the groups that are read together."""
         try:
-            return all(self._storage.holds(f["key"], f["sha256"]) for f in self._files)
+            return all(year_holds(self._storage, f) for f in self._files)
+        except Unreachable:
+            raise
         except Exception:  # noqa: BLE001 - a file that cannot be read stops the working out too
             return False
 
@@ -268,8 +276,9 @@ class KeptOrders(KeptGroups):
 def _year_files(ctx: RunContext, storage: Storage) -> list[dict] | None:
     """What the store's index says of every year of the stock table, or None when it is not the index the run
     started with."""
-    index, digest = load_index_document(storage)
-    if digest != ctx.record["measured_with"]["store_index_sha256"]:
+    try:
+        index = index_of(storage, ctx.record["measured_with"]["store_index_sha256"])
+    except ValueError:
         return None
     return [e for e in index["files"] if e["dataset"] == STOCKS]
 
@@ -312,17 +321,6 @@ def _write_sealed(file: Path, content: bytes) -> None:
     except OSError:
         with contextlib.suppress(OSError):
             part.unlink()
-
-
-@contextlib.contextmanager
-def _held(folder: Path):
-    """Hold the folder's lock."""
-    fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        yield
-    finally:
-        os.close(fd)
 
 
 def _repeats(code: str) -> bool:

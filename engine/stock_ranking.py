@@ -25,15 +25,16 @@ import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
-from .curated import load_index_document
 from .groups import _mean, daily_correlations, daily_terms, date_range
 from .lookahead import choose_cutoffs, test_bands
 from .measure import BOOTSTRAP_SAMPLES, BOOTSTRAP_SEED, MIN_BLOCK, MIN_PERIOD_BARS, _sign, period_labels, windows_apart
 from .sandbox.later import centred_ranks
 from .sandbox.stock_groups import SCORES, Program
+from .stock_files import index_of, read_year
 from .stock_groups import GroupError, Panels
 from .stock_table import DATASET
 from .stops import is_limit, stopped
+from .storage import Unreachable
 from .util import canonical_json, sha256_hex
 
 KINDS = ("return", "volatility", "volume")
@@ -84,7 +85,7 @@ def check_rules(given) -> dict:
 def available(storage, index: dict, cap: str) -> bool:
     """Whether the stock table reaches back before this day and was built with dividends."""
     files = [e for e in index["files"] if e["dataset"] == DATASET and e["date_min"] <= cap and e["rows"]]
-    return bool(files) and "dividend" in pq.read_schema(pa.BufferReader(storage.get(max(files, key=lambda e: e["partition"])["key"]))).names
+    return bool(files) and "dividend" in pq.read_schema(pa.BufferReader(read_year(storage, max(files, key=lambda e: e["partition"])))).names
 
 
 def spec(outcome: str) -> tuple[str, int]:
@@ -118,9 +119,7 @@ def compute_scores(storage, index_sha256, runner, tag, keys, code, edges) -> tup
     """Run select and score over these sessions, and the record of their look-ahead check, whose cut-offs are drawn from
     the bands between `edges` (engine/lookahead.py). Raises GroupError, which quotes nothing."""
     try:
-        index, digest = load_index_document(storage)
-        if digest != index_sha256:
-            raise GroupError()
+        index = index_of(storage, index_sha256)
         panels = Panels(storage, index, keys, Program(code, SCORES))
         seed = secrets.randbits(63)
         cuts = choose_cutoffs(len(keys), seed, edges)
@@ -135,6 +134,8 @@ def compute_scores(storage, index_sha256, runner, tag, keys, code, edges) -> tup
         if np.isinf(values).any() or np.isfinite(values[~holds]).any():
             raise GroupError()
         return Scores(keys, values, panels.columns, panels.last), {"seed": seed, "cutoffs": cuts}
+    except Unreachable:
+        raise
     except Exception as exc:
         raise GroupError(stopped(exc)) from None
 
@@ -153,9 +154,7 @@ class _Years:
         entry = self.entries.get(year)
         if entry is None:
             return None
-        raw = self.storage.get(entry["key"])
-        if sha256_hex(raw) != entry["sha256"]:
-            raise ValueError("the stock table changed")
+        raw = read_year(self.storage, entry)
         days, wanted, batches = pa.array(self.keys.astype("datetime64[D]")), pa.array(self.ids), []
         for batch in pq.ParquetFile(pa.BufferReader(raw)).iter_batches(columns=list(COLUMNS), use_threads=False):
             batches.append(batch.filter(pc.and_(pc.is_in(batch["stock_id"], wanted), pc.is_in(batch["date"], days))))
@@ -424,7 +423,7 @@ def series_name(definition: dict) -> str:
 def daily_return(storage, index_sha256, runner, tag, keys, definition, bands) -> tuple[np.ndarray, int | None, dict]:
     """(one series worked out again from its definition, the last day with a stock on it, the record of its look-ahead check)."""
     scores, screen = compute_scores(storage, index_sha256, runner, tag, keys, definition["code"], test_bands(bands))
-    index, h = load_index_document(storage)[0], definition["sessions_held"]
+    index, h = index_of(storage, index_sha256), definition["sessions_held"]
     daily = DailyReturns(len(keys), [h], definition["rules"])
     for start, _, _, score, block, part in _blocks(storage, index, scores, definition["rules"], h):
         daily.add(block, start, score, part)
@@ -522,9 +521,7 @@ def measure(storage, index_sha256, scores: Scores, outcomes, rules, labels, cale
             seed: int = BOOTSTRAP_SEED, samples: int = BOOTSTRAP_SAMPLES, daily: DailyReturns | None = None) -> dict[str, dict]:
     """{outcome: its figures} for the days from `first` on. `when`: one value per session, 1 for the days that count, 0 for
     the others; a day without a value is in neither. `daily` is filled on the way, from the days of the same years."""
-    index, digest = load_index_document(storage)
-    if digest != index_sha256:
-        raise ValueError("the store changed")
+    index = index_of(storage, index_sha256)
     n, longest = len(scores.keys), max(spec(o)[1] for o in outcomes)
     days = {o: _Days(n, spec(o)[0] == "return") for o in outcomes}
     for start, end, ids, score, block, part in _blocks(storage, index, scores, rules, longest, first):

@@ -299,7 +299,12 @@ def test_what_is_a_signals_own_has_a_file_of_its_own(tmp_path, monkeypatch):
     monkeypatch.setattr(kept_values, "open_storage", lambda _inst: None)
 
     def name(card=None, group=None, code=ROC, index=index, digest="index", **changes):
-        monkeypatch.setattr(kept_values, "load_index_document", lambda _storage: (index, digest))
+        def index_of(_storage, sha256):
+            if sha256 != digest:
+                raise ValueError("the store changed")
+            return index
+
+        monkeypatch.setattr(kept_values, "index_of", index_of)
         return KeptValues(fake(tmp_path, cap="2020-06-30", **changes))._own(card or {}, group, code)
 
     grouped = {"stock_groups": {"SG.1": {"code": "x", "combine": "mean", "minimum": 20}}}

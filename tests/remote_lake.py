@@ -17,15 +17,22 @@ BUCKET, FOLDER = "a-private-bucket", "a-private-folder"
 
 
 class Remote:
-    """The client. `got`: the key of every object that was fetched, in order."""
+    """The client. `got`: the key of every object that was fetched, in order. `left`: how many more requests are
+    answered before the line goes down; None: all."""
 
     def __init__(self, lake: Path, rate: float | None = None):
         self.lake, self.rate = lake, rate                  # bytes a second
-        self.got, self.down, self.breaks, self.lock = [], False, 0, threading.Lock()
+        self.got, self.down, self.breaks, self.left, self.lock = [], False, 0, None, threading.Lock()
+
+    def _reach(self, key: str) -> None:
+        with self.lock:
+            if self.left is not None:
+                self.down, self.left = self.left <= 0, max(0, self.left - 1)
+            if self.down:
+                raise EndpointConnectionError(endpoint_url=f"https://{BUCKET}.example.invalid/{key}")
 
     def _file(self, key: str, what: str) -> Path:
-        if self.down:
-            raise EndpointConnectionError(endpoint_url=f"https://{BUCKET}.example.invalid/{key}")
+        self._reach(key)
         file = self.lake / key.removeprefix(f"{FOLDER}/")
         if not file.is_file():
             raise ClientError({"Error": {"Code": "NoSuchKey"}, "ResponseMetadata": {"HTTPStatusCode": 404}}, what)
@@ -48,8 +55,7 @@ class Remote:
         file.write_bytes(Body)
 
     def list_objects_v2(self, Bucket, Prefix, **_):
-        if self.down:
-            raise EndpointConnectionError(endpoint_url=f"https://{BUCKET}.example.invalid/")
+        self._reach(Prefix)
         keys = (f"{FOLDER}/{f.relative_to(self.lake).as_posix()}" for f in self.lake.rglob("*") if f.is_file())
         return {"Contents": [{"Key": k} for k in keys if k.startswith(Prefix)]}
 
@@ -60,6 +66,20 @@ class Remote:
         """The files of the stock table that were fetched since this was last asked."""
         found, self.got = [k for k in self.got if "stocks_daily" in k], []
         return found
+
+
+class Clock:
+    """In the place of `time` in engine/storage/s3.py: time that passes only while somebody waits."""
+
+    def __init__(self):
+        self.now, self.waits = 0.0, []
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.waits.append(seconds)
+        self.now += seconds
 
 
 class _Slow(io.BytesIO):
