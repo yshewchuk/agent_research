@@ -60,6 +60,7 @@ from ..outcomes import (CLAIMS, ENTRIES, GROUP_KIND, INTRADAY_MAX_HORIZON, MAX_G
                         OUTCOME_KINDS, WINDOWS)
 from ..runner import MAX_CELLS, MAX_SERIES, MAX_TEXT
 from ..sandbox.study import MAX_PERIODS, MAX_TRIED, MAX_TRIED_INTRADAY
+from ..series import MORE
 from ..sources import ENGINE_WEB_TOOLS, MAX_QUOTE, MAX_TITLE, MAX_URL, ORIGINS, engine_web, has_web
 from ..sources import MAX_SOURCES as MAX_WEB_SOURCES
 from ..tools import MAX_FREE_FORM, call_tool, stock_groups, stock_ranking, time_shift, tools_for, web
@@ -735,6 +736,10 @@ _DETAILS = {
                              "how much of it was held, its costs and its part of the edge, and one plain line when something "
                              "looks like a fault of execution.",
 }
+# added to the chart tool in a run whose settings have `more_series`
+_PANELS = (" `panels` (true) gives every series a panel and a value axis of its own instead, one below the other over the same "
+           "days, in the order given and the first the tallest. It goes without `rebase` and `ratio`, and `log` then holds for the "
+           "panels whose values are all above zero.")
 # what search_ledger offers a developer beyond the list, on either track
 _TRIED = (" Send `versions_of` with a signal's id for the versions of a strategy that were backtested with it, in any session: the "
           "funds held, the parameters with the values tried, the other signals read, the development figures and whether it was "
@@ -867,6 +872,10 @@ def tool_definitions(role: str, store: str | None = None, record: dict | None = 
             description += time_shift.OFFERED if store != TRACK else time_shift.SESSIONS_OFFERED
             schema = deepcopy(schema)
             schema["properties"]["time_shift"] = time_shift.FIELD
+        if name == "chart" and settings.get(MORE):
+            description += _PANELS
+            schema = deepcopy(schema)
+            schema["properties"]["panels"] = {"type": "boolean"}
         if role == "developer" and settings.get(STRENGTH_SHOWN):
             description += {"run_research_backtest": IN_A_BACKTEST, "search_ledger": ON_RECORD}.get(name, "")
         if role == "finder" and name == "test_signal" and "held_up" in (record or {}):

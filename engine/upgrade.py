@@ -52,7 +52,7 @@ from .instance import KINDS, TEMPLATES
 from .ledger_copies import settings as ledger_copies_settings
 from .runner import RunnerConfig, RunnerError
 from .runs import research_settings
-from .series import series_settings, wanted as wanted_series
+from .series import all_wanted, series_settings
 from .simconfig import simulator_settings
 from .storage.base import StorageError, normalize_key
 from .util import parse_date
@@ -75,6 +75,7 @@ RETIRED_KEYS: dict[str, tuple[str, ...]] = {
 VALUE_MAP_SETTINGS: set[tuple[str, tuple[str, ...]]] = {
     ("costs.yaml", ("spread_bps_by_fund",)),
     ("universe.yaml", ("inverse_of",)),
+    ("data.yaml", ("series", "prices", "codes")),
     (ASSIGNMENT_SETS, ("sets",)),
     (ASSIGNMENT_SETS, ("rounds",)),
     *(("evaluation.yaml", tuple(name.split("."))) for name in EVALUATION_NAME_MAPS),
@@ -1133,7 +1134,7 @@ def validate_instance_configs(inst: Instance, *, templates_dir: Path = TEMPLATES
 
     # Engine readers and checks for each settings file.
     _ = fresh.universe
-    wanted_series(fresh)                # universe.yaml: series
+    all_wanted(fresh)                   # universe.yaml: series and more_series
     series_settings(fresh)              # data.yaml: series
     simulator_settings(fresh)           # costs.yaml, constraints.yaml, universe.yaml
     research_settings(fresh)            # research.yaml

@@ -28,6 +28,12 @@ made-up markets with splits, dividends and missing bars.
   and a per-simulation time limit (`decision_seconds`, `simulation_seconds` in
   config/runner.yaml) and the runner's memory limit apply; a child that dies, hangs or answers
   out of form raises `StrategyError` and leaves no process or folder behind.
+  Both time limits count the processor time of the child, all its threads together, so a child
+  that waits for its turn on a busy machine does not use them up. What it uses in the first tenth
+  of a second of a bar is not counted for that bar. A child that neither computes nor answers is
+  stopped by the clock, after 12 times the limit (`CLOCK_TIMES` in `engine/runner.py`: two minutes
+  for a bar and an hour for a simulation, at the defaults). That error says that the machine may
+  have been busy and that the same call can be tried again.
   `sandbox_factory(runner, text, market, signals)` returns `(make_source, declared)`.
 - `InProcessSource` (`engine.sim.decisions`) executes the text in this process with the
   caller's permissions: use it only with trusted Python, such as the engine's own benchmarks
@@ -464,7 +470,7 @@ Both are in the trial's record too. `search_ledger` leaves `what_it_did` out of 
 ### Features for a share of the sessions
 
 The lines `backtest_details`, `backtest_time_shift`, [`strategy_signals`](ranking.md#choosing-signals-by-strength) and [`strength_shown`](ranking-strategies.md#the-figure-that-developers-see)
-of `config/research.yaml` hold for every developer run or for none, and [`held_up_shown`](ranking.md#what-finders-are-told-of-earlier-signals) for every finder run.
+of `config/research.yaml` hold for every developer run or for none, and [`held_up_shown`](ranking.md#what-finders-are-told-of-earlier-signals) for every finder run. [`more_series`](series.md#more-series-for-a-share-of-the-sessions) holds for both.
 `developer_features` and `finder_features` in `config/agents.yaml` give each to a share of the sessions instead, so that sessions with and without it can be compared later:
 
     developer_features:
@@ -472,8 +478,10 @@ of `config/research.yaml` hold for every developer run or for none, and [`held_u
       backtest_time_shift: 0.5
       strategy_signals: 0.5          # the share that chooses signals by strength
       strength_shown: 0.5
+      more_series: 0.5
     finder_features:
       held_up_shown: 0.5
+      more_series: 0.5
 
 - `research agent run` draws for each such session as it starts, each feature by itself, from 0 (none) to 1 (all). A feature that is named goes by its share,
   whatever `research.yaml` says; one that is not named stays as that file says. `least_strength` always comes from there.

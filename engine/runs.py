@@ -122,7 +122,8 @@ SIGNAL_RULE_SETTINGS = ("strategy_signals", "least_strength")
 # backtest_time_shift: a developer may ask a backtest how much of the edge is left with its signals late (engine/tools/time_shift.py)
 # strength_shown: a developer is shown what to expect of a strategy from here on, in a backtest and on record (engine/tools/how_strong.py)
 # held_up_shown: a finder is shown beside a test how many earlier signals like it held up (the same)
-OFF_UNLESS_SET = ("backtest_details", "backtest_time_shift", "strength_shown", "held_up_shown")
+# more_series: a run is also offered the series under `more_series` in config/universe.yaml, and its charts can give each series a panel
+OFF_UNLESS_SET = ("backtest_details", "backtest_time_shift", "strength_shown", "held_up_shown", series_rules.MORE)
 # who takes part where single stocks are put in order: engine/stock_ranking.py, RULES. Among a run's settings only where the
 # file has it; the record of a run that may use it has the whole set (`start_run`)
 STOCK_RANKING = "stock_ranking"
@@ -378,15 +379,25 @@ def _check_held_back(storage: Storage, store: str, cap, held: int, market: Marke
         raise _too_few(held, len(keys))
 
 
-def offered_series(inst: Instance, storage: Storage, store: str, cap, block) -> dict:
+def offered_series(inst: Instance, storage: Storage, store: str, cap, block, more: bool = False) -> dict:
     """The series a run in this store is offered, and those it is not with the reason
     (engine/series.py). cap: the run's own last day. block: (the finder's last day, the last day
     of the signal-test block), or None when no bars are held back. The real store offers what
-    config/universe.yaml asks for; any other store, whatever it holds."""
+    config/universe.yaml asks for; any other store, whatever it holds. `more`: the run has the setting `more_series`. One
+    without it is told nothing of the series on that list, and holds them, as `for_signals`, for the code of
+    registered signals that read them."""
     found = series_rules.catalogue(load_index(storage, STORE_ROOTS[store]))
-    asked = series_rules.wanted(inst) if store == "curated" else None
-    chosen = series_rules.select(found, asked, inst.all_tickers, cap, block)
-    clash = sorted({e["name"] for e in chosen["offered"]} & set(inst.all_tickers))
+    asked = every = None
+    if store == "curated":
+        asked, every = series_rules.wanted(inst), series_rules.all_wanted(inst)
+    chosen = series_rules.select(found, every if more else asked, inst.all_tickers, cap, block)
+    names = [e["name"] for e in chosen["offered"]]
+    if asked != every and not more:
+        held = series_rules.select(found, every, inst.all_tickers, cap, block)["offered"]
+        if beside := [e["name"] for e in held if e["name"] not in names]:
+            chosen["for_signals"] = beside
+            names += beside
+    clash = sorted(set(names) & set(inst.all_tickers))
     if clash:
         raise RunError(f"the series {clash[0]} has the name of a fund of the universe; one of them must go")
     return chosen
@@ -396,6 +407,11 @@ def offered_names(record: dict) -> list[str]:
     """The series a run was offered, from its record; none in a record from before series."""
     offered = (record.get("series") or {}).get("offered") or []
     return [e["name"] for e in offered if isinstance(e, dict) and isinstance(e.get("name"), str)]
+
+
+def held_names(record: dict) -> list[str]:
+    """The series in a run's working copy: those it was offered, and those it holds for registered signals alone."""
+    return [*offered_names(record), *((record.get("series") or {}).get("for_signals") or [])]
 
 
 def with_series(datasets: tuple[str, ...], names: list[str]) -> tuple[str, ...]:
@@ -492,8 +508,8 @@ def _start_intraday(inst: Instance, storage: Storage, role: str, assignment_file
     assignment = _read_assignment(assignment_file)
     tickers = inst.all_tickers
     chosen = offered_series(inst, storage, "curated", cap.isoformat(),
-                            (b["finder_cap"].isoformat(), b["signal_test_end"].isoformat()))
-    chosen_names = [e["name"] for e in chosen["offered"]]
+                            (b["finder_cap"].isoformat(), b["signal_test_end"].isoformat()), series_rules.MORE in frozen["settings"])
+    chosen_names = held_names({"series": chosen})
     sandbox = runner_for(inst).config        # prepared, or checked, before anything starts
     wc = build_working_copy(storage, Cache(inst), cap, "curated",
                             with_series(intraday.DATASETS, chosen_names), tickers, start=b["discovery_start"],
@@ -600,8 +616,8 @@ def start_run(inst: Instance, storage: Storage, role: str, store: str, assignmen
     # calibration stores); a run sees the instance's own universe. A disguised store was built
     # from its instance's universe already, under made-up names.
     tickers = inst.all_tickers if store == "curated" else None
-    chosen = offered_series(inst, storage, store, _cap_text(cap), block)
-    chosen_names = [e["name"] for e in chosen["offered"]]
+    chosen = offered_series(inst, storage, store, _cap_text(cap), block, series_rules.MORE in frozen["settings"])
+    chosen_names = held_names({"series": chosen})
     sandbox = runner_for(inst).config        # prepared, or checked, before anything starts
     wc = build_working_copy(storage, Cache(inst), cap, store, with_series(DEFAULT_DATASETS, chosen_names), tickers,
                             series=chosen_names)
@@ -750,6 +766,7 @@ class RunContext:
         self.code_ran = False                         # whether such code has run on data in this call
         self.workdir = _working_copy_path(inst, record)
         self._data: JobData | None = None
+        self._whole: JobData | None = None
         self.cache: dict = {}                         # what tools of this call work out once (the account, signals)
         # the series this run may read, as decided when it started: {"offered", "not_offered"}
         self.series: dict = record.get("series") or {"offered": [], "not_offered": []}
@@ -805,15 +822,27 @@ class RunContext:
     def data(self) -> JobData:
         """The run's capped tables, in the form jobs are given."""
         if self._data is None:
-            series = self._table(SERIES_DATASET) if self.series_names else None
-            if self.interval == "5m":
-                self._data = intraday.job_data(intraday.read_bars(self.workdir), self._table("splits"),
-                                               self._table("dividends"), self.store_kind, parse_cap(self.cap),
-                                               series, self.series_names, self.placement_bars)
-            else:
-                self._data = JobData.from_frames(self._table("bars_daily"), self._table("splits"),
-                                                 self._table("dividends"), self.store_kind, series, self.series_names)
+            whole = self.whole_data
+            if whole.series_names != self.series_names:
+                whole.market()                        # worked out once, for both
+            self._data = whole.reading(self.series_names)
         return self._data
+
+    @property
+    def whole_data(self) -> JobData:
+        """`data` with the series the run holds and is not offered. For the stored code of registered signals alone: code
+        submitted in this run gets `data`, and a series it may not read is as unknown there as one that does not exist."""
+        if self._whole is None:
+            names = held_names(self.record)
+            series = self._table(SERIES_DATASET) if names else None
+            if self.interval == "5m":
+                self._whole = intraday.job_data(intraday.read_bars(self.workdir), self._table("splits"),
+                                                self._table("dividends"), self.store_kind, parse_cap(self.cap),
+                                                series, names, self.placement_bars)
+            else:
+                self._whole = JobData.from_frames(self._table("bars_daily"), self._table("splits"),
+                                                  self._table("dividends"), self.store_kind, series, names)
+        return self._whole
 
     @property
     def market(self) -> MarketData:
@@ -964,7 +993,7 @@ def _intraday_unseen(self: RunContext) -> JobData:
 def _copy_of(inst: Instance, record: dict) -> tuple[tuple, dict]:
     """What a run's working copy is built with, but for the store and the cache."""
     five = record.get("interval") == "5m"
-    names = offered_names(record)
+    names = held_names(record)
     store = "curated" if five else record["store"]
     return ((parse_cap(record["cap"]), store, with_series(intraday.DATASETS if five else DEFAULT_DATASETS, names),
              record.get("tickers") or (inst.all_tickers if store == "curated" else None)),
@@ -994,7 +1023,7 @@ def one_copy(inst: Instance, record: dict, ledger: Ledger):
                                     measured_with=dict(frozen, store_index_sha256=wc.index_sha256)), ledger)
         ctx.runner = runner
         if other is not None:
-            ctx._data = other.data           # held in memory once
+            ctx._whole = other.whole_data    # held in memory once
         return ctx
 
     try:

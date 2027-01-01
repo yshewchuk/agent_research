@@ -258,6 +258,19 @@ def test_a_block_is_left_out_where_the_instance_does_not_offer_its_data(inst, ca
     assert "  rates" in said and "  stock_groups" not in said
 
 
+@pytest.mark.parametrize("line, share, offered", [(False, None, False), (True, None, True), (False, 1, True), (False, 0.5, False), (True, 0.5, False)])
+def test_a_source_for_a_share_of_the_sessions_counts_where_every_session_of_the_role_has_it(inst, line, share, offered):
+    """`more_series`, by its line in research.yaml or by the share of the role's own sessions, which goes before that line."""
+    with_data(inst, [], treasury=("2010-01-04", "2024-12-31"))
+    set_config(inst, "universe", more_series=["treasury"])
+    set_config(inst, "research", more_series=line)
+    s = load_sets(inst)["finders_daily"]
+    for role, other in (("finder", "developer"), ("developer", "finder")):
+        set_config(inst, "agents", **{f"{role}_features": None if share is None else {"more_series": share},
+                                      f"{other}_features": {"more_series": 1 - (share or 0)}})
+        assert ("rates" in for_instance(inst, replace(s, role=role))[0].factors.get("data", {})) is offered, role
+
+
 def test_where_the_held_back_days_cannot_be_counted_only_finders_are_offered_nothing(inst):
     whole, s = ("2010-01-04", "2024-12-31"), load_sets(inst)["finders_daily"]
     with_data(inst, ["treasury", "events"], treasury=whole, events=whole)

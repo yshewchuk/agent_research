@@ -184,8 +184,8 @@ def test_what_the_days_rest_on_names_their_folder(recorded):
         cap = changes.pop("cap", ctx.cap)
         record["measured_with"].update(changes)
         data = SimpleNamespace(bars=bars, **{k: getattr(ctx.data, k) for k in ("splits", "dividends", "series", "symbols", "series_names")})
-        return module._folder(SimpleNamespace(data=data, record=record, store=ctx.store, cap=cap, settings=ctx.settings, inst=recorded,
-                                              ledger=ctx.ledger, simulator=record["measured_with"]["simulator"]), settings).name
+        return module._folder(SimpleNamespace(whole_data=data, record=record, store=ctx.store, cap=cap, settings=ctx.settings,
+                                              inst=recorded, ledger=ctx.ledger, simulator=record["measured_with"]["simulator"]), settings).name
 
     same = module._folder(ctx, settings).name
     assert folder() == same

@@ -121,6 +121,9 @@ read its terms and turned it on. See [docs/series.md](docs/series.md).
 | `research ingest cboe [--index NAME] [--refresh]` | Cboe's volatility indices, the whole public history file of each. No credentials. |
 | `research ingest treasury [--refresh]` | Daily US Treasury rates, nominal and real, one public file a year; later only the years that can have changed. No credentials. |
 | `research ingest orats [--ticker T] [--to DATE] [--refresh]` | Per-fund implied volatility from ORATS, one request for each fund. Refuses until `series.orats.download` is true in `config/data.yaml`. |
+| `research ingest prices` | Currencies, gold and oil from EODHD as indices, one call for each code. Refuses until `series.prices.download` is true in `config/data.yaml`. |
+| `research ingest auctions` | Announced auctions of US Treasury notes and bonds, two public files. No credentials. |
+| `research ingest stress` | The Financial Stress Index of the Office of Financial Research, one public file. No credentials. |
 | `research ingest eodhd-sample [--refetch-before DATE] [--rechoose [YEAR ...]]` | A yearly sample of US stocks from EODHD, failed companies included, with each member's daily history and split list, and a human-checkable report in `reports/eodhd_sample.md`. Stocks no second source confirms are compared with the same code on other exchanges, to leave out series that are not US stocks. Raw zone only. Stops before the day's call limit; run it again the next day to go on. |
 | `research ingest eodhd-intraday [--ticker T] [--to DATE]` | One-minute bars from EODHD for each fund, in ranges of up to 120 days. Raw zone only. Run one EODHD command at a time. |
 | `research compare-sources --from DATE --to DATE [--universe FILE] [--ticker T]` | Compare Massive's and Yahoo's fund data over a span; exit 1 when a fund differs beyond the tolerances. |

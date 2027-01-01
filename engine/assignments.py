@@ -26,11 +26,13 @@ from pathlib import Path
 import yaml
 
 from . import intraday, stock_groups, stock_ranking
+from .agents.features import every_session_has
 from .agents.launcher import NEEDS_RECORD, NEEDS_WEB
 from .config import ConfigError, Instance
 from .curated import load_index
 from .instance import TEMPLATES
 from .runs import ROLES, RunError, finder_cap, offered_series, research_settings, store_cap
+from .series import MORE, SOURCES
 from .sources import real_store
 from .storage import open_storage
 from .workingcopy import STORE_ROOTS
@@ -40,7 +42,7 @@ STORES = (*STORE_ROOTS, intraday.TRACK)
 STOCK_GROUPS = "stock_groups"
 STOCK_RANKING = "stock_ranking"
 REAL_MARKET = "real_market"                          # kinds of funds, and dates: a made-up market has neither
-NEEDS = ("cboe", "events", "orats", "treasury", STOCK_GROUPS, STOCK_RANKING, REAL_MARKET)       # what a block may need: a source of series, or these
+NEEDS = (*SOURCES, STOCK_GROUPS, STOCK_RANKING, REAL_MARKET)       # what a block may need: a source of series, or these
 COLUMNS = ("order", "file", "role", "store", "set", "seed", "sha256")     # of the list of a round; its factors come after them
 NOT_IN_SET = "n/a"                                   # in the list of a round from several sets: the session's set has no such factor
 POINTS = "points"                                    # the place in the frame for the lines of the fixed factors
@@ -283,7 +285,9 @@ def _offered(inst: Instance, s: AssignmentSet) -> set[str]:
     except RunError:
         return kinds                                 # nothing downloaded or built yet: no session could start
     cap, last = (str(day) if root == "curated" else day for day in (cap, last))
-    kinds.update(e["source"] for e in offered_series(inst, storage, root, cap, (cap, last) if cap != last else None)["offered"])
+    more = every_session_has(inst, s.role, s.store, MORE, settings)
+    offered = offered_series(inst, storage, root, cap, (cap, last) if cap != last else None, more)["offered"]
+    kinds.update(e["source"] for e in offered)
     if (s.role, s.store) == ("finder", "curated") and settings[STOCK_GROUPS] and stock_groups.available(load_index(storage), cap):
         kinds.add(STOCK_GROUPS)
     if (s.role, s.store, s.name) == ("finder", "curated", stock_ranking.ASSIGNMENT_SET) and stock_ranking.available(

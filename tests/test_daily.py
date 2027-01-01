@@ -22,6 +22,7 @@ from engine.ledger import read_ledger
 from engine.sessions import closes, next_session, sessions_between
 from engine.storage import LocalStorage, open_storage
 from engine.util import weekdays
+from tests import test_more_series as more
 from tests import test_paper_intraday as five_minutes
 from tests.fakes import FakeMassive, FakeYahoo
 from tests.paperkit import CASH, FUNDS, HOLD, HOLDOUT, SEEN, START, SWITCH, World
@@ -139,12 +140,12 @@ def test_summer_cutoff_and_optional_sources(world):
 
 def test_every_downloadable_series_source_has_a_daily_step(world):
     sources = series.series_settings(world.inst)
-    sources["orats"]["download"] = True
+    sources["orats"]["download"] = sources["prices"]["download"] = True
     set_config(world.inst, "data", series=sources)
     set_config(world.inst, "universe", series=list(sources))
     steps = dict(Daily(world.inst, START, START).optional_sources())
-    # Events are computed by the curated build. Every other source needs a download.
-    assert {name.lower() for name in steps if name != "Five-minute bars"} == set(sources) - {"events"}
+    # Some are computed by the curated build. Every other source needs a download.
+    assert {name.lower() for name in steps if name != "Five-minute bars"} == set(sources) - set(series.COMPUTED)
     assert all(callable(step) for step in steps.values())
 
 
@@ -336,6 +337,31 @@ def test_late_series_only_holds_the_strategy_that_reads_it(world):
     world.cboe.answers["VIX"] = prices(*rows, (START, 21))
     assert daily() == 0 and len(world.cboe.urls) == 2
     assert world.record(waits).days[0]["in_time"] and len(world.record(ready).days) == 1
+
+
+def test_more_series_are_refreshed_fail_alone_and_reach_the_account_that_reads_them(world, monkeypatch, capsys):
+    """Listed for a share of the sessions only (`more_series`), they are there for every registered signal all the same."""
+    world.signal('def signal(data):\n    return data.ref("STRESS").ffill() + data.ref("GOLD").ffill()\n')
+    reads, other = world.strategy(SWITCH), world.strategy(CASH)
+    set_config(world.inst, "universe", series=[], more_series=["stress", "prices", "AUCTION.10Y.TO", "foreign_holidays"])
+    set_config(world.inst, "data", series={"foreign_holidays": True, "prices": {"download": True, "codes": {"GOLD": "GLD.US"}}})
+    days = sessions_between(SEEN, START)
+    fake = more.Fake({"GLD.US": more.eod(*((d, 50.0) for d in days)), "fsi.csv": more.fsi(*((d, 1.0) for d in days)),
+                      "auctions_query": more.history(more.past("2025-12-04", "2025-12-10")),
+                      "Schedule": RuntimeError("https://fake.invalid?token=never-print-this")})
+    monkeypatch.setattr(cli, "make_files_client", lambda inst: more.files_client(fake))
+    monkeypatch.setattr(cli, "_eodhd", lambda inst: (more.eodhd_client(fake), {}))
+    assert daily() != 0
+    page = world.latest.read_text()
+    assert "Auctions failed" in page and all(f"**{name}**  1 new file, through {START}" in page for name in ("Prices", "Stress"))
+    assert "never-print-this" not in page + "".join(capsys.readouterr())
+    held = load_index(open_storage(world.inst))["series"]
+    assert {"GOLD", "STRESS.EM", "AUCTION.10Y.SINCE", "TOKYO_CLOSED.TO"} <= held.keys()
+    assert [len(world.record(sid).days) for sid in (reads, other)] == [1, 1] and world.record(reads).days[0]["signals"]["sig-0001"] == 101
+    # mended: only the one that failed is asked for again
+    fake.answers["Schedule"], fake.asked = more.calendar("2025-11-05", "2026-06-30", more.planned("2026-01-29", "2026-02-04")), []
+    assert daily() == 0 and [a["path"] for a in fake.asked] == ["Tentative-Auction-Schedule.xml"]
+    assert "AUCTION.10Y.TO" in load_index(open_storage(world.inst))["series"]
 
 
 def test_late_yahoo_bar_retried_the_same_utc_day(world):

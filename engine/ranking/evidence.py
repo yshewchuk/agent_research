@@ -46,7 +46,7 @@ from ..ledger import Ledger, LedgerError
 from ..measure import measure_signal, partial_spearman, rank
 from ..outcomes import GroupSpec, baseline_values, group_of, outcome_values, stored_outcome
 from ..runner import RunnerError
-from ..runs import RunError, rebuilt
+from ..runs import RunError, held_names, rebuilt
 from ..sandbox import later
 from ..sessions import sessions_between
 from ..stock_groups import GroupError
@@ -263,9 +263,9 @@ def same_data(ledger: Ledger, cards: Sequence[dict]) -> tuple[list[tuple[dict, l
         if record is None:
             missing[card["signal_id"]] = "the record of the run that registered it is missing"
             continue
-        offered = tuple(e["name"] for e in (record.get("series") or {}).get("offered") or [])
+        series = tuple(held_names(record))
         bands = ((record.get("measured_with") or {}).get("settings") or {}).get("lookahead_bands")
-        key = tuple(record.get("tickers") or ()), offered, record["store"], bands
+        key = tuple(record.get("tickers") or ()), series, record["store"], bands
         found.setdefault(key, (record, []))[1].append(card)
     return list(found.values()), missing
 
@@ -290,7 +290,7 @@ def recomputed(inst: Instance, ledger: Ledger, cards: Sequence[dict], cap, paral
                         values = known.known(card, group, code, (len(market), len(group)) if group else (len(market),))
                         if values is not None:
                             return card, market, values, None
-                    run = ctx.runner.run("signal", code, ctx.signal_data(card), tag="owner", group=group)
+                    run = ctx.runner.run("signal", code, ctx.signal_data(card, ctx.whole_data), tag="owner", group=group)
                 except (GroupError, LedgerError, RunnerError, RunError) as e:
                     return card, None, None, str(e)
                 if not run.ok:

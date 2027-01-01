@@ -13,8 +13,8 @@
 #   leave_out     blocks that do not go together, a line for each: {job: return, funds: [us, intl]} never brings the
 #                 job `return` together with one of those two groups of funds
 # A block that speaks of something not every store has names it: {needs: orats, words: ...}. A factor can have `needs`
-# too, for all of its blocks. It is one of cboe, events, orats, treasury (series, docs/series.md), stock_groups,
-# stock_ranking (single stocks, docs/stock-ranking.md, in the set finders_stocks alone), and
+# too, for all of its blocks. It is one of cboe, events, orats, treasury, prices, auctions, foreign_holidays, stress (series,
+# docs/series.md), stock_groups, stock_ranking (single stocks, docs/stock-ranking.md, in the set finders_stocks alone), and
 # real_market: the kinds of funds and the dates, which a made-up market lacks. Where sessions are not offered it, the
 # block is left out of the round, and so is a factor without any block left.
 #
