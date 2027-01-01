@@ -457,9 +457,9 @@ def test_the_outlook_loads_no_bar_after_the_cap(inst, monkeypatch):
 
     real_get = Storage.get
 
-    def get(self, key):
+    def get(self, key, *sha256):
         read.append(key)
-        return real_get(self, key)
+        return real_get(self, key, *sha256)
 
     monkeypatch.setattr(wiring, "_load", refuse)
     monkeypatch.setattr(wiring, "build_working_copy", refuse)
