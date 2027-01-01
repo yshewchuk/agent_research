@@ -40,7 +40,7 @@ from numbers import Real
 import numpy as np
 
 from .config import Instance
-from .curated import _bars_span
+from .curated import _bars_span, load_index
 from .evaluation import (EvaluationError, _account, _load, _remove_jobs, _signal_values, checked_spec, signal_codes,
                          signal_data)
 from .gates import PASSED, RETURN, claim_of
@@ -52,7 +52,7 @@ from .outcomes import group_of
 from .paper_follow import FORWARD, Period, development_weights, eligible, local_day, periods
 from .runner import Runner, runner_for, series_named
 from .sandbox.market import FIELDS
-from .series import catalogue
+from .series import COMPUTED, SOURCES, catalogue
 from .sessions import last_completed, next_session, opens, sessions_between
 from .sim.accounting import RuleBreach, simulate
 from .sim.benchmarks import buy_and_hold, moving_average, volatility_target
@@ -221,7 +221,7 @@ def refresh_steps(inst: Instance, index: dict) -> list[str]:
     massive = (inst.data_settings.get("funds_source") or "massive") == "massive"
     sources = {e.get("source") for e in catalogue(index).values()}
     return ["research ingest funds" + (" --refresh-reference" if massive else ""),
-            *(f"research ingest {s}" for s in ("cboe", "orats", "treasury") if s in sources), "research build-curated"]
+            *(f"research ingest {s}" for s in SOURCES if s not in COMPUTED and s in sources), "research build-curated"]
 
 
 # ---------- values, and whether two of them are the same ----------
@@ -484,13 +484,14 @@ def _absent(market, ends: np.ndarray) -> list[str]:
     return out
 
 
-def _recordable(market, start: date, series: list[str]) -> tuple[int, str | None, bool]:
+def _recordable(market, start: date, series: list[str], worked_out: dict[str, date] | None = None) -> tuple[int, str | None, bool]:
     """(how many of the days from `start` can be recorded, what stops the
     next one, whether that is a fault). A record is never changed, so a day is written only on data
     that looks complete: every earlier session is there, and on the newest day so is each fund that
     had a bar the day before (any of them: code can read a fund it does not name), and each of
     `series` that `_late` finds behind. Once a later session is in the store, what is missing is
-    taken as such."""
+    taken as such. worked_out: for the series that pause by definition (series.entry), the day up to
+    which they were worked out: they are behind when that is not the newest day."""
     ends, numbers, traded = _day_ends(market)
     days = [day for day in map(_day, numbers[traded]) if day >= start]
     for i, (have, due) in enumerate(zip_longest(days, sessions_between(start, days[-1]))):
@@ -501,7 +502,9 @@ def _recordable(market, start: date, series: list[str]) -> tuple[int, str | None
         return i, (f"the store has no bar of any fund for the session of {due}, and holds later ones; complete the "
                    "download"), True
     absent = _absent(market, ends)
-    silent = [s for s in series if _late(np.isfinite(market.reference[s][ends]))]
+    worked_out = worked_out or {}
+    silent = [s for s in series if (worked_out[s] < _day(numbers[-1]) if s in worked_out else
+                                    _late(np.isfinite(market.reference[s][ends])))]
     if absent or silent:
         what = [f"no {kind} for {', '.join(names)}" for kind, names in (("bar", absent), ("value", silent)) if names]
         return len(days) - 1, (f"{' and '.join(what)} on {days[-1]} yet: the day is recorded once it arrives, or the next "
@@ -559,7 +562,9 @@ class _Update:
         code = self.ledger.read_strategy_code(sid)
         groups = {s: group for s in codes if (group := group_of(self.ledger.read_signal(s).get("outcome")))}
         reads = sorted({name for text in codes.values() for name in series_named(text, data.data.series_names)})
-        count, why, fault = _recordable(data.market, start, reads)
+        entries = catalogue(load_index(self.storage)) if reads else {}
+        pausing = {name: parse_date(entries[name]["last_day"]) for name in reads if entries.get(name, {}).get("pauses")}
+        count, why, fault = _recordable(data.market, start, reads, pausing)
         count = max(count, known)
         tag = f"paper-{sid}-{secrets.token_hex(4)}"
         prepared, last_stock = signal_data(self.ledger, codes, data, self.storage, self.runner, tag)

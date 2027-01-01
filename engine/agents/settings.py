@@ -14,6 +14,7 @@ import yaml
 from ..config import ConfigError, Instance
 from ..confirmation import CONFIRMED, STRENGTH
 from ..instance import REPO_ROOT, TEMPLATES
+from ..series import MORE
 from ..sources import ENGINE
 from . import AgentError
 
@@ -26,8 +27,8 @@ AUTH_MODES = ("login", "api_key")
 WEB_TOOLS_FROM = ("claude", ENGINE)       # whose tools a session with web access gets
 # what `developer_features` can name: a line of config/research.yaml, as it reads for a session with it and for one without
 FEATURES = {"backtest_details": (True, False), "backtest_time_shift": (True, False), "strategy_signals": (STRENGTH, CONFIRMED),
-            "strength_shown": (True, False)}
-FINDER_FEATURES = {"held_up_shown": (True, False)}           # and `finder_features`
+            "strength_shown": (True, False), MORE: (True, False)}
+FINDER_FEATURES = {"held_up_shown": (True, False), MORE: (True, False)}           # and `finder_features`
 EFFORTS = ("low", "medium", "high", "xhigh", "max")     # what `claude --effort` takes
 DEFAULT_EFFORT = "medium"
 DEFAULT_WORK_DIR = "/var/tmp/agent-work"

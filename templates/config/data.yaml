@@ -78,9 +78,10 @@ eodhd:                        # `research ingest eodhd-sample` and `eodhd-intrad
     extra_exchanges: [MCX]    # answered by EODHD but missing from its list of exchanges, for finding foreign series
     leave_out: []             # codes you found not to be US stocks, for every year; then run with --rechoose
 # Series: data that is read and never held (docs/series.md). Which of them a run may read is
-# `series` in config/universe.yaml.
+# `series` in config/universe.yaml, and `more_series` there for a share of the sessions.
 series:
   events: true                # build the calendar and scheduled-event series with the curated zone
+  foreign_holidays: false     # the same for days on which seven foreign exchanges are closed
   cboe:                       # `research ingest cboe`: Cboe's public history files, no credentials
     base_url: "https://cdn-api.cboe.com/api/global/us_indices/daily_prices"
     indices: [VIX, VIX9D, VIX3M, VIX6M, VIX1Y, VIX1D, VVIX, SKEW, VXN, RVX, OVX, GVZ]
@@ -89,6 +90,15 @@ series:
     base_url: "https://api.orats.io/datav2"
   treasury:                   # `research ingest treasury`: the US Treasury's public daily rates, no credentials
     base_url: "https://home.treasury.gov/resource-center/data-chart-center/interest-rates/daily-treasury-rates.csv"
+  prices:                     # `research ingest prices`: one call for each code a day (EODHD_API_KEY in .env)
+    download: false           # set this to true if you have EODHD; its key and limits are as under `eodhd`
+    codes: {DOLLAR: UUP.US, EURO: FXE.US, YEN: FXY.US, POUND: FXB.US, AUD: FXA.US, CAD: FXC.US, GOLD: GLD.US, OIL: USO.US,
+            USDCNY: USDCNY.FOREX, USDKRW: USDKRW.FOREX, USDMXN: USDMXN.FOREX, USDBRL: USDBRL.FOREX}   # the series' name: EODHD's code
+  auctions:                   # `research ingest auctions`: two public files of the US Treasury, no credentials
+    history_url: "https://api.fiscaldata.treasury.gov/services/api/fiscal_service/v1/accounting/od/auctions_query"
+    schedule_url: "https://home.treasury.gov/system/files/221/Tentative-Auction-Schedule.xml"
+  stress:                     # `research ingest stress`: one public file of the Office of Financial Research, no credentials
+    url: "https://www.financialresearch.gov/financial-stress-index/data/fsi.csv"
 quality:
   intraday_price_tolerance: 0.01    # absolute difference from each daily price
   intraday_volume_tolerance: 0.01   # as a fraction of daily volume

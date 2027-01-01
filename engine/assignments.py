@@ -31,6 +31,7 @@ from .config import ConfigError, Instance
 from .curated import load_index
 from .instance import TEMPLATES
 from .runs import ROLES, RunError, finder_cap, offered_series, research_settings, store_cap
+from .series import MORE, SOURCES
 from .sources import real_store
 from .storage import open_storage
 from .workingcopy import STORE_ROOTS
@@ -39,7 +40,7 @@ FILE = "assignment_sets.yaml"
 STORES = (*STORE_ROOTS, intraday.TRACK)
 STOCK_GROUPS = "stock_groups"
 REAL_MARKET = "real_market"                          # kinds of funds, and dates: a made-up market has neither
-NEEDS = ("cboe", "events", "orats", "treasury", STOCK_GROUPS, REAL_MARKET)       # what a block may need: a source of series, or these
+NEEDS = (*SOURCES, STOCK_GROUPS, REAL_MARKET)       # what a block may need: a source of series, or these
 COLUMNS = ("order", "file", "role", "store", "set", "seed", "sha256")     # of the list of a round; its factors come after them
 NOT_IN_SET = "n/a"                                   # in the list of a round from several sets: the session's set has no such factor
 POINTS = "points"                                    # the place in the frame for the lines of the fixed factors
@@ -282,7 +283,8 @@ def _offered(inst: Instance, s: AssignmentSet) -> set[str]:
     except RunError:
         return kinds                                 # nothing downloaded or built yet: no session could start
     cap, last = (str(day) if root == "curated" else day for day in (cap, last))
-    kinds.update(e["source"] for e in offered_series(inst, storage, root, cap, (cap, last) if cap != last else None)["offered"])
+    offered = offered_series(inst, storage, root, cap, (cap, last) if cap != last else None, MORE in settings)["offered"]
+    kinds.update(e["source"] for e in offered)
     if (s.role, s.store) == ("finder", "curated") and settings[STOCK_GROUPS] and stock_groups.available(load_index(storage), cap):
         kinds.add(STOCK_GROUPS)
     return kinds

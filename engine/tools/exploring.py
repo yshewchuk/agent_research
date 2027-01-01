@@ -22,6 +22,7 @@ from ..runner import MAX_SERIES, MAX_TEXT, series_named
 from ..runs import RunContext
 from ..sandbox.market import A_FUND, FIELDS
 from ..sandbox.tables import CUT
+from ..series import MORE
 from ..sim.declared import SIGNAL_ID
 from .common import Inputs, Rejected, Reply, static_check
 from .signals import values_of
@@ -204,20 +205,24 @@ def chart(ctx: RunContext, args: dict) -> Reply:
     "close"; {"ref": NAME} plots one of the run's series instead of a fund's field) or
     {"code": text of `chart(data)` returning named Series}; and optionally
     "rebase" (true: each series starts at 100), "log" (true: log value axis), "ratio" (true or
-    [i, j]: a panel below with series i over series j), "title", "bars" (only the last N bars).
+    [i, j]: a panel below with series i over series j), "title", "bars" (only the last N bars). In a run with the setting
+    `more_series` also "panels" (true: each series in a panel of its own, not with "rebase" or "ratio").
 
     Output: {"path": the PNG file, "width", "height" (pixels), "series": [{name, points,
     first_day, last_day}], "options"}. The picture is drawn by the engine; no values come back.
     """
-    inp = Inputs(args, "series", "code", "rebase", "log", "ratio", "title", "bars")
+    extra = ("panels",) if MORE in ctx.settings else ()
+    inp = Inputs(args, "series", "code", "rebase", "log", "ratio", "title", "bars", *extra)
     if ("series" in args) == ("code" in args):
         inp.problem("give either series (symbol and field pairs) or code (a chart(data) function), not both")
-    rebase, log = inp.flag("rebase"), inp.flag("log")
+    rebase, log, panels = inp.flag("rebase"), inp.flag("log"), bool(extra) and inp.flag("panels")
     title = inp.text("title", 80, required=False)
     bars = args.get("bars")
     if bars is not None and (isinstance(bars, bool) or not isinstance(bars, int) or bars < 2):
         inp.problem("bars must be a whole number of at least 2")
     ratio = inp.take(_ratio_pair, args.get("ratio"))
+    if panels and (rebase or ratio):
+        inp.problem("panels gives each series an axis of its own, so it goes without rebase and ratio")
     code = named = None
     if "code" in args and "series" not in args:
         code = inp.code("chart")
@@ -243,7 +248,7 @@ def chart(ctx: RunContext, args: dict) -> Reply:
     path = _new_chart_file(ctx)
     try:
         size = render_chart(path, keys[start:], market.calendar, named, rebase=rebase, log=log, ratio=ratio, title=title,
-                            minutes=market.clock is not None)
+                            minutes=market.clock is not None, panels=panels)
     except ChartError as e:
         path.unlink(missing_ok=True)
         return Reply(status="error", error={"type": "NothingToPlot", "message": str(e), "line": None})
@@ -256,7 +261,8 @@ def chart(ctx: RunContext, args: dict) -> Reply:
         summary.append({"name": name, "points": int(len(have)),
                         "first_day": market.label(start + int(have[0])) if len(have) else None,
                         "last_day": market.label(start + int(have[-1])) if len(have) else None})
-    options = {"rebase": rebase, "log": log, "ratio": list(ratio) if ratio else None, "bars": bars, "title": title}
+    options = {"rebase": rebase, "log": log, "ratio": list(ratio) if ratio else None, "bars": bars, "title": title,
+               **({"panels": panels} if extra else {})}
     result = {"path": str(path), "width": size["width"], "height": size["height"], "series": summary,
               "options": options}
     if ctx.interval == "5m":

@@ -244,7 +244,7 @@ def test_every_part_of_the_data_changes_its_checksum():
 def fake(inst_dir, **changes):
     """As much of a run as KeptValues looks at, without a sandbox."""
     config = RunnerConfig(jobs_dir=Path("/nowhere"), limits=changes.pop("limits", Limits()))
-    given = dict(inst=SimpleNamespace(cache_dir=inst_dir, cache_limit_bytes=10**6), store="disguised", cap=CAP, data=data(),
+    given = dict(inst=SimpleNamespace(cache_dir=inst_dir, cache_limit_bytes=10**6), store="disguised", cap=CAP, whole_data=data(),
                  runner=SimpleNamespace(config=config), settings={"lookahead_bands": 5},
                  record={"measured_with": {"store_index_sha256": "index"}})
     return SimpleNamespace(**{**given, **changes})
@@ -257,7 +257,7 @@ def test_whatever_else_a_job_runs_with_has_a_folder_of_its_own(tmp_path, monkeyp
     base = folder()
     assert folder() == base
     seen = {base, folder(cap=CAP - 1), folder(store="noise"), folder(limits=Limits(memory_mb=512)),
-            folder(data=data(bars=one(data().bars, "close", 6.5)))}
+            folder(whole_data=data(bars=one(data().bars, "close", 6.5)))}
     with monkeypatch.context() as m:
         m.setattr(runtimes, "identity", lambda _config: ["another version of numpy"])
         seen.add(folder())
@@ -268,6 +268,8 @@ def test_whatever_else_a_job_runs_with_has_a_folder_of_its_own(tmp_path, monkeyp
         m.setattr(kept_values, "_machine", lambda: ["model name : another"])
         seen.add(folder())
     assert len(seen) == 8 and folder() == base
+    # a session that holds other series finds the same folder: what a signal reads of them is in the name of its file
+    assert folder(whole_data=data(series=one(data().series, "value", 9.0), series_names=["OIL"])) == base
 
 
 def test_the_sandbox_is_told_by_its_packages_its_interpreter_and_its_files(tmp_path, monkeypatch):
@@ -314,6 +316,12 @@ def test_what_is_a_signals_own_has_a_file_of_its_own(tmp_path, monkeypatch):
     assert name(grouped, index=with_file(2021)) == names[4]           # a year after the cap is never read
     # the store was rebuilt since the run started: such a signal fails then, and a kept value must not hide it
     assert name(grouped, digest="another index") is None and name(digest="another index") == names[0]
+    # of the series, only those that the code names
+    vix, more = "def signal(data):\n    return data.ref('VIX')\n", ["VIX", "OIL"]
+    other, beside = data(series=one(data().series, "value", 9.0)), data(series=one(data().series, "name", 1), series_names=more)
+    reads = [name(code=vix), name(code=vix, whole_data=other), name(code=vix, whole_data=beside)]
+    assert len({*reads, *names}) == len(names) + 3 and name(whole_data=beside) == names[0]
+    assert name(code=vix, whole_data=data(series_names=more)) == reads[0]
 
 
 def test_code_that_may_give_something_else_tomorrow_is_not_kept(tmp_path):

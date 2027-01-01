@@ -63,9 +63,9 @@ def had(features: dict) -> dict[str, bool]:
 
 def counts(inst: Instance) -> Iterator[str]:
     """How many sessions drew each feature: a line for developers and one for finders, each from the first such session on."""
-    found = Counter((name, has) for run in Ledger(inst.ledger_dir).runs() if (about := run.get("features"))
+    found = Counter((run["role"], name, has) for run in Ledger(inst.ledger_dir).runs() if (about := run.get("features"))
                     for name, has in had(about).items() if 0 < about[name]["share"] < 1)
-    for who, known in (("Developer", FEATURES), ("Finder", FINDER_FEATURES)):
-        if of := [name for name in known if found[name, True] + found[name, False]]:
-            yield (f"{who} sessions that drew other features (docs/simulator.md): "
-                   + "; ".join(f"{name} {found[name, True]} with, {found[name, False]} without" for name in of))
+    for role, known in (("developer", FEATURES), ("finder", FINDER_FEATURES)):
+        if of := [name for name in known if found[role, name, True] + found[role, name, False]]:
+            yield (f"{role.capitalize()} sessions that drew other features (docs/simulator.md): "
+                   + "; ".join(f"{name} {found[role, name, True]} with, {found[role, name, False]} without" for name in of))

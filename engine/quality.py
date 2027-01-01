@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from datetime import date, timedelta
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 from .curated import empty_frame, read_parquet_bytes
@@ -14,6 +15,7 @@ from .sessions import BAR, regular_mask, schedule
 from .storage import Storage
 
 HARD = ("duplicate_rows", "non_positive_prices", "series_known_before_date", "series_duplicate_days")
+SPIKE = 0.04                # a day's move in a price series (ingest/prices.py), in logs, that is named if the next day undid it
 
 
 @dataclass
@@ -195,12 +197,19 @@ def check_series(r: Report, series: pd.DataFrame, catalogue: dict, max_gap_days:
         numbered = not hasattr(days[0], "isoformat")
         limit = 5 if numbered else max_gap_days
         gaps = [(a, b) for a, b in zip(days, days[1:]) if (b - a if numbered else (b - a).days) > limit]
-        if gaps:
+        if gaps and not entry.get("pauses"):
             a, b = gaps[0]
             r.findings["series_gaps"].append(f"{name}: {len(gaps)} gaps of more than {limit} days, first from "
                                              f"{_s(a)} to {_s(b)}")
         bounds = entry.get("plausible")
         values = g["value"]
+        if entry.get("source") == "prices":                       # what its own rule cannot tell from a real move
+            move = np.log(values.to_numpy(dtype=float))
+            move = move[1:] - move[:-1]
+            undone = np.flatnonzero((np.abs(move[:-1]) > SPIKE) & (np.abs(move[:-1] + move[1:]) < np.abs(move[:-1]) / 4))
+            if len(undone):
+                r.findings["series_undone_moves"].append(f"{name}: {len(undone)} days, " + ", ".join(_s(days[i + 1]) for i in undone[:3])
+                                                         + (" ..." if len(undone) > 3 else ""))
         bad = g[~values.map(math.isfinite)]
         if isinstance(bounds, list) and len(bounds) == 2:
             bad = g[~values.between(bounds[0], bounds[1])]
@@ -231,6 +240,7 @@ SERIES_TITLES = {
     "series_duplicate_days": "Series with two rows for one day (hard error)",
     "series_gaps": "Gaps in a series (to explain)",
     "series_implausible_values": "Series values outside their plausible range (to explain)",
+    "series_undone_moves": "Days on which a price series moved more than 4% and the next day undid it (to explain)",
     "series_left_out": "Readings left out of a series as errors (for information)",
     "series_not_in_catalogue": "Series and catalogue that do not match (to explain)",
 }
