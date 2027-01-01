@@ -72,6 +72,15 @@ class FundRecord:
     def guard(self, source) -> "FundGuard":
         return FundGuard(source, self)
 
+    def copy(self) -> "FundRecord":
+        other = FundRecord(self.allowed)
+        other.back_to(self)
+        return other
+
+    def back_to(self, other: "FundRecord") -> None:
+        """Hold what `other` holds: for runs that are made again."""
+        self.targeted, self.breach = set(other.targeted), other.breach
+
     def message(self) -> str | None:
         """A plain message about the first breach, or None."""
         if self.breach is None:
@@ -88,6 +97,7 @@ class FundGuard:
 
     def __init__(self, source, record: FundRecord):
         self.source, self.record = source, record
+        self.until: int | None = None        # from this bar on nothing is recorded, though a fund is still refused
 
     def decide(self, bar: int, holdings: Holdings) -> Decision:
         decision = self.source.decide(bar, holdings)
@@ -95,9 +105,11 @@ class FundGuard:
             for fund, weight in decision.items():
                 if _zero(weight):
                     continue
-                self.record.targeted.add(str(fund))
+                recorded = self.until is None or bar < self.until
+                if recorded:
+                    self.record.targeted.add(str(fund))
                 if fund not in self.record.allowed:
-                    if self.record.breach is None:
+                    if recorded and self.record.breach is None:
                         self.record.breach = {"fund": str(fund), "bar": int(bar)}
                     raise RuleBreach(bar, FUND_RULE, f"{str(fund)[:40]!r} is not named by the strategy's signals")
         return decision
