@@ -70,16 +70,26 @@ def _shares(section: dict, keys, where: str) -> dict[str, float]:
 @dataclass(frozen=True)
 class Budget:
     """Limits for one agent run. The tool server enforces the first two from the ledger's
-    counts; the launcher enforces the rest on the agent process."""
+    counts, and closes its tools for new work after `max_minutes` (session_time.py); the launcher
+    enforces the rest on the agent process, which it stops after `session_minutes`."""
     max_tool_calls: int = 400
     max_trials: int = 300
     max_turns: int = 150
     max_minutes: float = 90.0
     max_usd: float | None = None
+    minutes_to_hand_in: float = 15.0
+
+    @property
+    def session_minutes(self) -> float:
+        return self.max_minutes + self.minutes_to_hand_in
+
+    def ran_out(self) -> str:
+        more = f" and the {self.minutes_to_hand_in:g} more to hand in" if self.minutes_to_hand_in else ""
+        return f"the session ran past its limit of {self.max_minutes:g} minutes{more} and was stopped"
 
     def as_dict(self) -> dict:
         return {"max_tool_calls": self.max_tool_calls, "max_trials": self.max_trials, "max_turns": self.max_turns,
-                "max_minutes": self.max_minutes, "max_usd": self.max_usd}
+                "max_minutes": self.max_minutes, "max_usd": self.max_usd, "minutes_to_hand_in": self.minutes_to_hand_in}
 
 
 def load_budget(inst: Instance) -> Budget:
@@ -94,6 +104,7 @@ def load_budget(inst: Instance) -> Budget:
         max_turns=_number(per_run, "max_turns", d.max_turns, int, 1, where),
         max_minutes=_number(per_run, "max_minutes", d.max_minutes, float, 0.01, where),
         max_usd=_number(per_run, "max_usd", None, float, 0.01, where),
+        minutes_to_hand_in=_number(per_run, "minutes_to_hand_in", d.minutes_to_hand_in, float, 0, where),
     )
 
 

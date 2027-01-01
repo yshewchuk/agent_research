@@ -115,7 +115,7 @@ Some data is disguised: the funds carry made-up names, prices are scaled, and da
 
 ## Budget
 
-A run has a limit on tool calls and a limit on trials, and every tool reply says how many of each are left. When either runs out, the exploring and testing tools stop answering and only submitting and declining remain, so keep enough in hand to backtest what you intend to submit. The session also has a limit on its length. You do not have to use the budget up: stop when further trials are unlikely to change your conclusion.
+A run has a limit on tool calls and a limit on trials, and every tool reply says how many of each are left. When either runs out, the exploring and testing tools stop answering and only submitting and declining remain, so keep enough in hand to backtest what you intend to submit. The session also has a limit on its length: every reply says how many minutes are left, and when they are gone the same tools stop answering and a short while remains to hand in. You do not have to use the budget up: stop when further trials are unlikely to change your conclusion.
 
 ## Asking for better tools
 

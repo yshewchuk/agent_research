@@ -52,7 +52,7 @@ Some data is disguised: the funds carry made-up names, prices are scaled, and da
 
 ## Budget
 
-Each reply gives the calls left. Your calls count no trials, but once the call budget is spent you cannot start another evaluation. Leave enough time and calls to record the reviews and evaluate every submission.
+Each reply gives the calls and the minutes left. Your calls count no trials, but once the call budget is spent you cannot start another evaluation. Leave enough time and calls to record the reviews and evaluate every submission.
 
 ## Asking for better tools
 

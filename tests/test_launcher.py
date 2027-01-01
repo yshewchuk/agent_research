@@ -329,7 +329,7 @@ def test_a_wrong_permission_mode_fails_the_gate(inst, work, tmp_path):
 
 def test_a_session_that_hangs_is_killed_at_the_time_limit(inst, work, tmp_path):
     stub = use_stub(inst, tmp_path / "stub", {"mode": "fake", "tools": FINDER_TOOLS, "then": "hang"}, work)
-    set_budget(inst, max_minutes=0.03)                     # 1.8 seconds
+    set_budget(inst, max_minutes=0.03, minutes_to_hand_in=0)     # 1.8 seconds
     started = time.monotonic()
     summary = run_agent(inst, "finder", "disguised", "finder_open.md", say=lambda text: None)
     assert 1.5 < time.monotonic() - started < 30
@@ -413,7 +413,7 @@ def test_an_interrupt_still_ends_the_run_and_removes_the_folders(inst, work, tmp
 
 def test_a_stale_git_lock_left_by_a_killed_tool_server_does_not_keep_the_run_open(inst, work, tmp_path):
     use_stub(inst, tmp_path / "stub", {"mode": "fake", "tools": FINDER_TOOLS, "then": "hang"}, work)
-    set_budget(inst, max_minutes=0.02)
+    set_budget(inst, max_minutes=0.02, minutes_to_hand_in=0)
     real_end = launcher_module.end_run
     calls = []
 

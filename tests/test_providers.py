@@ -142,6 +142,7 @@ def test_cli_session_through_stdio_mcp(tmp_path, api, monkeypatch, capsys):
     assert card[FAILED_CALLS]["setups"]["setup"]["sessions"] == 1
     transcript = records / "transcript.jsonl"
     calls, _, cut = read_transcript(transcript)
+    assert calls[0].reply["budget"]["minutes_left"] == 90 and [h["tool"] for h in summary["time"]["handed_in"]] == ["report_nothing_found"]
     assert not cut and len(calls) == 6 and calls[2].failed and calls[3].failed and not calls[-1].answered
     assert "data_sha256" in transcript.read_text() and "iVBOR" not in transcript.read_text()
     stdout, stderr = capsys.readouterr()
@@ -191,7 +192,7 @@ def session(tmp_path, monkeypatch, api):
         transcript = tmp_path / "transcript.jsonl"
         ending, detail = api_session.run_session(
             settings, model, "role", "task", dict(command="local", args=[], env={}), tmp_path,
-            ["mcp__research__chart"], transcript, state, [], turns, Budget(**limits), 5, time.monotonic(), cancel)
+            ["mcp__research__chart"], transcript, state, [], turns, Budget(**{"minutes_to_hand_in": 0, **limits}), 5, time.monotonic(), cancel)
         run.detail = detail
         assert KEY not in transcript.read_text() + detail + repr(state.result)
         return ending, state.result, read_transcript(transcript)
@@ -320,6 +321,12 @@ def test_a_host_that_says_at_once_gets_the_usual_pauses(session, monkeypatch):
     monkeypatch.setattr(api_session.asyncio, "sleep", note)
     assert run(*[(429, {"Retry-After": "1"})] * 3, reply(text="done"))[0] == "finished"
     assert [w for w in waits if w >= 1] == [2, 4, 8]
+
+
+def test_the_time_to_hand_in_comes_after_the_limit(session):
+    run, _, _ = session
+    begun = time.monotonic()
+    assert run("stall", max_minutes=0.01, minutes_to_hand_in=0.02)[0] == "time_limit" and time.monotonic() - begun >= 1.8
 
 
 @pytest.mark.parametrize("before", [[], [reply(("chart", {}))]])

@@ -30,7 +30,7 @@ A strategy that earns more than its mix has real value here. So does one that lo
 
 An optional small grid selects parameters by training Sharpe before each walk-forward test. Each test starts from cash. Look for agreement across periods and nearby parameters. The signal itself has already been selected on this history. Check immediate and later fills, doubled costs and the result without the five best sessions. Look at how often and when a person would need to act.
 
-Exploring, charting and checking each count one trial. A backtest counts one or the number of distinct grid points. Stress and nearby values cost no extra trials. A failure after code runs still counts. Replies give your remaining budget. Keep room to test the exact code you can defend.
+Exploring, charting and checking each count one trial. A backtest counts one or the number of distinct grid points. Stress and nearby values cost no extra trials. A failure after code runs still counts. Replies give your remaining budget: calls, trials and minutes. Keep room to test the exact code you can defend.
 
 ## Asking for better tools
 

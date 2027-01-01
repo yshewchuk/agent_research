@@ -53,6 +53,7 @@ import tempfile
 import threading
 import time
 from collections import Counter
+from dataclasses import replace
 from pathlib import Path
 
 from ..config import Instance
@@ -61,7 +62,7 @@ from ..own_work import copied_unseen
 from ..runs import ROLES, end_run, start_run
 from ..sources import TRANSCRIPT_FILE, WEB_TOOLS, engine_web, has_web
 from ..storage import open_storage
-from . import SERVER_NAME, SUMMARY_FILE, AgentError, agent_tool_names, strength_texts, text_prefix, web_access
+from . import SERVER_NAME, SUMMARY_FILE, AgentError, agent_tool_names, session_time, strength_texts, text_prefix, web_access
 from .features import had
 from .settings import (AgentsConfig, BenchAPI, Budget, check_outside, instance_text, load_agents_config, load_budget,
                        model_for, require_claude, session_effort)
@@ -381,7 +382,7 @@ def _ending(session: Session, exit_code: int | None) -> tuple[str, str]:
 
 
 def watch(cmd: list[str], env: dict[str, str], work: Path, private: Path, transcript_file: Path, session: Session, check, *,
-          startup_seconds: float, max_minutes: float, clock: float, cancel: threading.Event | None = None,
+          startup_seconds: float, budget: Budget, clock: float, cancel: threading.Event | None = None,
           pictures: list | None = None, stdin=None, timed: bool = False) -> tuple[str, str, int | None]:
     """Run one Claude Code process to its end, writing its events to the transcript and to
     `session`: how it ended, the detail and its exit status. `check` is the gate: it is given what
@@ -406,7 +407,7 @@ def watch(cmd: list[str], env: dict[str, str], work: Path, private: Path, transc
 
             reader = threading.Thread(target=read, daemon=True)
             reader.start()
-            deadline = clock + max_minutes * 60.0
+            deadline = clock + budget.session_minutes * 60.0
             startup = clock + startup_seconds
             result_at: float | None = None
             stopped = False
@@ -419,8 +420,7 @@ def watch(cmd: list[str], env: dict[str, str], work: Path, private: Path, transc
                     detail = (f"the session did not report what it was given within {startup_seconds:g} "
                               "seconds of starting")
                 elif now >= deadline:
-                    ended, stopped = "time_limit", True
-                    detail = f"the session ran past its limit of {max_minutes:g} minutes and was stopped"
+                    ended, detail, stopped = "time_limit", budget.ran_out(), True
                 elif result_at is not None and now >= result_at + AFTER_RESULT_SECONDS:
                     stopped = True                    # it has given its result; nothing more to wait for
                     ended, detail = _ending(session, None)
@@ -620,6 +620,7 @@ def run_agent(inst: Instance, role: str, store: str, assignment: str | Path, var
             definitions = tool_definitions(role, store, record)
             bench_api.wait_turn(cancel)
         clock = time.monotonic()             # preparing the run took none of the agent's time
+        session_time.begin(out_dir, clock, budget)                 # where the tool server reads it
         if codex:
             ended, detail, exit_code = run_codex(
                 bench_api, model, effort, role_text, prompt, servers["mcpServers"][SERVER_NAME], definitions, work, private,
@@ -639,7 +640,7 @@ def run_agent(inst: Instance, role: str, store: str, assignment: str | Path, var
                                 web_access.arguments(private, config.blocked_domains) if on_web and not engine_web(record) else None)
             ended, detail, exit_code = watch(
                 cmd, env, work, private, out_dir / TRANSCRIPT_FILE, session, lambda event: check_init(event, role, work, record),
-                startup_seconds=config.startup_seconds, max_minutes=budget.max_minutes, clock=clock, cancel=cancel, pictures=pictures,
+                startup_seconds=config.startup_seconds, budget=budget, clock=clock, cancel=cancel, pictures=pictures,
                 timed=on_web)
     except BaseException as e:
         interrupted = e
@@ -693,7 +694,7 @@ def run_without_tools(inst: Instance, role_text: str, prompt: str, model: str, e
         with open(prompt_file, "rb") as message:
             ended, detail, exit_code = watch(
                 cmd, env, work, private, transcript_file, session, lambda event: check_init(event, None, work),
-                startup_seconds=config.startup_seconds, max_minutes=budget.max_minutes, clock=clock, stdin=message)
+                startup_seconds=config.startup_seconds, budget=replace(budget, minutes_to_hand_in=0.0), clock=clock, stdin=message)
         errors = (private / "stderr.log").read_bytes()[-MAX_STDERR_TAIL:].decode("utf-8", "replace").strip()
     finally:
         for folder in (work, private):
@@ -746,6 +747,7 @@ def _finish(inst: Instance, run_id: str | None, out_dir: Path | None, private: P
             shutil.rmtree(folder, ignore_errors=True)
     summary["work_dir_removed"] = work is None or not work.exists()
     if out_dir is not None:
+        summary.update(session_time.end(out_dir))
         try:
             target = out_dir / SUMMARY_FILE
             with open(os.open(target, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600), "w", encoding="utf-8") as fh:

@@ -318,7 +318,7 @@ def run_session(api: BenchAPI, model: str, role_text: str, prompt: str, server: 
         task = asyncio.create_task(run())
         while True:
             elapsed = time.monotonic() - clock
-            limit = budget.max_minutes * 60
+            limit = budget.session_minutes * 60
             if not session.init:
                 limit = min(limit, startup)
             if cancel is not None and cancel.is_set():

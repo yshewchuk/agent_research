@@ -4,7 +4,8 @@ per_run:
   max_tool_calls: 400     # enforced by the tool server, counted from the run's trial log
   max_trials: 300         # the same. Once either is used up, only the tools that read, record or close still answer
   max_turns: 150          # model turns in one session
-  max_minutes: 90         # wall-clock limit for one session; it is stopped when the time is up
+  max_minutes: 90         # wall-clock time for the work of one session; then the tools that explore and test close
+  minutes_to_hand_in: 15  # what it has after that to register, submit or report, before it is stopped; 0: it is stopped at once
   max_usd:                # optional: cost limit for one session, in US dollars
 models:
   signal_finder: REPLACE_WITH_MODEL

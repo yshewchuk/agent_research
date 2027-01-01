@@ -215,7 +215,7 @@ def test_what_was_recorded_last_counts_when_a_session_is_stopped(command, made, 
     monkeypatch.setattr(codex_session, "end_all", lambda proc: end_all(proc) or over.append(True))
     monkeypatch.setattr(Record, "read", lambda record: None if record.checked and not over else read(record))
     inst, api = made(command)
-    set_budget(inst, max_minutes=0.1)
+    set_budget(inst, max_minutes=0.1, minutes_to_hand_in=0)
     summary, events, requests = hold(inst, api, [call("list_universe", {})], 30)
     assert summary["ended"] == "time_limit" and events[-1]["num_turns"] == 1 and events[-1]["credits"] > 0
 
@@ -226,7 +226,7 @@ def test_nothing_is_left_running(command, made, end, tmp_path):
     """Stopped while a tool runs submitted code, which has a session of its own."""
     inst, api = made(command)
     if end == "time":
-        set_budget(inst, max_minutes=0.12)
+        set_budget(inst, max_minutes=0.12, minutes_to_hand_in=0)
     cancel, seen = threading.Event(), []
 
     def meanwhile():
@@ -248,9 +248,18 @@ def test_nothing_is_left_running(command, made, end, tmp_path):
     assert none_left(tmp_path) and not any(Path(f"/proc/{pid}/cmdline").exists() and Path(f"/proc/{pid}/cmdline").read_bytes() for pid in seen)
 
 
+def test_the_time_to_hand_in_comes_after_the_limit(command, made):
+    inst, api = made(command)
+    set_budget(inst, max_minutes=0.05, minutes_to_hand_in=0.1)
+    summary, events, _ = hold(inst, api, [call("list_universe", {})], 30)
+    assert summary["ended"] == "time_limit" and "the 0.1 more to hand in" in summary["detail"] and summary["wall_seconds"] >= 9
+    replies = [json.loads(b["content"][0]["text"]) for e in events if e["type"] == "user" for b in e["message"]["content"]]
+    assert "minutes_left" in replies[0]["budget"] and "time" in summary
+
+
 def test_waiting_for_the_model_at_the_time_limit(command, made, monkeypatch):
     inst, api = made(command)
-    set_budget(inst, max_minutes=0.1)
+    set_budget(inst, max_minutes=0.1, minutes_to_hand_in=0)
     assert hold(inst, api, [call("list_universe", {})], 30)[0]["lost_to_provider"] is False
     monkeypatch.setattr("engine.agents.codex_session.STALLED", 0.5)
     summary, events, _ = hold(inst, api, [call("list_universe", {})], 30)

@@ -46,7 +46,7 @@ Some data is disguised: the funds carry made-up names, prices are scaled, and da
 
 ## Budget
 
-A run has a limit on tool calls and a limit on trials, and every tool reply says how many of each are left. When either runs out, the exploring and testing tools stop answering and only registering and reporting remain, so keep enough in hand to confirm what you intend to register. The session also has a limit on its length. The budget is there to be used while questions remain open, and most sessions so far have ended with nearly all of it unused. Do not close because one thing worked, or because a first round of looking turned up little. Before you close, go back over the leads you left untested and the ground you have not looked at, and carry on while a trial could still answer something.
+A run has a limit on tool calls and a limit on trials, and every tool reply says how many of each are left. When either runs out, the exploring and testing tools stop answering and only registering and reporting remain, so keep enough in hand to confirm what you intend to register. The session also has a limit on its length: every reply says how many minutes are left, and when they are gone the same tools stop answering and a short while remains to hand in. The budget is there to be used while questions remain open, and most sessions so far have ended with nearly all of it unused. Do not close because one thing worked, or because a first round of looking turned up little. Before you close, go back over the leads you left untested and the ground you have not looked at, and carry on while a trial could still answer something.
 
 ## Asking for better tools
 
