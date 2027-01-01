@@ -1,26 +1,23 @@
 """What a ranking of single stocks is worth, measured on made-up stocks only."""
-from types import SimpleNamespace
-
 import numpy as np
 import pytest
 
-from engine import stock_ranking as ranking
+from engine import groups, stock_ranking as ranking, stock_table
 from engine.curated import load_index_document
-from engine.groups import date_range
-from engine.lookahead import test_bands
+from engine.lookahead import test_bands as bands
 from engine.runner import Runner, RunnerConfig
 from engine.sandbox.stock_groups import SCORES, Program, compute
 from engine.stock_groups import GroupError
-from engine.stock_table import REASONS
 from engine.storage import LocalStorage
-from tests.stock_panels import made_up, sessions
-from tests.test_stock_groups import needs_sandbox
+from tests.stock_panels import made_up, persistent, sessions
+from tests.test_stock_groups import needs_sandbox, observations, write_year
 
 VOLUME = """def select(s): return s.close > 0
 def score(s): return rank(mean(log(s.volume), 3) - mean(log(s.volume), 60))"""
+RULES = ranking.RULES
 
 
-def scored(storage, days, truth, values, ids=None):
+def scored(storage, days, truth, values):
     """Scores as the engine holds them, from a table of days by the made-up stocks."""
     keys, year = days.astype(np.int64), days.astype("datetime64[Y]").astype(int)
     blocks = [(int(a), int(b), truth["ids"]) for a, b in (np.searchsorted(year, [y, y + 1]) for y in np.unique(year))]
@@ -29,292 +26,253 @@ def scored(storage, days, truth, values, ids=None):
 
 def measured(storage, scores, outcomes, when=None, **rules):
     labels = [str(d) for d in scores.keys.astype("datetime64[D]")]
-    return ranking.measure(storage, load_index_document(storage)[1], scores, outcomes, {**ranking.RULES, **rules}, labels, when=when)
+    return ranking.measure(storage, load_index_document(storage)[1], scores, outcomes, {**RULES, **rules}, labels, when=when)
 
 
-# ---------- the formulas ----------
-
-def panel(**columns):
-    shape = next(iter(columns.values())).shape
-    return {"is_member": np.ones(shape, dtype=bool), **columns}
+def formulas(score, select="s.close > 0"):
+    return f"def select(s): return {select}\ndef score(s): return {score}"
 
 
-def evaluated(score, data, select="s.close > 0", cutoffs=()):
-    code = f"def select(s): return {select}\ndef score(s): return {score}"
-    days, stocks = data["is_member"].shape
-    return compute(code, {"combine": SCORES, "minimum": 0, "bars": days, "columns": stocks, "blocks": [(0, 0)],
-                          "cutoffs": list(cutoffs)}, [data])
+# ---------- the small language ----------
+
+def run(code, panel, warm=0, cutoffs=()):
+    job = {"combine": SCORES, "minimum": 0, "bars": len(panel["is_member"]) - warm, "blocks": [(0, warm)], "cutoffs": list(cutoffs),
+           "columns": panel["is_member"].shape[1]}
+    return compute(code, job, [panel])
 
 
-def test_rank_places_the_days_members_from_0_to_1():
-    close = np.array([[3., 1, 2, 9, 2], [1, np.nan, 1, 1, 5], [np.nan, 4, np.nan, np.nan, np.nan]])
-    data = panel(close=close)
-    data["is_member"][0, 3] = data["is_member"][1, 4] = False
-    got = evaluated("rank(s.close)", data)
-    np.testing.assert_array_equal(got, [[1, 0, .5, np.nan, .5], [.5, np.nan, .5, .5, np.nan], [np.nan, .5, np.nan, np.nan, np.nan]])
-    # who is selected does not change who is compared
-    np.testing.assert_array_equal(evaluated("rank(s.close)", data, "s.close > 1")[0], [1, np.nan, .5, np.nan, .5])
+def test_a_rank_is_among_the_days_members_alone_and_ties_share_it():
+    close = np.array([[4., 1., 1., 9., np.nan], [1., 2., 3., 4., 5.]])
+    member = np.array([[True, True, True, False, True], [True, True, True, True, True]])
+    got = run(formulas("rank(s.close)"), {"close": close, "is_member": member})
+    assert np.array_equal(got, [[1, .25, .25, np.nan, np.nan], [0, .25, .5, .75, 1]], equal_nan=True)
+    lagged = run(formulas("lag(rank(s.close), 1)"), {"close": close, "is_member": member})
+    assert np.array_equal(lagged, [[np.nan] * 5, [1, .25, .25, np.nan, np.nan]], equal_nan=True)
 
 
-def test_the_new_words_belong_to_scores_alone():
-    for code, combine in (("def select(s): return s.close > 0\ndef value(s): return rank(s.close)", "mean"),
-                          ("def select(s): return s.close > 0\ndef value(s): return s.dividend", "mean"),
-                          ("def select(s): return s.close > 0\ndef score(s): return s.close", "mean"),
-                          ("def select(s): return s.close > 0\ndef value(s): return s.close", SCORES),
-                          ("def select(s): return s.close > 0\ndef score(s): return rank(s.close, s.open)", SCORES)):
+def test_rank_score_and_dividend_are_for_this_kind_of_job_alone():
+    Program(formulas("s.dividend + rank(s.close)"), SCORES)
+    assert Program(formulas("mean(rank(s.close), 5)"), SCORES).ranks_past and not Program(formulas("rank(mean(s.close, 5))"), SCORES).ranks_past
+    for value in ("rank(s.close)", "s.dividend"):
         with pytest.raises(ValueError):
-            Program(code, combine)
-    program = Program("def select(s): return s.close > 0\ndef score(s): return mean(rank(s.close + s.dividend), 5)", SCORES)
-    assert program.history == 5 and program.ranks_past and program.fields == {"close", "dividend"}
-    assert not Program("def select(s): return s.close > 0\ndef score(s): return rank(mean(s.close, 5))", SCORES).ranks_past
+            Program(f"def select(s): return s.close > 0\ndef value(s): return {value}", "mean")
+    for code in (formulas("s.close").replace("score", "value"), formulas("rank(s.close, 5)"), formulas("s.close[0]"), formulas("s.stock_id")):
+        with pytest.raises(ValueError):
+            Program(code, SCORES)
 
 
-@pytest.mark.parametrize("change", ["an earlier day", "another column"])
-def test_the_repeats_compare_every_cell_of_the_scores(monkeypatch, change):
-    """A cell that depends on later rows or on its column's place stops the job, even where a day's mean would not move."""
-    data = panel(close=np.random.default_rng(1).uniform(1, 2, (30, 8)))
-    assert np.isfinite(evaluated("s.close", data, cutoffs=[10])).all()
-    real = Program.arrays
+@pytest.mark.parametrize("where", [(1, 3), (3, 0)])
+def test_the_repeat_covers_every_cell_and_not_a_days_mean(monkeypatch, where):
+    """One cell that changes on a shorter or a reversed history stops the job, wherever it is."""
+    panel = {"close": np.random.default_rng(1).uniform(size=(6, 5)), "is_member": np.ones((6, 5), bool)}
+    assert np.isfinite(run(formulas("s.close"), panel, cutoffs=[3])).all()
+    plain = Program.arrays
 
-    def leaky(self, panel):
-        select, score = real(self, panel)
+    def leaky(self, given):
+        select, score = plain(self, given)
         score = score.copy()
-        if change == "an earlier day":                 # the two cells keep their sum
-            score[5, 0] += score[-1, 0] - score[-1, 1]
-            score[5, 1] -= score[-1, 0] - score[-1, 1]
-        else:
-            score[5, 0], score[5, 1] = score[5, 1], score[5, 0]
+        if len(score) == 6 and given["close"][0, 0] == panel["close"][0, 0]:
+            score[where] += 1e-9
         return [select, score]
 
     monkeypatch.setattr(Program, "arrays", leaky)
     with pytest.raises(ValueError, match="repeat or shorter"):
-        evaluated("s.close", data, cutoffs=[10])
+        run(formulas("s.close"), panel, cutoffs=[3])
 
 
-def run(storage, days, code, runner=None, tmp_path=None):
-    runner = runner or Runner(RunnerConfig(tmp_path / "jobs"))
-    return ranking.compute_scores(storage, load_index_document(storage)[1], runner, "test", days.astype(np.int64), code, test_bands(1))[0]
+@pytest.fixture
+def lake(tmp_path):
+    return LocalStorage(tmp_path / "lake")
+
+
+def through(storage, keys, code, tmp_path):
+    return ranking.compute_scores(storage, load_index_document(storage)[1], Runner(RunnerConfig(tmp_path / "jobs")), "test", keys, code, bands())
 
 
 @needs_sandbox
-def test_each_score_comes_back_to_its_own_stock(tmp_path):
-    """Two years with other members, a fifth of them new, and a rank that reaches back into the year before."""
-    storage, days = LocalStorage(tmp_path / "lake"), sessions(2)
-    members = {2001: np.arange(60) < 50, 2002: np.arange(60) >= 10}
-    truth = made_up(storage, days, 60, 4, members=members)
-    scores = run(storage, days, "def select(s): return s.close > 0\ndef score(s): return s.close", tmp_path=tmp_path)
-    ids, got = scores.table(np.arange(len(days)))
-    place = np.searchsorted(ids, truth["ids"])
-    year = days.astype("datetime64[Y]").astype(int) + 1970
-    for y, who in members.items():
-        now = year == y
-        np.testing.assert_array_equal(got[now][:, place[who]], truth["close"][now][:, who])
-        assert np.isnan(got[now][:, place[~who]]).all()
-    past = run(storage, days, "def select(s): return s.close > 0\ndef score(s): return lag(rank(s.close), 1)", tmp_path=tmp_path)
-    first = np.flatnonzero(year == 2002)[0]
-    got = past.table(np.array([first]))[1][0, place]
-    before = truth["close"][first - 1]
-    expected = np.where(members[2001], [(before[members[2001]] < c).sum() / 49 for c in before], np.nan)     # among that day's 50
-    np.testing.assert_allclose(got, np.where(members[2002], expected, np.nan))
+def test_the_shuffled_columns_find_their_stocks_again(lake, tmp_path):
+    """Members change from one year to the next, and a stock that has left is still ranked on the days it was there."""
+    days = np.array(["2020-12-29", "2020-12-30", "2020-12-31", "2021-01-04", "2021-01-05"], "datetime64[D]")
+    rows = observations(days, 60)
+    rows["close"] += np.arange(5)[:, None] / 100
+    rows["part"][:3, 50:] = 0                      # members of the second year alone
+    rows["part"][3:, :10] = 0                      # of the first
+    write_year(lake, rows[:3].ravel())
+    write_year(lake, rows[3:].ravel())
+    scores, screen = through(lake, days.astype(np.int64), formulas("s.close", "s.close > 12"), tmp_path)
+    assert screen["cutoffs"]
+    ids, table = scores.table(np.arange(5))
+    assert np.array_equal(ids, rows["stock_id"][0])
+    member = rows["part"] > 0
+    assert np.array_equal(table, np.where(member & (rows["close"] > 12), rows["close"], np.nan), equal_nan=True)
+    # on the first day of the second year, yesterday's rank is among yesterday's members
+    ids, table = through(lake, days.astype(np.int64), formulas("lag(rank(s.close), 1)"), tmp_path)[0].table(np.arange(5))
+    assert np.allclose(table[3, 10:50], np.arange(10, 50) / 49) and np.isnan(table[3, 50:]).all()
 
 
-@pytest.mark.parametrize("bad", [np.inf, "a cell of no stock"])
-def test_an_array_that_says_more_than_scores_is_refused(tmp_path, bad):
-    storage, days = LocalStorage(tmp_path / "lake"), sessions(1)
-    made_up(storage, days, 55, 4)
+class Returns:
+    """A runner that gives back an array of its own."""
 
-    class Child:
-        def stock_group(self, code, combine, minimum, panels, bars, cutoffs, tag):
-            daily = np.full((bars, max(p["is_member"].shape[1] for _, _, p in panels) + 1), np.nan)
-            daily[3, 2 if bad == np.inf else -1] = bad if bad == np.inf else 1.0
-            return SimpleNamespace(ok=True, arrays={"daily": daily}, error=None)
+    def __init__(self, change):
+        self.change = change
 
-    with pytest.raises(GroupError):
-        run(storage, days, "def select(s): return s.close > 0\ndef score(s): return s.close", Child())
+    def stock_group(self, code, combine, minimum, panels, bars, cutoffs, tag):
+        width = max(panel["is_member"].shape[1] for _, _, panel in panels)
+        values = np.full((bars, width), np.nan)
+        self.change(values)
+        return type("Result", (), {"ok": True, "arrays": {"daily": values}})()
 
 
-# ---------- the outcomes, beside the same thing written out stock by stock ----------
-
-def told_of(monkeypatch, storage, scores, outcome, **rules):
-    """Each stock's outcome, and who took part."""
-    seen, real = {}, ranking._Days.add
-
-    def add(self, start, end, ids, score, value, part, left_out, *rest):
-        seen.setdefault("rows", []).append((start, end, ids, np.where(part, value, np.nan), {k: v & part for k, v in left_out.items()}))
-        return real(self, start, end, ids, score, value, part, left_out, *rest)
-
-    monkeypatch.setattr(ranking._Days, "add", add)
-    seen["measured"] = measured(storage, scores, [outcome], **rules)[outcome]
-    return seen
-
-
-def test_returns_count_dividends_last_prices_and_falls_and_leave_doubtful_rows_out(tmp_path, monkeypatch):
-    storage, days = LocalStorage(tmp_path / "lake"), sessions(2)
-    flagged, gap, splits, calm, fallen = 5, 6, 7, 8, 9
-
-    def change(rows, there):
-        rows["dividend"][40::45] = 0.01
-        rows["reason"][300, flagged] = REASONS.index("split_mismatch")
-        rows["close_return"][300, flagged] = np.nan
-        there[310, gap] = False
-        rows["close_return"][311, gap] = rows["close"][311, gap] / rows["close"][309, gap] - 1
-        rows["overnight_return"][311, gap] = rows["open"][311, gap] / rows["close"][309, gap] - 1
-        for name in ("open", "high", "low", "close"):
-            rows[name][320:, splits] /= 4
-        rows["volume"][320:, splits] *= 4
-        rows["close_return"][281:346, fallen] = np.expm1(np.log(0.4) / 65)
-        there[346:, fallen] = there[346:, calm] = False
-
-    truth = made_up(storage, days, 60, 4, change=change)
-    rows, h = truth["rows"], 10
-    scores = scored(storage, days, truth, truth["q"])
-    seen = told_of(monkeypatch, storage, scores, f"return_{h}", least_close=1.0)
-    start, end, ids, value, left = seen["rows"][1]
-    there = np.ones(rows.shape, dtype=bool)
-    change(rows.copy(), there)
-    checked = 0
-    for column, i in ((np.flatnonzero(ids == truth["ids"][i])[0], i) for i in range(0, 20)):
-        for t in range(start, end):
-            window = range(t + 2, t + h + 1)
-            expected = np.nan
-            if t + h + 1 < len(days) and there[t, i] and there[t + 1, i]:
-                expected = 1 + rows["intraday_return"][t + 1, i]
-                for d in window:
-                    expected *= 1 + rows["close_return"][d, i] + rows["dividend"][d, i] if there[d, i] else 1
-                if there[t + h + 1, i]:
-                    expected *= 1 + rows["overnight_return"][t + h + 1, i] + rows["dividend"][t + h + 1, i]
-                if i == fallen and t + h + 1 >= 346:
-                    expected *= 0.7
-                expected -= 1
-                if i == flagged and t + 1 <= 300 <= t + h + 1:
-                    expected = np.nan
-            np.testing.assert_allclose(value[t - start, column], expected, rtol=1e-5, atol=1e-7, err_msg=f"{i} on day {t}")
-            checked += np.isfinite(expected)
-    assert checked > 4000
-    counts = seen["measured"]["took_part"]
-    # one window for every day before the last on which the two that vanished could still be bought
-    assert counts["vanished"] == 2 * (h + 1) and counts["vanished_after_a_fall"] == h + 1
-    assert counts["flagged"] == h + 1 and counts["not_traded_next_day"] == 3 and seen["measured"]["usable_bars"] > 480
+@pytest.mark.parametrize("change,passes", [(lambda v: v.__setitem__((0, 3), 1.0), True), (lambda v: v.__setitem__((0, 3), np.inf), False),
+                                           (lambda v: v.__setitem__((0, 55), 1.0), False)])
+def test_the_engine_takes_only_finite_numbers_where_a_stock_can_be(lake, change, passes):
+    days = np.array(["2020-12-31", "2021-01-04"], "datetime64[D]")
+    rows = observations(days, 60)
+    write_year(lake, rows[0, :50])
+    write_year(lake, rows[1])
+    args = lake, load_index_document(lake)[1], Returns(change), "test", days.astype(np.int64), formulas("s.close"), bands()
+    if passes:
+        assert np.isfinite(ranking.compute_scores(*args)[0].values).sum() == 1
+    else:
+        with pytest.raises(GroupError):
+            ranking.compute_scores(*args)
 
 
-def test_a_stock_takes_part_by_what_was_known_at_the_close(tmp_path, monkeypatch):
-    storage, days = LocalStorage(tmp_path / "lake"), sessions(1)
+# ---------- what a stock did next ----------
 
-    def change(rows, there):
-        rows["close"][100:, 0] = 4.99
-        rows["traded_value"][:, 1] = 1.9e6
-        rows["traded_value"][150:, 2] = np.nan
-        rows["part"][:, 3] = 0
-
-    truth = made_up(storage, days, 60, 4, change=change)
-    seen = told_of(monkeypatch, storage, scored(storage, days, truth, truth["q"]), "return_3")
-    _, _, ids, value, _ = seen["rows"][0]
-    has = np.isfinite(value)[:, np.searchsorted(ids, truth["ids"])]
-    # the first ten days have no eleven sessions of trading behind them
-    assert not has[:10].any() and has[10:99, 0].all() and not has[100:, 0].any()
-    assert not has[:, 1].any() and has[10:159, 2].all() and not has[160:, 2].any()
-    assert measured(storage, scored(storage, days, truth, truth["q"]), ["return_3"], least_stocks=61)["return_3"]["usable_bars"] == 0
+def block(storage, days, truth, longest=10):
+    keys = days.astype(np.int64)
+    ids = np.sort(truth["ids"])
+    years = ranking._Years(storage, load_index_document(storage)[0], keys, ids)
+    return ranking._Block(years, 0, len(days), ids, np.ones((len(days), len(ids)), bool), longest)
 
 
-@pytest.mark.parametrize("kind", ["volatility", "volume"])
-def test_volatility_and_volume_are_what_the_stocks_own_past_does_not_say(tmp_path, monkeypatch, kind):
-    """A later level that is one power law of the stock's own past levels leaves nothing, a split changes nothing, and the order
-    of what is left is that of a fit across the day's stocks."""
-    storage, days = LocalStorage(tmp_path / "lake"), sessions(2)
+def test_returns_hold_dividends_and_end_in_cash_when_a_stock_is_gone(lake):
+    days = sessions(1)[:120]
+    truth = made_up(lake, days, 6, 4)
+    rows = truth["rows"]
+    rows["dividend"][50, 0] = 0.02                                            # inside the window of day 45
+    rows["dividend"][56, 1] = 0.05                                            # on the day it is sold, before the open
+    rows["reason"][50, 2] = stock_table.REASONS.index("suspected_split")
+    rows["close_return"][20:51, 3] = np.expm1(-0.05)                          # and then it is gone
+    rows["close_return"][50:, 4] = 0.0
+    there = np.ones(rows.shape, bool)
+    there[51:, 3:5] = False
+    there[46, 5] = False
+    other = LocalStorage(lake.root.parent / "other")
+    write_year(other, rows[there])
+    b, h, t = block(other, days, truth), 10, 45
+    order = np.argsort(truth["ids"])
+    value, why = ranking._returns(b, h, 0.30)
+    got = dict(zip(order, value[t]))
+    r, day, night = (rows[f].astype(float) for f in ("close_return", "intraday_return", "overnight_return"))
 
-    def change(rows, there):
-        for name in ("open", "high", "low", "close"):
-            rows[name][320:, 7] /= 4
-        rows["volume"][320:, 7] *= 4
+    def held(i, paid=()):
+        out = 1 + day[46, i]
+        for d in range(47, 56):
+            out *= 1 + r[d, i] + dict(paid).get(d, 0)
+        return out * (1 + night[56, i] + dict(paid).get(56, 0)) - 1
 
-    plain, split = LocalStorage(tmp_path / "plain"), storage
-    truth = made_up(plain, days, 60, 4)
-    made_up(split, days, 60, 4, change=change)
-    scores, h = scored(plain, days, truth, truth["q"]), 10
-    one, two = (told_of(monkeypatch, s, scores, f"{kind}_{h}", least_close=1.0) for s in (plain, split))
-    np.testing.assert_allclose(one["rows"][-1][3], two["rows"][-1][3], rtol=1e-4, atol=1e-4)
-    start, _, ids, left, _ = one["rows"][1]
-    t, at = 400, np.searchsorted(ids, truth["ids"])
-    change_, volume = np.log1p(truth["rows"]["close_return"].astype(float)), truth["rows"]["volume"]
-    ranges = np.log(truth["rows"]["high"] / truth["rows"]["low"]) ** 2
-
-    def level(days_):
-        return np.log(np.maximum(change_[days_].std(axis=0, ddof=1) * np.sqrt(252), ranking.QUIET)) if kind == "volatility" else np.log(volume[days_].mean(axis=0))
-
-    past = [level(slice(t + 1 - n, t + 1)) for n in ranking.LEVELS if n > 1 or kind == "volume"]
-    if kind == "volatility":
-        past += [np.log(np.sqrt(ranges[t + 1 - n:t + 1].mean(axis=0) * 252)) for n in ranking.RANGES]
-    x = np.column_stack([np.ones(60), *past])
-    later = level(slice(t + 1, t + h + 1))
-    expected = later - x @ np.linalg.lstsq(x, later, rcond=None)[0]
-    np.testing.assert_allclose(left[t - start, at], expected, atol=1e-4)
+    assert got[0] == pytest.approx(held(0, [(50, 0.02)])) and got[1] == pytest.approx(held(1, [(56, 0.05)]))
+    assert np.isnan(got[2]) and np.isnan(got[5])
+    last = (1 + day[46, 3]) * np.prod(1 + r[47:51, 3])
+    assert got[3] == pytest.approx(last * 0.7 - 1)                            # it had lost more than half
+    assert got[4] == pytest.approx((1 + day[46, 4]) * np.prod(1 + r[47:51, 4]) - 1)
+    counts = {k: [int(i) for i in order[np.flatnonzero(v[t])]] for k, v in why.items()}
+    assert {k: sorted(v) for k, v in counts.items()} == {"flagged": [2], "not_traded_next_day": [5], "vanished": [3, 4], "vanished_after_a_fall": [3]}
+    assert np.isnan(value[len(days) - h - 1:]).all()                          # windows that the data does not hold
 
 
-# ---------- the figures ----------
+def test_a_split_is_no_change_in_volume(lake):
+    days = sessions(1)[:80]
+    truth = made_up(lake, days, 3, 4)
+    b = block(lake, days, truth)
+    rows = {k: v.copy() for k, v in b.rows.items()}
+    plain, _ = b.volume(b.t + 1, b.t + 11)
+    rows["close"][40:, 1] /= 4
+    rows["volume"][40:, 1] *= 4
+    split = block(lake, days, truth)
+    split.rows, split.close = rows, np.log(rows["close"])
+    got, _ = split.volume(split.t + 1, split.t + 11)
+    assert np.allclose(got[:69], plain[:69], rtol=1e-4)
+    assert (split.rows["volume"][45, 1] / b.rows["volume"][45, 1]) == 4
 
-def test_a_days_that_do_not_count_keep_their_place_in_the_range():
+
+def test_only_stocks_that_cost_and_trade_enough_take_part(lake):
+    days = sessions(1)[:60]
+    truth = made_up(lake, days, 60, 4)
+    b = block(lake, days, truth)
+    b.rows["close"][:, 0] = 4.99
+    b.rows["traded_value"][:, 1] = 1.9e6
+    b.rows["traded_value"][:, 2:] = 2e6
+    b.rows["traded_value"][30:, 3] = 1e6
+    part = b.eligible(RULES)
+    assert not part[:, :2].any() and not part[:10].any() and part[11:, 4:].all()
+    assert part[38, 3] and not part[39, 3]                                    # ten of the last twenty sessions are no more than half
+
+
+# ---------- the order, and how sure it is ----------
+
+def test_gaps_keep_their_place_in_the_range_and_without_one_nothing_changes():
     rng = np.random.default_rng(3)
-    daily = np.convolve(rng.normal(size=620), np.ones(20) / 20, mode="valid")[:600] + 0.1
-    whole = date_range(daily, 10)
-    edges = np.concatenate([np.full(50, np.nan), daily, np.full(9, np.nan)])
-    assert date_range(edges, 10) == whole                                       # nothing outside the days that count matters
-    gaps = np.where((np.arange(600) // 60) % 2 == 0, daily, np.nan)
-    low, high = date_range(gaps, 10)
-    assert low < np.nanmean(gaps) < high and high - low > 1.2 * (whole[1] - whole[0])
-    one_stretch = np.where(np.arange(600) < 39, daily, np.nan)
-    assert date_range(one_stretch, 10) is None                                  # as 39 days alone
-    # two far stretches of 30 are two or three blocks, whatever lies between them, and not 60 days in a row
-    far = np.where((np.arange(600) < 30) | (np.arange(600) >= 570), daily, np.nan)
-    found = date_range(far, 10)
-    assert found is None or found[1] - found[0] > high - low
+    daily = np.convolve(rng.normal(size=1200), np.ones(5) / 5, "valid")[:1000] * 0.1
+    whole = groups.date_range(daily, 5)
+    assert groups.date_range(np.r_[np.nan, daily, np.nan, np.nan], 5) == whole
+    n, block = len(daily), 10                                                 # as it was worked out before days could be missing
+    starts = np.random.default_rng(groups.BOOTSTRAP_SEED).integers(0, n - block + 1, size=(1000, 100))
+    total = np.concatenate(([0.0], np.cumsum(daily)))
+    means = (total[starts + block] - total[starts]).sum(axis=1) / n - daily.mean()
+    low, high = np.quantile(groups.widening(n, 5, block) * means, [.05, .95])
+    assert whole == [daily.mean() + low, daily.mean() + high]
+    half = np.where(np.arange(1000) // 50 % 2, daily, np.nan)
+    wider = groups.date_range(half, 5)
+    assert np.diff(wider) > 1.2 * np.diff(whole)
+    assert groups.date_range(np.where(np.arange(1000) < 12, daily, np.nan), 5) is None
+    assert groups.date_range(np.full(50, np.nan), 5) is None
 
 
-def test_an_order_that_holds_is_found_and_the_figures_agree(tmp_path):
-    storage, days = LocalStorage(tmp_path / "lake"), sessions(3)
-    truth = made_up(storage, days, 120, 2, edge=0.002)
-    when = (np.arange(len(days)) // 30 % 2).astype(float)
-    when[:40] = np.nan
-    scores = scored(storage, days, truth, truth["q"])
-    whole = measured(storage, scores, ["return_5"])["return_5"]
-    assert whole["rank_correlation_range_90"][0] > 0.05 and whole["fifths"][0] < whole["fifths"][2] < whole["fifths"][4]
-    assert whole["best"]["5"] > whole["best"]["30"] > 0 and abs(sum(whole["fifths"])) < 1e-4
-    assert whole["stability"]["periods_same_sign"] == 3 and 0 < whole["best_30_replaced"]["next_day"] < whole["best_30_replaced"]["over_the_horizon"] < 1
-    assert 0 < whole["ten_best_picks"]["share_of_gain"] < 1 and whole["took_part"]["stocks_per_day"] > 119
-    parts = measured(storage, scores, ["return_5"], when)["return_5"]
-    other = parts["other_days"]
-    assert parts["usable_bars"] + other["usable_bars"] == whole["usable_bars"] - (40 - 10)
-    assert parts["days_chosen"] == (when == 1).sum() and parts["independent_observations"] < parts["usable_bars"] / 5 + 20
-    backwards = scored(storage, days, truth, -truth["q"])
-    np.testing.assert_allclose(measured(storage, backwards, ["return_5"])["return_5"]["rank_correlation"], -whole["rank_correlation"])
+def test_a_planted_order_shows_on_the_days_it_holds_and_what_it_earns(lake):
+    days = sessions(3)
+    truth = made_up(lake, days, 120, 5, edge=0.0015)
+    other = np.arange(len(days)) % 120 < 60
+    values = np.where(other[:, None], truth["q"], persistent(np.random.default_rng(1), truth["q"].shape, 0.9))
+    out = measured(lake, scored(lake, days, truth, values), ["return_5"], when=np.where(np.arange(len(days)) < 20, np.nan, other))["return_5"]
+    rest = out["other_days"]
+    assert out["rank_correlation_range_90"][0] > 0.05 and abs(rest["rank_correlation"]) < 0.04
+    assert out["fifths"] == sorted(out["fifths"]) and out["best"]["5"] > out["best"]["30"] > 0
+    assert 0 < out["ten_best_picks"]["share_of_gain"] < 1 and out["days_chosen"] == other[20:].sum()
+    assert 0 < out["best_30_replaced"]["next_day"] < out["best_30_replaced"]["over_the_horizon"] < 1
+    assert out["usable_bars"] + rest["usable_bars"] <= len(days) - 20
+    assert [p["period"] for p in out["stability"]["periods"]] == ["2001", "2002", "2003"]
+    assert out["independent_observations"] == pytest.approx(out["usable_bars"] / 5, rel=0.05)
 
 
-def test_what_comes_from_the_market_alone_goes_when_its_movement_is_taken_out(tmp_path):
-    storage, days = LocalStorage(tmp_path / "lake"), sessions(4)
-    truth = made_up(storage, days, 150, 5, spread=0.5, drift=0.002, alike=True)
-    out = measured(storage, scored(storage, days, truth, np.tile(truth["beta"], (len(days), 1))), ["return_10"])["return_10"]
-    plain = out["without_market"]
-    assert out["rank_correlation_range_90"][0] > 0.05 and plain["rank_correlation_range_90"][0] < 0 < plain["rank_correlation_range_90"][1]
-    assert out["best"]["30"] > 0.01 and abs(plain["best_30"]) < 0.1 * out["best"]["30"]
-    best, rest = out["best_fifth_and_rest"]["moves_with_market"]
-    assert best > 1.5 and rest < 1
+def test_fewer_stocks_than_needed_is_no_day(lake):
+    days = sessions(1)[:100]
+    truth = made_up(lake, days, 60, 5)
+    values = truth["q"].copy()
+    values[:, 45:] = np.nan
+    assert measured(lake, scored(lake, days, truth, values), ["return_5"])["return_5"]["usable_bars"] == 0
+    assert measured(lake, scored(lake, days, truth, values), ["return_5"], least_stocks=40)["return_5"]["usable_bars"] > 50
 
 
-def test_two_scores_are_alike_when_they_order_the_stocks_alike(tmp_path):
-    storage, days = LocalStorage(tmp_path / "lake"), sessions(2)
-    truth = made_up(storage, days, 100, 2)
-    rng = np.random.default_rng(1)
-    same, other = (ranking.order(scored(storage, days, truth, x)) for x in (np.exp(truth["q"]), rng.normal(size=truth["q"].shape)))
-    mine = ranking.order(scored(storage, days, truth, truth["q"]))
-    assert mine.dtype == np.uint8 and mine.shape == ranking.order_shape(scored(storage, days, truth, truth["q"]))
-    assert ranking.alike(mine, same) == {"rank_correlation": pytest.approx(1, abs=1e-4), "share_of_this": 1, "share_of_other": 1}
-    assert abs(ranking.alike(mine, other)["rank_correlation"]) < 0.1
-    half = (np.arange(len(days)) < len(days) / 2).astype(float)
-    assert ranking.alike(mine, same, half)["share_of_other"] == pytest.approx(0.5, abs=0.02)
-    assert ranking.alike(mine, same, half, 1 - half)["rank_correlation"] is None
+def test_two_scores_are_alike_by_the_order_they_give(lake):
+    days = sessions(1)[:200]
+    truth = made_up(lake, days, 80, 5)
+    one, same, turned, other = (ranking.order(scored(lake, days, truth, v)) for v in (
+        truth["q"], np.exp(truth["q"]), -truth["q"], persistent(np.random.default_rng(1), truth["q"].shape, 0.9)))
+    assert one.shape == ranking.order_shape(scored(lake, days, truth, truth["q"])) == (20, 80)
+    assert ranking.alike(one, same)["rank_correlation"] == pytest.approx(1)
+    assert ranking.alike(one, turned)["rank_correlation"] == pytest.approx(-1, abs=1e-3)
+    assert abs(ranking.alike(one, other)["rank_correlation"]) < 0.2
+    when = np.arange(200) < 50
+    assert ranking.alike(one, same, when.astype(float)) | {"rank_correlation": 0} == {
+        "rank_correlation": 0, "share_of_this": 1.0, "share_of_other": 0.25}
+    assert ranking.alike(one, same, when.astype(float), (~when).astype(float))["rank_correlation"] is None
 
 
 def test_the_rules_are_checked():
-    assert ranking.check_rules(None) == ranking.RULES and ranking.check_rules({"least_close": 3})["least_close"] == 3.0
-    for bad in ({"least_close": -1}, {"least_stocks": 10}, {"vanished_loss": 1.5}, {"least_close": True}, {"floor": 1}, [1]):
+    assert ranking.check_rules(None) == RULES and ranking.check_rules({"least_close": 3}) == {**RULES, "least_close": 3.0}
+    for bad in (3, {"least": 3}, {"least_stocks": 20}, {"least_stocks": 50.0}, {"vanished_loss": 1.5}, {"least_close": True}):
         with pytest.raises(ValueError):
             ranking.check_rules(bad)

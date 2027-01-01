@@ -1,0 +1,171 @@
+"""rank_stocks from the assignment to the card, on made-up stocks: who is offered it, what comes back, and who never meets its signals."""
+import json
+
+import numpy as np
+import pytest
+
+from engine import lookahead, tools
+from engine.agents import agent_tool_names
+from engine.agents.toolserver import ToolSession, tool_definitions
+from engine.config import ConfigError, Instance
+from engine.instance import init_instance
+from engine.ledger import Ledger, LedgerError
+from engine.runs import check_settings, end_run, start_run
+from engine.stock_ranking import RULES
+from engine.storage import open_storage
+from engine.util import pretty_json
+from tests.stock_panels import made_up
+from tests.stores import set_config, write_store
+from tests.synth import bars_frame, dividends_frame, random_walk, splits_frame, trading_days
+from tests.test_stock_groups import needs_sandbox
+
+DAYS = trading_days(620)
+CAP, HELD = 600, 160
+DRAWN = {"set": "finders_stocks", "list": "round.csv", "seed": 1, "factors": {"predict": "return"}}
+CODE = """def select(s): return s.close > 0
+def score(s): return mean(log(s.volume), 3) - mean(log(s.volume), 40)"""
+WHEN = "def when(data):\n    c = data.series('SPY', 'close')\n    return c > c.rolling(20).mean()\n"
+TEXTS = {"title": "Busy stocks go on rising", "predicts": "The order of returns", "reason": "Made up"}
+RUNS = {"fresh_eyes": {"sees_record": False, "share": 0.5}}
+
+
+def instance(path, **rules):
+    inst = Instance(init_instance(path, "research"))
+    bars = bars_frame({"SPY": random_walk(len(DAYS), 42), "BIL": random_walk(len(DAYS), 43)})
+    storage = write_store(inst, "curated", bars, splits_frame(), dividends_frame(), DAYS[CAP - 1], finder_unseen_bars=HELD)
+    storage.put("raw/manifests/market_days.json", pretty_json({"days": {str(d): {"status": "ok"} for d in DAYS}}))
+    set_config(inst, "research", bootstrap_samples=100, lookahead_bands=1, lookahead_bands_at_registration=2, min_independent_windows=10,
+               stock_ranking={"least_stocks": 40, **rules})
+    set_config(inst, "runner", parallel_simulations=1)
+    set_config(inst, "universe", tradeable=["SPY"], non_traded=["BIL"], benchmark_fund="SPY")
+    made_up(storage, np.array(DAYS, "datetime64[D]"), 60, 8, edge=0.002)
+    return inst
+
+
+def start(inst, role="finder", drawn=DRAWN, **more):
+    return start_run(inst, open_storage(inst), role, "curated", drawn=drawn, **more)
+
+
+def test_only_a_session_drawn_from_the_set_is_offered_it_and_another_reads_what_it_always_did(tmp_path):
+    inst = instance(tmp_path / "inst")
+    with_it, other, developer = start(inst), start(inst, drawn={**DRAWN, "set": "finders_daily"}), start(inst, "developer")
+    assert with_it["stock_ranking"] == {**RULES, "least_stocks": 40}
+    assert "rank_stocks" in ToolSession(inst, with_it["id"]).tool_names and "mcp__research__rank_stocks" in agent_tool_names("finder", with_it)
+    given = {t.name: t for t in tool_definitions("finder", "curated", with_it)}
+    assert "outcome" in given["register_signal"].input_schema["properties"] and "rank_stocks" in given["register_signal"].description
+    about = tools.list_universe(inst, with_it["id"])["result"]
+    assert "dividend" in about["rank_stocks"]["columns"] and "at least $5 and a traded value of at least $2,000,000" in about["rank_stocks"]["takes_part"]
+    for record in (other, developer):
+        assert "stock_ranking" not in record and "rank_stocks" not in ToolSession(inst, record["id"]).tool_names
+        said = [(t.name, t.description, t.input_schema) for t in tool_definitions(record["role"], "curated", record)]
+        before = {k: v for k, v in record.items() if k != "round"}
+        assert said == [(t.name, t.description, t.input_schema) for t in tool_definitions(record["role"], "curated", before)]
+        assert "rank_stocks" not in json.dumps([said, tools.list_universe(inst, record["id"])])
+        with pytest.raises(tools.ToolError):
+            tools.call_tool(inst, record["id"], "rank_stocks", {})
+    assert "rank_stocks" not in tools.tools_for("finder", {"store": "intraday", "stock_ranking": RULES})
+
+
+def test_settings():
+    assert "stock_ranking" not in check_settings({}, "test")
+    assert check_settings({"stock_ranking": {"least_close": 3}}, "test")["stock_ranking"] == {**RULES, "least_close": 3.0}
+    with pytest.raises(ConfigError, match="least_stocks"):
+        check_settings({"stock_ranking": {"least_stocks": 3}}, "test")
+
+
+@needs_sandbox
+def test_from_a_test_to_a_card_that_only_sessions_with_the_tool_meet(tmp_path, monkeypatch):
+    monkeypatch.setattr(lookahead, "MAX_PARALLEL", 2)
+    inst = instance(tmp_path / "inst")
+    ledger, run = Ledger(inst.ledger_dir), start(inst)["id"]
+
+    def call(name, args, run=run):
+        return tools.call_tool(inst, run, name, args)
+
+    # nothing runs, and nothing counts, for what is not in the language
+    for bad in ({"code": CODE.replace("s.volume", "s.stock_id")}, {"code": CODE.replace("score", "value")}, {"outcomes": ["return_7"]},
+                {"when": "def signal(data):\n    return data.series('SPY', 'close')"}, {"when": WHEN + "\nimport os\n"}):
+        doc = call("rank_stocks", {"code": CODE, "outcomes": ["return_5"], **bad})
+        assert doc["status"] == "rejected" and doc["trials"] == 0, doc
+
+    doc = call("rank_stocks", {"code": CODE, "when": WHEN, "outcomes": ["return_5", "volume_10"]})
+    assert doc["status"] == "ok" and doc["trials"] == 2, json.dumps(doc)
+    told = doc["result"]["outcomes"]["return_5"]
+    assert told["rank_correlation"] > 0.1 and set(told["best"]) == {"5", "10", "20", "30"} and told["other_days"]["usable_bars"] > 50
+    assert doc["result"]["registration"]["enough"]["return_5"] is True
+    assert len(json.dumps(doc)) < 9000                                                    # figures, and no row of a stock
+    later = call("rank_stocks", {"code": CODE, "when": "def when(data):\n    return data.series('SPY', 'close').rank() > 100\n", "outcomes": ["return_5", "return_3"]})
+    assert later["rejection"]["check"] == "look_ahead" and later["trials"] == 2
+    strange = call("rank_stocks", {"code": CODE, "when": "def when(data):\n    return data.series('SPY', 'close')\n", "outcomes": ["return_5"]})
+    assert strange["rejection"]["check"] == "when"
+    broken = call("rank_stocks", {"code": CODE.replace("s.close > 0", "s.sample_part > 0"), "outcomes": ["return_5"]})
+    assert broken["status"] == "error" and "most_traded" not in str(broken) and broken["trials"] == 1
+
+    given = {"trial_id": doc["trial_id"], **TEXTS}
+    assert "outcome must name one" in call("register_signal", given)["rejection"]["message"]
+    made = call("register_signal", {**given, "outcome": "return_5"})
+    assert made["status"] == "ok" and made["trials"] == 0, made
+    assert made["result"]["signal_id"] == "stk-0001" and made["result"]["status"] == "registered" and set(made["result"]["unseen"]) == {"bars", "note"}
+    assert "already registered as stk-0001" in call("register_signal", {**given, "outcome": "return_5"})["rejection"]["message"]
+    card = ledger.read_stock_signal("stk-0001")
+    assert ledger.read_code(card["code_sha256"]) == CODE and card["when"].strip() == WHEN.strip()
+    assert card["rules"] == {**RULES, "least_stocks": 40} and card["outcome"] == {"kind": "stock_return", "horizon": 5}
+    assert card["measurements"] == ledger.find_trial(doc["trial_id"])["figures"]["return_5"]
+    unseen = card["unseen"]
+    assert (unseen["first_day"], unseen["last_day"], unseen["bars"]) == (str(DAYS[CAP - HELD]), str(DAYS[CAP - 1]), HELD)
+    assert unseen["measurements"]["rank_correlation"] > 0.1 and card["confirmation"]["status"] == "confirmed"
+    assert unseen["measurements"]["usable_bars"] + unseen["measurements"]["other_days"]["usable_bars"] == HELD - 6
+    assert call("correct_signal", {"signal_id": "stk-0001", "correction": "One thing more"})["status"] == "ok"
+
+    # the same score on every day, in a later session: a copy for the same outcome, and not for another
+    second = start(inst)["id"]
+    again = call("rank_stocks", {"code": CODE.replace("mean(log(s.volume), 3)", "1 + mean(log(s.volume), 3)"), "outcomes": ["return_5", "return_20"]}, second)
+    assert again["status"] == "ok", again
+    copy, new = (call("register_signal", {"trial_id": again["trial_id"], **TEXTS, "outcome": o}, second)["result"] for o in ("return_5", "return_20"))
+    assert copy["status"] == "duplicate" and copy["duplicate_of"] == "stk-0001" and new["status"] == "registered"
+    assert new["most_similar"]["signal_id"] == "stk-0001" and new["most_similar"]["share_of_other"] == 1
+    item = call("search_ledger", {"id": "stk-0001"}, second)["result"]["item"]
+    assert item["corrections"] == ["One thing more"] and "measurements" not in item["unseen"] and "confirmation" not in item
+    assert "stk-0003" in json.dumps(call("search_ledger", {}, second))
+
+    # one with fresh eyes is told of its own work alone, and its card of all
+    fresh = start(inst, fresh_eyes=RUNS["fresh_eyes"])["id"]
+    test = call("rank_stocks", {"code": CODE, "outcomes": ["return_5"]}, fresh)
+    told = call("register_signal", {"trial_id": test["trial_id"], **TEXTS}, fresh)
+    assert told["status"] == "ok", told
+    assert told["result"]["status"] == "registered" and told["result"]["most_similar"] is None
+    card = ledger.read_stock_signal(told["result"]["signal_id"])
+    assert card["status"] == "duplicate" and card["told"]["status"] == "registered"
+    assert "stk-0001" not in json.dumps(call("search_ledger", {}, fresh))
+
+    # everyone else passes over them
+    assert ledger.signals() == [] and len(ledger.stock_signals()) == 4
+    with pytest.raises(LedgerError):
+        ledger.read_signal("stk-0001")
+    for role, drawn in (("finder", None), ("developer", None)):
+        other = start(inst, role, drawn)["id"]
+        assert "stk-" not in json.dumps(call("search_ledger", {}, other))
+        assert call("search_ledger", {"id": "stk-0001"}, other)["status"] == "rejected"
+    for name in (run, second, fresh):
+        end_run(inst, name)
+
+
+@needs_sandbox
+def test_values_that_change_on_the_longer_history_are_refused(tmp_path, monkeypatch):
+    from engine.tools import stock_ranking as tool
+
+    inst = instance(tmp_path / "inst")
+    run = start(inst)["id"]
+    test = tools.call_tool(inst, run, "rank_stocks", {"code": CODE, "outcomes": ["return_3"]})
+    plain = tool._scores
+
+    def leaky(ctx, runner, code, keys, edges):
+        scores, screen = plain(ctx, runner, code, keys, edges)
+        if len(ctx.market) not in (len(keys),):
+            scores.values[len(scores.values) - HELD - 1, 0] += 1e-3
+        return scores, screen
+
+    monkeypatch.setattr(tool, "_scores", leaky)
+    doc = tools.call_tool(inst, run, "register_signal", {"trial_id": test["trial_id"], **TEXTS})
+    assert doc["rejection"]["check"] == "read_later_data" and doc["trials"] == 1
+    assert Ledger(inst.ledger_dir).stock_signals() == []
