@@ -50,18 +50,20 @@ QUIET = 0.01                             # volatility a year below which one is 
 # config/research.yaml, `stock_ranking`: who takes part, and what a holder of a fallen stock that vanishes loses on top
 RULES = {"least_close": 5.0, "least_traded_value": 2_000_000.0, "least_stocks": 50, "vanished_loss": 0.30}
 
-ASSIGNMENT_SET = "finders_stocks"        # of config/assignment_sets.yaml: only a session with a text from it is offered any of this
+BLOCK = "single_stocks"                  # of config/assignment_sets.yaml: only a session whose assignment holds it is offered any of this
 
 COLUMNS = ("stock_id", "date", "known_date", "return_flagged", "high", "low", "close", "volume", "traded_value", "close_return",
            "intraday_return", "overnight_return", "dividend")
 
 
 def check_rules(given) -> dict:
-    """The rules in `given` over RULES. Raises ValueError with every problem in it."""
-    if given is None:
+    """The rules in `given` over RULES, or none where it is off. Raises ValueError with every problem in it."""
+    if given is None or given is False:
+        return {}
+    if given is True:
         given = {}
     if not isinstance(given, dict):
-        raise ValueError("stock_ranking must hold its settings as `name: value` lines")
+        raise ValueError("stock_ranking must be true or false, or hold its settings as `name: value` lines")
     problems = [f"stock_ranking has no setting {k}" for k in given if k not in RULES]
     ranges = {"least_close": (0, None), "least_traded_value": (0, None), "least_stocks": (PICKS, None), "vanished_loss": (0, 1)}
     for name, (low, high) in ranges.items():

@@ -11,7 +11,7 @@ from engine.agents import agent_tool_names
 from engine.agents.launcher import _ledger_view, signals_registered
 from engine.agents.settings import Budget
 from engine.agents.toolserver import ToolSession, tool_definitions
-from engine.assignments import NotOffered, draw_for, drawn_from, for_instance, load_sets, write_sessions
+from engine.assignments import draw_for, drawn_from, for_instance, load_sets, write_sessions
 from engine.config import ConfigError, Instance
 from engine.curated import load_index
 from engine.handoff import handoff
@@ -28,7 +28,7 @@ from tests.test_stock_groups import needs_sandbox
 
 DAYS = trading_days(620)
 CAP, HELD = 600, 160
-DRAWN = {"set": "finders_stocks", "list": "round.csv", "seed": 1, "factors": {"predict": "return"}}
+DRAWN = {"set": "finders_daily", "list": "round.csv", "seed": 1, "factors": {"funds": "single_stocks", "predict": "return"}}
 CODE = """def select(s): return s.close > 0
 def score(s): return mean(log(s.volume), 3) - mean(log(s.volume), 40)"""
 WHEN = "def when(data):\n    c = data.series('SPY', 'close')\n    return c > c.rolling(20).mean()\n"
@@ -53,9 +53,9 @@ def start(inst, role="finder", drawn=DRAWN, **more):
     return start_run(inst, open_storage(inst), role, "curated", drawn=drawn, **more)
 
 
-def test_only_a_session_drawn_from_the_set_is_offered_it_and_another_reads_what_it_always_did(tmp_path):
+def test_only_a_session_whose_assignment_is_about_stocks_is_offered_it_and_another_reads_what_it_always_did(tmp_path):
     inst = instance(tmp_path / "inst")
-    with_it, other, developer = start(inst), start(inst, drawn={**DRAWN, "set": "finders_daily"}), start(inst, "developer")
+    with_it, other, developer = start(inst), start(inst, drawn={**DRAWN, "factors": {"funds": "us"}}), start(inst, "developer")
     assert with_it["stock_ranking"] == {**RULES, "least_stocks": 40}
     assert "rank_stocks" in ToolSession(inst, with_it["id"]).tool_names and "mcp__research__rank_stocks" in agent_tool_names("finder", with_it)
     given = {t.name: t for t in tool_definitions("finder", "curated", with_it)}
@@ -73,31 +73,34 @@ def test_only_a_session_drawn_from_the_set_is_offered_it_and_another_reads_what_
     assert "rank_stocks" not in tools.tools_for("finder", {"store": "intraday", "stock_ranking": RULES})
 
 
-def test_the_set_can_be_drawn_where_there_is_a_stock_table_with_dividends(tmp_path, monkeypatch):
+def test_single_stocks_are_drawn_where_the_setting_is_on_and_there_is_a_stock_table_with_dividends(tmp_path, monkeypatch):
+    def offered():
+        return "single_stocks" in for_instance(inst, load_sets(inst)["finders_daily"])[0].factors["funds"]
+
     inst = instance(tmp_path / "inst")
-    s = load_sets(inst)["finders_stocks"]
-    assert for_instance(inst, s) == (s, [])
+    assert offered()
     storage = open_storage(inst)
     assert available(storage, load_index(storage), "2022-01-01") and not available(storage, load_index(storage), "2020-01-01")
     f = inst.config_dir / "assignment_sets.yaml"
     sets = yaml.safe_load(f.read_text())
-    sets["rounds"]["finder"] = {"finders_daily": 0.5, "finders_stocks": 0.5}
+    sets["sets"]["finders_daily"]["factors"]["funds"]["blocks"]["single_stocks"]["share"] = 0.5
     f.write_text(yaml.safe_dump(sets, sort_keys=False))
     whole = draw_for(inst, "finder", 8, 1)
-    assert [(s.name, len(r.rows)) for s, r in whole.parts] == [("finders_daily", 4), ("finders_stocks", 4)]
     files = list(write_sessions(inst, whole.name, whole.order, 1).parent.glob("*_1_*.md"))
-    assert len(files) == 8
-    for file in files:
-        found = drawn_from(file, file.read_text())
-        assert ("stock_ranking" in start(inst, drawn=found)) == (found["set"] == "finders_stocks")
+    given = [("stock_ranking" in start(inst, drawn=drawn_from(f, f.read_text())), "`rank_stocks`" in f.read_text()) for f in files]
+    assert sorted(given) == [(False, False)] * 4 + [(True, True)] * 4
+    set_config(inst, "research", stock_ranking=False)
+    assert not offered() and "stock_ranking" not in start(inst)
+    set_config(inst, "research", stock_ranking=True)
+    assert offered() and start(inst)["stock_ranking"] == RULES
     monkeypatch.setattr(stock_ranking, "available", lambda *args: False)
-    with pytest.raises(NotOffered, match="stock_ranking"):
-        for_instance(inst, s)
-    assert "stock_ranking" not in start(inst)
+    assert not offered() and "stock_ranking" not in start(inst)
 
 
 def test_settings():
-    assert "stock_ranking" not in check_settings({}, "test")
+    for off in ({}, {"stock_ranking": False}, {"stock_ranking": None}):
+        assert "stock_ranking" not in check_settings(off, "test")
+    assert check_settings({"stock_ranking": True}, "test")["stock_ranking"] == RULES
     assert check_settings({"stock_ranking": {"least_close": 3}}, "test")["stock_ranking"] == {**RULES, "least_close": 3.0}
     with pytest.raises(ConfigError, match="least_stocks"):
         check_settings({"stock_ranking": {"least_stocks": 3}}, "test")

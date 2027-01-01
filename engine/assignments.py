@@ -65,11 +65,15 @@ class AssignmentSet:
     others: tuple[int, int]                          # the fewest and the most of the other factors that one fixes
     leave_out: tuple[dict[str, tuple[str, ...]], ...]      # {factor: blocks}: no assignment has one of each
     needs: dict[tuple[str, str], str]                # (factor, block) -> what it needs, one of NEEDS
+    shares: dict[tuple[str, str], float]             # (factor, block) -> its share of the sessions, where it has one of its own
+    rewords: dict[tuple[str, str], dict[tuple[str, str], str]]     # (factor, block) -> what other blocks say beside it
     file: Path
 
     def text(self, blocks: Mapping[str, str]) -> str:
         """The assignment that fixes these factors, each with this block."""
         words = {factor: self.factors[factor][block] for factor, block in blocks.items()}
+        for fixed in blocks.items():
+            words.update({f: said for (f, b), said in self.rewords.get(fixed, {}).items() if blocks.get(f) == b})
         words[POINTS] = "\n".join(line.replace("{" + f + "}", words[f]) for f, line in self.lines.items() if f in words)
         return PLACE.sub(lambda m: words.get(m[1], m[0]), self.frame)
 
@@ -163,7 +167,7 @@ def _set(name, about, f: Path) -> AssignmentSet:
     need(store in STORES, f"there is no store {store!r}; it must be one of {', '.join(STORES)}")
     need(isinstance(frame, str) and isinstance(factors, dict) and factors, "frame must be a text, and factors must name at least one factor")
 
-    blocks, lines, needs = {}, {}, {}
+    blocks, lines, needs, shares, rewords = {}, {}, {}, {}, {}
     for factor, has in factors.items():
         named(factor)
         need(factor not in (*COLUMNS, POINTS), f"a factor cannot be called {factor}, a word used for something else; give it another name")
@@ -178,13 +182,20 @@ def _set(name, about, f: Path) -> AssignmentSet:
             named(block)
             what, kind = f"block {block} of {factor}", has.get("needs")
             if isinstance(words, dict):
-                need(set(words) == {"needs", "words"}, f"{what} must be its words, or have needs and words")
-                kind, words = words["needs"], words["words"]
+                need("words" in words and len(words) > 1 and set(words) <= {"needs", "words", "share", "rewords"},
+                     f"{what} must be its words, or have words and needs, share or rewords")
+                kind = words.get("needs", kind)
+                if "share" in words:
+                    shares[factor, block] = words["share"]
+                if "rewords" in words:
+                    rewords[factor, block] = words["rewords"]
+                words = words["words"]
             if kind is not None:
                 need(kind in NEEDS, f"{what} needs {kind!r}; it must be one of {', '.join(NEEDS)}")
+                need(kind != STOCK_RANKING or block == stock_ranking.BLOCK, f"{what} needs {STOCK_RANKING}, so it must be called "
+                                                                            f"{stock_ranking.BLOCK}: a session is offered it by that name")
                 needs[factor, block] = kind
-            need(isinstance(words, str) and words.strip(), f"{what} must have words")
-            need(MARKS.issuperset(PLACE.findall(words)), f"{what} has a place to fill in, which only the frame and the lines may have")
+            _check_words(need, what, words)
             blocks[factor][block] = words
 
     always = about.get("always") or []
@@ -194,6 +205,24 @@ def _set(name, about, f: Path) -> AssignmentSet:
     others = [others, others] if type(others) is int else others
     need(isinstance(others, list) and len(others) == 2 and all(type(x) is int for x in others) and 0 <= others[0] <= others[1] <= len(rest),
          f"others must be a number, or the fewest and the most, such as [2, 3], of the {len(rest)} factors that are not always fixed")
+
+    for (factor, block), share in shares.items():
+        need(type(share) in (int, float) and 0 < share < 1, f"the share of block {block} of {factor} must be a number above 0 and below 1, "
+                                                            f"such as 0.2, and not {share!r}")
+    for factor in {factor for factor, _ in shares}:
+        mine, most = [x for (f, _), x in shares.items() if f == factor], 1 if factor in always else sum(others) / 2 / len(rest)
+        need(len(mine) < len(blocks[factor]) and sum(mine) < most, f"the shares of the blocks of {factor} must add up to less than {most:.3g}, the "
+                                                                   "share of the sessions that fix it, and leave another block without one")
+    for (factor, block), others_say in rewords.items():
+        what, flat = f"rewords of block {block} of {factor}", {}
+        need(isinstance(others_say, dict) and others_say and all(isinstance(x, dict) for x in others_say.values()),
+             f"{what} must name other factors, each with blocks and the words that they have beside it")
+        for f, said in others_say.items():
+            for b, words in said.items():
+                need(f != factor and f in blocks and b in blocks[f], f"{what} names {f}: {b}, and no other factor has such a block")
+                _check_words(need, f"{b} of {f} in {what}", words)
+                flat[f, b] = words
+        rewords[factor, block] = flat
 
     # the frame and the factors must fit, whichever factors an assignment fixes
     places = set(PLACE.findall(frame))
@@ -220,9 +249,14 @@ def _set(name, about, f: Path) -> AssignmentSet:
                 need(factor in blocks and isinstance(block, str) and block in blocks[factor],
                      f"leave_out names {factor}: {block}, and the set has no such block")
         leave_out.append(ruled)
-    s = AssignmentSet(name, role, store, frame, blocks, lines, frozenset(always), (others[0], others[1]), tuple(leave_out), needs, f)
+    s = AssignmentSet(name, role, store, frame, blocks, lines, frozenset(always), (others[0], others[1]), tuple(leave_out), needs, shares, rewords, f)
     _check_possible(s)
     return s
+
+
+def _check_words(need, what: str, words) -> None:
+    need(isinstance(words, str) and words.strip(), f"{what} must have words")
+    need(MARKS.issuperset(PLACE.findall(words)), f"{what} has a place to fill in, which only the frame and the lines may have")
 
 
 class NotOffered(ConfigError):
@@ -261,7 +295,9 @@ def for_instance(inst: Instance, s: AssignmentSet) -> tuple[AssignmentSet, list[
     if lost and (lost.keys() - s.lines.keys() or not (fewest or lines.keys() & always)):
         raise NotOffered(f"{s.file}, set {s.name}: no whole assignment is left without {', '.join(lost)}, which needs "
                          f"{', '.join(lost.values())}. Sessions on the {s.store} store of this instance are not offered that")
-    left = replace(s, factors=factors, lines=lines, always=always, others=(fewest, most))
+    # a share holds beside blocks without one: where none of those is left, the rest take turns
+    shares = {(f, b): x for (f, b), x in s.shares.items() if b in factors.get(f, ()) and any((f, other) not in s.shares for other in factors[f])}
+    left = replace(s, factors=factors, lines=lines, always=always, others=(fewest, most), shares=shares)
     _check_possible(left, NotOffered)
     return left, [*(f"{f} ({kinds})" for f, kinds in lost.items()), *(f"{b} of {f} ({kind})" for (f, b), kind in gone.items() if f not in lost)]
 
@@ -290,7 +326,7 @@ def _offered(inst: Instance, s: AssignmentSet) -> set[str]:
     kinds.update(e["source"] for e in offered)
     if (s.role, s.store) == ("finder", "curated") and settings[STOCK_GROUPS] and stock_groups.available(load_index(storage), cap):
         kinds.add(STOCK_GROUPS)
-    if (s.role, s.store, s.name) == ("finder", "curated", stock_ranking.ASSIGNMENT_SET) and stock_ranking.available(
+    if (s.role, s.store) == ("finder", "curated") and REAL_MARKET in kinds and settings.get(STOCK_RANKING) and stock_ranking.available(
             storage, load_index(storage), cap):
         kinds.add(STOCK_RANKING)
     return kinds
@@ -310,7 +346,8 @@ class Round:
 
 def draw(s: AssignmentSet, sessions: int, seed: int) -> Round:
     """A round in which every factor is fixed about equally often, every block of a factor comes up about equally often,
-    and every pair of blocks of two factors meets at least once where the number of sessions allows it. The same set,
+    and every pair of blocks of two factors meets at least once where the number of sessions allows it. A block with a share
+    of its own comes up in that share of the sessions, and the others of its factor share the rest evenly. The same set,
     number and seed always give the same round.
 
     It deals the factors and their blocks out evenly. Then two sessions exchange what they fix for as long as that lets
@@ -386,9 +423,13 @@ def _dealt(s: AssignmentSet, sessions: int, rng: random.Random) -> list[tuple[st
             fixed[f].append(i)
     rows = [[None] * len(s.factors) for _ in range(sessions)]
     for at, (f, blocks) in enumerate(s.factors.items()):
-        blocks = rng.sample(list(blocks), len(blocks))
+        own = [b for b in blocks if (f, b) in s.shares]
+        rest = [b for b in blocks if b not in own]
+        rest = rng.sample(rest, len(rest))
+        # a share of the sessions rounded up or down, and up as often as it should be, so that many small rounds keep it too
+        dealt = [b for b in own for _ in range(floor(s.shares[f, b] * sessions + rng.random()))][:len(fixed[f])]
         for n, i in enumerate(rng.sample(fixed[f], len(fixed[f]))):
-            rows[i][at] = blocks[n % len(blocks)]
+            rows[i][at] = dealt[n] if n < len(dealt) else rest[(n - len(dealt)) % len(rest)]
     return [tuple(row) for row in rows]
 
 

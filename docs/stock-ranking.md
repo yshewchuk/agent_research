@@ -4,7 +4,9 @@ A finder can write a formula that puts the stocks of the year's sample in order 
 
 ## Turning it on
 
-The tool, `rank_stocks`, is offered to a session only when its assignment was drawn from the set `finders_stocks` ([assignments](assignments.md)), on daily bars of the owner's own store. Give that set a share under `rounds` in `config/assignment_sets.yaml`. It is 0 in the template, and every other session reads and sends exactly what it did before. An instance with its own file has to copy the set in by hand. `stock_ranking` in `config/research.yaml` holds who takes part, frozen in the run's record when it starts:
+Set `stock_ranking: true` in `config/research.yaml`. Where the store has the stock table with dividends, "single stocks" is then drawn as one of the kinds of funds in the set `finders_daily` (the block `single_stocks`, see [assignments](assignments.md)), on daily bars of the owner's own store. Give the block a `share` to have it more often. Only a session whose assignment holds the block is offered the tool, `rank_stocks`. It has all the other tools of a finder as well. Every other session reads and sends exactly what it did before. An instance with its own `assignment_sets.yaml` has to copy the block in by hand.
+
+In place of `true` the setting can change who takes part. It is frozen in the run's record when it starts:
 
 | Setting | Default | Meaning |
 |---|---|---|

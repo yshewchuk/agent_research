@@ -124,8 +124,8 @@ SIGNAL_RULE_SETTINGS = ("strategy_signals", "least_strength")
 # held_up_shown: a finder is shown beside a test how many earlier signals like it held up (the same)
 # more_series: a run is also offered the series under `more_series` in config/universe.yaml, and its charts can give each series a panel
 OFF_UNLESS_SET = ("backtest_details", "backtest_time_shift", "strength_shown", "held_up_shown", series_rules.MORE)
-# who takes part where single stocks are put in order: engine/stock_ranking.py, RULES. Among a run's settings only where the
-# file has it; the record of a run that may use it has the whole set (`start_run`)
+# on or off, or who takes part where single stocks are put in order: engine/stock_ranking.py, RULES. Among a run's settings only
+# where it is on; the record of a run that may use it has the rules a second time (`start_run`)
 STOCK_RANKING = "stock_ranking"
 # the settings that are whole numbers, with the range each may take (None: no upper end)
 WHOLE_NUMBER_SETTINGS = {
@@ -186,7 +186,8 @@ def check_settings(given, where: str) -> dict:
                 problems.append(f"{key} must be true or false, not {given[key]!r}")
     if STOCK_RANKING in given:
         try:
-            out[STOCK_RANKING] = stock_ranking.check_rules(given[STOCK_RANKING])
+            if rules := stock_ranking.check_rules(given[STOCK_RANKING]):
+                out[STOCK_RANKING] = rules
         except ValueError as e:
             problems.append(str(e))
     if "duplicate_threshold" in given:
@@ -655,10 +656,11 @@ def start_run(inst: Instance, storage: Storage, role: str, store: str, assignmen
         if (role == "finder" and store == "curated" and frozen["settings"]["stock_groups"]
                 and stock_groups.available(load_index(storage), record["cap"])):
             record["stock_groups"] = True
-        # only for a session with an assignment from the set that is about single stocks
-        if (role == "finder" and store == "curated" and (drawn or {}).get("set") == stock_ranking.ASSIGNMENT_SET
+        # only for a session whose assignment is about single stocks
+        if (role == "finder" and store == "curated" and STOCK_RANKING in frozen["settings"]
+                and stock_ranking.BLOCK in ((drawn or {}).get("factors") or {}).values()
                 and stock_ranking.available(storage, load_index(storage), record["cap"])):
-            record[STOCK_RANKING] = stock_ranking.check_rules(frozen["settings"].get(STOCK_RANKING))
+            record[STOCK_RANKING] = dict(frozen["settings"][STOCK_RANKING])
         if role == "evaluator":
             record.update(submissions=targets, reviews={}, evaluations_started=[])
         runtimes.keep_for(record, inst, sandbox)

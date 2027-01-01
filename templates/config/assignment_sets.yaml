@@ -14,9 +14,13 @@
 #                 job `return` together with one of those two groups of funds
 # A block that speaks of something not every store has names it: {needs: orats, words: ...}. A factor can have `needs`
 # too, for all of its blocks. It is one of cboe, events, orats, treasury, prices, auctions, foreign_holidays, stress (series,
-# docs/series.md), stock_groups, stock_ranking (single stocks, docs/stock-ranking.md, in the set finders_stocks alone), and
+# docs/series.md), stock_groups, stock_ranking (docs/stock-ranking.md, only for a block called single_stocks), and
 # real_market: the kinds of funds and the dates, which a made-up market lacks. Where sessions are not offered it, the
 # block is left out of the round, and so is a factor without any block left.
+#
+# The blocks of a factor take turns. {share: 0.2, words: ...} gives one of them a share of the set's sessions of its own,
+# and the others share the rest evenly. {rewords: {factor: {block: words}}, words: ...} gives blocks of other factors other
+# words in the assignments that hold this one.
 #
 # Words may hold two marks, which are taken out before the agent reads the text. {needs_web}: the session always has web
 # access (docs/web-access.md), so the block needs real_market. {needs_record}: the session always sees earlier work.
@@ -28,9 +32,8 @@
 # of the sessions. So every round holds sessions on daily and on five-minute bars, and nobody has to think of it. The shares
 # of a role add up to 1 (thirds as 0.34, 0.33 and 0.33), and 0 leaves a set out. A set that no session here could work on,
 # such as one on five-minute bars where there are none, is left out too, and the others share the round.
-# finders_stocks puts single stocks in order (docs/stock-ranking.md). Give it a share to start with it.
 rounds:
-  finder: {finders_daily: 0.75, finders_five_minute: 0.25, finders_stocks: 0}
+  finder: {finders_daily: 0.75, finders_five_minute: 0.25}
   developer: {developers_daily: 0.75, developers_five_minute: 0.25}
 
 sets:
@@ -199,6 +202,27 @@ sets:
           government: government bonds
           corporate: corporate bonds
           together: shares and bonds together
+          # Only where research.yaml turns on `stock_ranking` and the store has the stock table. Without a share it comes up
+          # as often as each kind of fund; `share: 0.2` makes it a fifth of this set's sessions
+          single_stocks:
+            needs: stock_ranking
+            words: single stocks instead of funds (a score that puts many of them in order each day, with `rank_stocks`), where other data can say on which days the order counts
+            rewords:
+              predict:
+                return: the returns of the stocks at the top of your order
+                relative: the returns of the stocks at the top of your order, once their movement with the market is taken out
+                ranking: how the stocks will rank against each other by how much they are traded, beyond what each one's own past leads one to expect
+                falls: how far the stocks' prices will swing, beyond what each one's own past leads one to expect
+              data:
+                own_price: each stock's own past prices (returns over various windows, trends, reversals, distance from highs and lows, volatility)
+                own_volume_shape: each stock's own past volume and daily bar shape (unusual volume, the day's range, where the close sits in the range, gaps at the open)
+              how_far:
+                days: 3 trading days
+                three_four_weeks: 20 trading days
+              begin:
+                survey: "with a broad survey: many plain scores, each made of one thing. Then look further into what stands out."
+                pictures: "with pictures: chart what the best stocks of a few plain scores return beside all the others, look for behaviour that repeats, then turn it into a formula."
+                adds: "{needs_record}with the signals on record that put stocks in order. Find a score that orders them differently and still says something. If there are none yet, begin with plain scores of your own."
       data:
         line: "- **Kind of data:** {data}."
         blocks:
@@ -226,6 +250,7 @@ sets:
           days: 1 to 3 trading days
           one_two_weeks: 5 to 10 trading days
           three_four_weeks: 15 to 20 trading days
+          two_three_months: 40 or 60 trading days
       begin:
         line: "- **Where to begin:** {begin}"
         blocks:
@@ -318,52 +343,3 @@ sets:
       # the survey is about the other funds, and pictures of the funds show no option prices and no rates
       - {begin: survey, data: [own_price, own_volume_shape, calendar, option_prices, rates, events]}
       - {begin: pictures, data: [option_prices, rates]}
-
-  # Signals that put single stocks in order, on daily bars. Only sessions with a text from this set are offered the tool.
-  finders_stocks:
-    role: finder
-    store: curated
-    frame: |
-      Find a score that puts the stocks of a large sample in order, so that the stocks at the top of the order later differ from the rest in {predict}.
-
-      This is the ground to search:
-
-      {points}
-
-      Your tool is `rank_stocks`. It takes your formulas and gives you figures about the whole order; no stock is ever shown or named. No candidate is given, and everything else is yours to choose. Search this ground with curiosity and patience. Most ideas will fail. That is expected, and each failure tells you where to look next. If the evidence leads you past one of these points, follow it and say why. The ledger shows which questions have been asked, not that the subject is used up.
-
-      Register each distinct signal that holds up, with its reason. If nothing holds up, report that: it is a useful result too.
-    always: [predict]
-    others: 3
-    factors:
-      predict:
-        needs: stock_ranking
-        blocks:
-          return: what they return
-          volatility: how much their prices swing, beyond what each stock's own past leads one to expect
-          volume: how much they are traded, beyond what each stock's own past leads one to expect
-      how_far:
-        line: "- **How far ahead:** {how_far}."
-        blocks:
-          days: 3 or 5 trading days
-          weeks: 10 or 20 trading days
-          months: 40 or 60 trading days
-      made_of:
-        line: "- **What the score is made of:** {made_of}."
-        blocks:
-          own_price: each stock's own past prices (returns over various windows, how much they vary, where the day's open, high, low and close lie)
-          own_volume: each stock's own past trading (the shares and the value traded, and how they change)
-          together: several kinds of data about each stock together, so that each says something the others do not
-      days:
-        line: "- **Which days:** {days}."
-        blocks:
-          every: every day
-          conditions: only the days on which conditions hold that you find, given to the tool as `when`
-      begin:
-        line: "- **Where to begin:** {begin}"
-        blocks:
-          published:
-            needs: real_market
-            words: "{needs_web}with what other people have published about choosing among many stocks: videos, articles, papers. Rebuild a rule as exactly as the formulas allow and compare your figures with the source's before you change anything."
-          survey: "with a broad survey: many plain scores, each made of one thing. Then look further into what stands out."
-          adds: "{needs_record}with the signals on record that put stocks in order. Find a score that orders them differently and still says something. If there are none yet, begin with plain scores of your own."
