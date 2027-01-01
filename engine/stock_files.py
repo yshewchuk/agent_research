@@ -34,10 +34,14 @@ OPEN_FOR = timedelta(days=2)             # a run that started earlier and was ne
 INDEX, YEAR, PART = ".json", ".parquet", ".part"
 
 
+def _kept(storage: Storage) -> "StockFiles | None":
+    return getattr(storage, "kept", None)               # a made-up market's lake in memory is no `Storage`
+
+
 def index_of(storage: Storage, sha256: str) -> dict:
     """The store's index with this checksum. ValueError where the store has another one by now and this one is not kept."""
-    if storage.kept is not None:
-        return json.loads(storage.kept.get(sha256 + INDEX, lambda: storage.get(index_key())))
+    if (kept := _kept(storage)) is not None:
+        return json.loads(kept.get(sha256 + INDEX, lambda: storage.get(index_key())))
     index, now = load_index_document(storage)
     if now != sha256:
         raise ValueError("the store changed")
@@ -46,8 +50,8 @@ def index_of(storage: Storage, sha256: str) -> dict:
 
 def read_year(storage: Storage, entry: dict) -> bytes:
     """The file of this entry of the index. ValueError where the store has another one by now and this one is not kept."""
-    if storage.kept is not None:
-        return storage.kept.get(entry["sha256"] + YEAR, lambda: storage.get(entry["key"]))
+    if (kept := _kept(storage)) is not None:
+        return kept.get(entry["sha256"] + YEAR, lambda: storage.get(entry["key"]))
     raw = storage.get(entry["key"])
     if sha256_hex(raw) != entry["sha256"]:
         raise ValueError("the stock table changed")
@@ -56,7 +60,7 @@ def read_year(storage: Storage, entry: dict) -> bytes:
 
 def year_holds(storage: Storage, entry: dict) -> bool:
     """Whether `read_year` would find the file that the index names."""
-    if storage.kept is not None and storage.kept.read(entry["sha256"] + YEAR) is not None:
+    if (kept := _kept(storage)) is not None and kept.read(entry["sha256"] + YEAR) is not None:
         return True
     return storage.holds(entry["key"], entry["sha256"])
 
