@@ -384,7 +384,18 @@ def test_multiple_actions_in_gap_and_dividends_stay_in_price_returns(lake):
     assert t.volume[0] == 100 and t.close_return[1] == pytest.approx(-.02)
     assert t.close_return[2] == pytest.approx(48 / 49 - 1)
     assert t.overnight_return[2] == pytest.approx(48 / 49 - 1)
-    assert pd.isna(t.dividend[0]) and t.dividend[1:].tolist() == pytest.approx([.02, 1 / 49])
+    assert t.dividend[:2].isna().all() and t.dividend[2] == pytest.approx(1 / 49)
+    assert not t.dividend_flagged.any()
+
+
+def test_across_missing_sessions_a_payment_is_unknown_and_none_is_zero(lake):
+    """A payment there is a fraction of a close that is not in the file: 30 of 200, not of 100."""
+    put(lake, "eod/a", {"A": prices(("2021-03-01", 100, 100, 85, 100), ("2021-03-03", 170, 170, 170, 100),
+                                     ("2021-03-05", 171, 171, 171, 100), ("2021-03-08", 171, 171, 171, 100))})
+    build_curated(lake)
+    t = table(lake)
+    assert t.sessions_since[1:].tolist() == [2, 2, 1]
+    assert t.dividend[:2].isna().all() and t.dividend[2:].tolist() == [0, 0] and not t.dividend_flagged.any()
 
 
 def paying(closes, paid, split=1.0, drift=0.0):
