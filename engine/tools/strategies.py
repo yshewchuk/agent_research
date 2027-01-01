@@ -324,8 +324,11 @@ def take_max_risk(ctx: RunContext, inp: Inputs) -> float | None:
 
 
 def _started(ctx: RunContext):
+    runs = ctx.cache.setdefault("simulations_run", [])
+
     def mark() -> None:
         ctx.code_ran = True
+        runs.append(None)               # from several threads: a list takes it in one step
     return mark
 
 
@@ -557,7 +560,7 @@ def _backtest(ctx: RunContext, code: str, p: Prepared, grid: dict | None, claim:
         source.close()
     try:
         wf = walk_forward(inputs, make_source, declared, train_bars=train, test_bars=test, gap=gap, grid=grid,
-                          parallel=parallel, start=start, apart=apart, **options)
+                          parallel=parallel, start=start, apart=apart, full=full, funds=funds, **options)
     except RuleBreach as exc:
         _funds_refused(funds, record)
         raise Rejected("constraints", "the strategy breaks an account rule in a walk-forward simulation: "
@@ -654,6 +657,8 @@ def _backtest(ctx: RunContext, code: str, p: Prepared, grid: dict | None, claim:
         with Pool(inputs, make_source, parallel, apart) as pool:
             result[FROM_HERE] = from_here(ctx, strategy, full, lambda: outlook["figures"], result, near.rows, trials, pool.submit)
         record["from_here_seconds"] = round(time.perf_counter() - clock, 3)
+    # `simulations` counts the results, several of which can come from one run; this the runs that were made, of every section
+    record["simulations_run"] = len(ctx.cache["simulations_run"])
     record["backtest"] = result
     return Reply(result=result, trials=trials, record=record)
 

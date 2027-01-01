@@ -4,6 +4,7 @@
 source that copied the whole history for every decision. The tool calls are compared between one simulation at
 a time, which runs in the caller's process, and several, which run in processes of their own.
 """
+import contextlib
 import json
 import math
 from collections import deque
@@ -27,7 +28,10 @@ from engine.sandbox.market import MarketData
 from engine.sim.accounting import (RuleBreach, Simulation, Unfilled, _decimal, _orders, _targets, _trade, build_inputs,
                                    simulate)
 from engine.sim.decisions import Holdings, InProcessSource, State, trusted_factory
+from engine.sim.funds import FundRecord
 from engine.sim.sandboxed import sandbox_factory
+from engine.sim.stats import stats
+from engine.sim.walkforward import _points, walk_forward
 from engine.storage import open_storage
 from tests.agentkit import make_instance
 from tests.stores import set_config
@@ -197,6 +201,78 @@ def test_the_account_and_the_history_are_the_plain_ones():
         assert new == outcome(plain_simulate, inputs, PlainSource(inputs.market, text), miss=missed, **options, **more), text
         ends.add("ran" if len(new) > 2 else new[1].split(": ")[1] if new[0] == "RuleBreach" else new[0])
     assert {"ran", "max_orders_per_week"} <= ends and len(ends) > 4, ends
+
+
+def plain_walk(inputs, make, declared, *, starting_cash, train_bars, test_bars, gap, grid, max_orders_per_week, start):
+    """The walk-forward test with a training run for each window and point, as it was before one run gave all of a point's scores."""
+    points, n, blocks = _points(declared, grid), len(inputs.market), []
+    windows = [(test, min(test + test_bars, n), test - gap) for test in range(start + train_bars, n, test_bars)]
+    options = dict(starting_cash=starting_cash, max_orders_per_week=max_orders_per_week)
+    scores = [[stats(simulate(inputs, make(dict(point)), start=start, stop=stop, **options))["sharpe"] for point in points]
+              for _, _, stop in windows]
+    for (first, stop, _), row in zip(windows, scores):
+        known = [score for score in row if score is not None]
+        best = max(known) if known else None
+        chosen = points[row.index(best)] if known else points[0]
+        blocks.append((chosen, best, simulate(inputs, make(dict(chosen)), start=first, stop=stop, **options)))
+    return [(chosen, best, outcome(lambda: run)) for chosen, best, run in blocks]      # noqa: B023
+
+
+class AsInASandbox:
+    """A source whose strategy's own errors come as the sandbox reports them."""
+
+    def __init__(self, source):
+        self.source = source
+
+    def decide(self, bar, holdings):
+        try:
+            return self.source.decide(bar, holdings)
+        except ValueError as exc:
+            raise StrategyError({"type": "ValueError", "message": str(exc), "line": None}) from None
+
+
+def test_one_run_of_a_setting_gives_what_a_run_for_each_window_gave():
+    ends = set()
+    for seed in range(200, 224):
+        draw, inputs = Random(seed), daily_market(seed)
+        text, first = strategy(draw, FUNDS, len(inputs.market)), "def decide(data, state, params):\n"
+        if seed % 2:                         # a setting that fails after the last day of training, some of them on a fund it may not hold
+            late = draw.choice(['raise ValueError("late")', 'return {"AAA": 2.0}', 'return {"CCC": 0.1}'])
+            text = text.replace(first, f"{first}    if params['weight'] > 0.6 and len(data.days) > {len(inputs.market) - 6}:\n        {late}\n")
+        make, declared = trusted_factory(inputs.market, text)
+        allowed = frozenset(draw.choice([FUNDS, FUNDS, [*FUNDS, "NOPE"], FUNDS[:2]]))
+        grid = {"weight": draw.sample([declared["weight"], 0.35, 0.61, 0.9], 3), "window": draw.choice([[declared["window"]], [12, 25]])}
+        run = dict(starting_cash=25_000, max_orders_per_week=draw.choice([None, 4, 20]), start=draw.choice([0, 26]))
+        options, found = dict(run, train_bars=60, test_bars=30, gap=2, grid=grid), []
+        for walk in (plain_walk, walk_forward):
+            funds = FundRecord(allowed)
+            guarded = lambda params: funds.guard(AsInASandbox(make(params)))      # noqa: B023, E731
+            try:
+                full = simulate(inputs, guarded(declared), **run)                 # first, as in a backtest
+            except (RuleBreach, StrategyError):
+                break
+            try:
+                if walk is plain_walk:
+                    blocks = walk(inputs, guarded, declared, **options)
+                else:
+                    done = walk(inputs, guarded, declared, **options, funds=funds, full=full if seed % 4 else None)
+                    blocks = [(b.params, b.train_sharpe, outcome(lambda: b.run)) for b in done.blocks]      # noqa: B023
+                found.append((blocks, funds.targeted, funds.breach))
+            except (RuleBreach, StrategyError) as exc:
+                found.append((type(exc).__name__, str(exc), funds.targeted, funds.breach))
+                ends.add("refused")
+        if not found:
+            continue
+        assert found[0] == found[1], text
+        if len(found[0]) == 3:
+            points = _points(declared, grid)
+            assert [*done.whole] == [repr(point) for point in points]
+            for point, whole in zip(points, done.whole.values()):
+                failed = isinstance(whole, Exception)
+                alone = outcome(simulate, inputs, FundRecord(allowed).guard(AsInASandbox(make(point))), **run)
+                assert alone == ((type(whole).__name__, str(whole)) if failed else outcome(lambda: whole)), text      # noqa: B023
+                ends.add("fails late" if failed else "runs through")
+    assert ends == {"runs through", "fails late", "refused"}
 
 
 @sandbox

@@ -5,8 +5,8 @@ settings beat holding their own average weights, what the account would have don
 setting, and the middle one. Then one short row for every setting, in the order of the parameters' values and not of the
 results, and the best one last.
 
-Every setting is run once over the full period (the declared one was already) and measured as the outlook measures the
-declared one. The parts start equal and are then left alone, so no money moves between them. The walk-forward view reads
+Every setting is run once over the full period, by the walk-forward test, whose training windows lie in it, and measured as the
+outlook measures the declared one. The parts start equal and are then left alone, so no money moves between them. The walk-forward view reads
 the same runs over the test days: all settings are held and nothing is chosen, beside the setting chosen on each training
 window. The latter starts each block from cash and pays to get in again; the parts do not.
 
@@ -53,8 +53,12 @@ def _kept(inputs: Inputs, run: Simulation, cash: float, settings: Mapping) -> di
             "bars_per_year": settings["bars_per_year"]}
 
 
-def _setting(inputs: Inputs, make_source, options: dict, params: Mapping, start: int, settings: Mapping) -> dict:
-    return _kept(inputs, _run(inputs, make_source, options, params, start), options["starting_cash"], settings)
+def _setting(inputs: Inputs, make_source, options: dict, params: Mapping, start: int, settings: Mapping,
+             run: Simulation | Exception | None = None) -> dict:
+    """A task (engine/sim/walkforward.py). `run`: the walk-forward test's run of this setting, or what it failed with."""
+    if isinstance(run, Exception):
+        raise run
+    return _kept(inputs, run or _run(inputs, make_source, options, params, start), options["starting_cash"], settings)
 
 
 def _together(kept: list[dict], first: int) -> dict:
@@ -94,7 +98,7 @@ def _each(names: list[str], found: list[tuple[dict, dict | None]]) -> dict:
 
 
 def whole_sweep(*args, **options) -> tuple[dict, int]:
-    """(the view, simulations of the strategy it took)."""
+    """(the view, the settings' runs it rests on, without the declared one's)."""
     runs: list[Future] = []
     try:
         view = _whole_sweep(runs, *args, **options)
@@ -117,7 +121,7 @@ def _whole_sweep(runs: list[Future], inputs: Inputs, make_source, declared: Mapp
             if repr(point) == repr(dict(declared)):
                 waiting.append(None)
                 continue
-            runs.append(pool.submit(_setting, dict(options), point, full.start, measures.settings))
+            runs.append(pool.submit(_setting, dict(options), point, full.start, measures.settings, walk.whole.get(repr(point))))
             waiting.append(runs[-1])
         for point, one in zip(points, waiting):
             try:
