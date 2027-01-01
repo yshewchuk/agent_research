@@ -37,6 +37,7 @@ ALL = "all"                      # a window that reaches back to the first bar, 
 CATALOGUE: dict[str, dict[str, str]] = {}      # {family: {call: what it computes}}
 INTRADAY_FAMILY = "sessions of five-minute bars (clock = data.clock())"
 __all__: list[str] = []
+_FLOAT = np.dtype("float64")      # the type itself: pandas looks a name up anew on every call
 _NOT_FUNDS = ("clock", "frame", "level", "values")       # arguments whose DataFrame is not one column per fund to map over
 
 
@@ -140,7 +141,7 @@ def _series(s, name: str = "s") -> pd.Series:
     if not isinstance(s, pd.Series):
         raise TypeError(f"{name} must be a pandas Series, such as data.series(symbol, field), or a frame with a column "
                         "per fund, such as data.frame(field)")
-    return s.astype("float64")
+    return s.astype(_FLOAT)
 
 
 def _length(n, minimum: int = 1) -> int:
@@ -153,14 +154,16 @@ def _wilder(s: pd.Series, n: int) -> pd.Series:
     """Wilder's smoothing, as he defined it: the first value is the plain mean of the first n
     inputs, and from then on each value moves 1/n of the way to the new input. NaN until n
     inputs have been seen."""
-    have = np.flatnonzero(s.notna().to_numpy())
+    x = s.to_numpy()
+    have = np.flatnonzero(~np.isnan(x))
     if len(have) < n:
-        return pd.Series(np.nan, index=s.index, name=s.name, dtype="float64")
+        return pd.Series(np.nan, index=s.index, name=s.name, dtype=_FLOAT)
     start = int(have[n - 1])
-    seeded = s.copy()
-    seeded.iloc[:start] = np.nan
-    seeded.iloc[start] = s.iloc[have[:n]].mean()
-    return seeded.ewm(alpha=1.0 / n, adjust=False).mean()
+    began = x.copy()
+    began[:start] = np.nan
+    with np.errstate(invalid="ignore"):
+        began[start] = x[have[:n]].mean()
+    return pd.Series(began, index=s.index, name=s.name).ewm(alpha=1.0 / n, adjust=False).mean()
 
 
 @_offer("averages and lines", "mean of the last n values", same_bars=False)
@@ -228,7 +231,7 @@ def rsi(s, n=14):
     gain = _wilder(delta.clip(lower=0.0), n)
     loss = _wilder((-delta).clip(lower=0.0), n)
     total = gain + loss
-    return (100.0 * gain / total.where(total > 0)).where(total.notna(), np.nan)
+    return 100.0 * gain / total.where(total > 0)
 
 
 @_offer("bands, channels and oscillators", "highest of the last n values", same_bars=False)
@@ -247,8 +250,13 @@ def lowest(s, n):
 def true_range(high, low, close):
     high, low, close = _series(high, "high"), _series(low, "low"), _series(close, "close")
     previous = close.shift(1)
-    parts = pd.concat([high - low, (high - previous).abs(), (low - previous).abs()], axis=1)
-    return parts.max(axis=1, skipna=True).where((high - low).notna())
+    parts = [high - low, (high - previous).abs(), (low - previous).abs()]
+    bars = parts[0].index
+    if all(p.index.identical(bars) and not p.attrs and p.flags.allows_duplicate_labels for p in parts):
+        largest = pd.Series(np.fmax.reduce([p.to_numpy() for p in parts]), index=bars)
+    else:                        # not the same bars, or marked by the caller: pandas lines them up
+        largest = pd.concat(parts, axis=1).max(axis=1, skipna=True)
+    return largest.where(parts[0].notna())
 
 
 @_offer("volatility", "Wilder's average of true_range", same_bars=False)
@@ -275,12 +283,18 @@ def beta(a, b, n):
 def percent_rank(s, n):
     n = _length(n)
     s = _series(s)
-    out = np.full(len(s), np.nan)
-    if len(s) > n:
-        windows = np.lib.stride_tricks.sliding_window_view(s.to_numpy(), n + 1)
-        share = (windows[:, :-1] <= windows[:, -1:]).mean(axis=1)
-        share[np.isnan(windows).any(axis=1)] = np.nan
-        out[n:] = share
+    x, out = s.to_numpy(), np.full(len(s), np.nan)
+    rows = len(x) - n
+    if rows > 0:
+        if rows > 4 * n:         # a long history: n passes over it, rather than a window for each of its bars
+            below = np.zeros(rows, dtype=np.int64)
+            for k in range(n):
+                below += x[k:k + rows] <= x[n:]
+        else:
+            windows = np.lib.stride_tricks.sliding_window_view(x, n + 1)
+            below = np.count_nonzero(windows[:, :-1] <= windows[:, -1:], axis=1)
+        missing = np.concatenate(([0], np.cumsum(np.isnan(x))))          # before each bar, so that a window's are a difference
+        out[n:] = np.where(missing[n + 1:] > missing[:rows], np.nan, below / n)
     return pd.Series(out, index=s.index, name=s.name)
 
 
@@ -382,7 +396,7 @@ def _funds(frame, name: str = "frame") -> pd.DataFrame:
     if not isinstance(frame, pd.DataFrame) or frame.shape[1] < 2:
         raise TypeError(f'{name} must be a DataFrame with one column for each of two or more funds, such as '
                         'data.frame("close")')
-    frame = frame.astype("float64")
+    frame = frame.astype(_FLOAT)
     return frame.where(np.isfinite(frame))
 
 

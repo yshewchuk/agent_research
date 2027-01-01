@@ -101,6 +101,12 @@ STORE_KINDS = ("real", "disguised")
 CLOCK_FIELDS = ("session", "since_open", "to_close")    # one int64 per row of a five-minute market
 
 
+def _minutes(keys: np.ndarray) -> np.ndarray:
+    """Minute keys as timestamps, in a new array. Multiplied out: numpy's own conversion takes many times as long, and a
+    strategy asks for the labels of its whole history again and again."""
+    return (keys * 60_000_000_000).view("datetime64[ns]")
+
+
 def day_keys(values) -> tuple[np.ndarray, bool]:
     """Day labels as int64 keys, and whether they are calendar dates.
 
@@ -172,12 +178,12 @@ class MarketData:
 
     def index(self, stop: int | None = None, start: int = 0) -> pd.Index:
         """Day labels for bars start..stop-1, as a new index that shares no memory with the store."""
-        k = np.array(self.keys[start:stop], dtype=np.int64)
+        k = self.keys[start:stop]
         if self.clock is not None:
-            return pd.DatetimeIndex(k.astype("datetime64[m]").astype("datetime64[ns]"), name="bar_end")
+            return pd.DatetimeIndex(_minutes(k), name="bar_end", copy=False)
         if self.calendar:
-            return pd.DatetimeIndex(k.astype("datetime64[D]"), name="day")
-        return pd.Index(k, dtype="int64", name="day")
+            return pd.DatetimeIndex((k * 86_400).view("datetime64[s]"), name="day", copy=False)
+        return pd.Index(np.array(k), dtype=k.dtype, name="day")
 
     @property
     def days(self) -> pd.Index:
@@ -424,12 +430,10 @@ class IntradayView(DataView):
         stop = self._asof + 1
         start = stop - _check_bars(bars, stop)
         index = self._m.index(stop, start)
-        ends = np.array(self._m.keys[start:stop], dtype=np.int64)
         c = self._m.clock
         return pd.DataFrame({
-            "bar_start": pd.DatetimeIndex((ends - 5).astype("datetime64[m]").astype("datetime64[ns]")),
-            "session": pd.DatetimeIndex(np.array(c["session"][start:stop]).astype("datetime64[D]")
-                                        .astype("datetime64[ns]")),
+            "bar_start": pd.DatetimeIndex(_minutes(self._m.keys[start:stop] - 5), copy=False),
+            "session": pd.DatetimeIndex(_minutes(c["session"][start:stop] * 1440), copy=False),
             "bars_since_open": np.array(c["since_open"][start:stop], dtype=np.int64),
             "bars_to_close": np.array(c["to_close"][start:stop], dtype=np.int64),
         }, index=index)

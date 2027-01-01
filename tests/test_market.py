@@ -1,5 +1,8 @@
 """The shared data interface: price adjustment anchored at the first bar, and the view."""
 import ast
+import gc
+import types
+import weakref
 from pathlib import Path
 
 import numpy as np
@@ -8,7 +11,7 @@ import pytest
 
 from engine.outcomes import OutcomeSpec, outcome_values
 from engine.sandbox import FIELDS, build_market
-from engine.sandbox.market import DataView
+from engine.sandbox.market import DataView, MarketData
 from tests.synth import bars_frame, day_labels, dividends_frame, splits_frame, two_fund_market
 
 # One fund, six bars. A 1-for-2 split (one old share becomes two) is executed on bar 2 and a
@@ -216,6 +219,107 @@ def test_view_returns_copies_that_share_no_memory_with_later_bars():
     before = m.column("AAA", "close").copy()
     s.iloc[:] = -1.0
     np.testing.assert_array_equal(m.column("AAA", "close"), before)
+
+
+def _five_minutes(asof_sessions=3):
+    """Five sessions of five-minute bars, and the position of a bar inside the last but one."""
+    since = np.tile(np.arange(1, 79), 5)
+    session = np.repeat([19723, 19724, 19725, 19726, 19727], 78)
+    clock = {"key": session * 1440 + 570 + 5 * since, "session": session, "since_open": since, "to_close": 78 - since}
+    close = 50 + np.sin(np.arange(390) / 9)
+    bars = pd.concat([pd.DataFrame({"ticker": name, "date": clock["key"], "open": close, "high": close + 1, "low": close - 1, "close": close * k,
+                                    "volume": 100.0, "vwap": close}) for name, k in (("AAA", 1), ("BBB", 2))], ignore_index=True)
+    return build_market(bars, clock=clock), 78 * asof_sessions + 40
+
+
+def _markets():
+    yield build_market(*two_fund_market(50, calendar=True)), 19
+    yield build_market(*two_fund_market(50, calendar=False), store_kind="disguised"), 19
+    yield _five_minutes()
+
+
+def _given(view):
+    """One of everything that a view hands out."""
+    out = [view.days, view.series("AAA"), view.series("BBB", "open", bars=7), view.frame("close"), view.frame("close", ["BBB"], bars=3),
+           view.signal("sig-0001"), view.signal("sig-0001", bars=4), view.ref("X")]
+    if view._m.calendar:
+        out.append(view.next_session(1, bars=5))
+    return out + ([view.clock(), view.clock(bars=6)] if view._m.clock is not None else [])
+
+
+def _with_extras(market):
+    n = len(market)
+    market.signals["sig-0001"], market.reference["X"] = np.arange(float(n)), np.arange(float(n)) * 2
+    return market
+
+
+def _arrays_behind(found) -> list[np.ndarray]:
+    """Every array that an object holds, was cut from, or is tied to."""
+    arrays, seen, left = [], set(), [found]
+    while left:
+        x = left.pop()
+        if id(x) in seen or isinstance(x, (type, types.ModuleType, types.FunctionType, types.BuiltinFunctionType)):
+            continue
+        seen.add(id(x))
+        if isinstance(x, np.ndarray):
+            arrays.append(x)
+            left.append(x.base)
+        elif isinstance(x, weakref.ref):
+            left.append(x())
+        else:
+            left.extend(gc.get_referents(x))
+    return arrays
+
+
+def test_nothing_later_is_behind_anything_that_a_view_gives():
+    """Not by the array it was cut from, its index, what pandas keeps with it, or what it is tied to."""
+    for market, asof in map(lambda m: (_with_extras(m[0]), m[1]), _markets()):
+        kept = [market.keys, *market.arrays.values(), *market.signals.values(), *market.reference.values(), *(market.clock or {}).values()]
+        for found in _given(market.view(asof)):
+            found.index.is_unique if hasattr(found, "index") else found.is_unique           # fills what pandas keeps
+            behind = _arrays_behind(found)
+            assert behind and all(max(a.shape, default=0) <= asof + 1 for a in behind)
+            assert not any(np.shares_memory(a, b) for a in behind for b in kept)
+
+
+def test_what_a_strategy_does_to_one_thing_reaches_no_other():
+    for market, asof in map(lambda m: (_with_extras(m[0]), m[1]), _markets()):
+        for which, _ in enumerate(_given(market.view(asof))):
+            clean = [x.copy(deep=True) for x in _given(market.view(asof + 1))]
+            others = _given(market.view(asof))
+            before, spoilt = [x.copy(deep=True) for x in others], others.pop(which)
+            for a in _arrays_behind(spoilt):
+                a.setflags(write=a.base is None or a.flags.writeable)
+                if a.flags.writeable and a.dtype.kind in "iufM":
+                    a[...] = 0
+            index = spoilt if isinstance(spoilt, pd.Index) else spoilt.index
+            index.name = "spoilt"
+            if not isinstance(spoilt, pd.Index):
+                spoilt.attrs["spoilt"] = True
+            before.pop(which)
+            for mine, now in ((before, others), (clean, _given(market.view(asof + 1)))):
+                for a, b in zip(mine, now, strict=True):
+                    assert a.equals(b) and not getattr(b, "attrs", None)
+                    ia, ib = (x if isinstance(x, pd.Index) else x.index for x in (a, b))
+                    assert ia.identical(ib)
+
+
+def test_day_labels_are_those_of_a_plain_conversion():
+    """They are multiplied out from the keys: the same days, type, unit, name and no frequency."""
+    days = np.arange(-25567, 84006)                            # 1900 to 2199
+    minutes = np.sort(np.random.default_rng(1).integers(0, 84006 * 1440, 20_000))
+    clock = {"session": minutes // 1440, "since_open": minutes % 78 + 1, "to_close": 77 - minutes % 78}
+    for market, want in ((MarketData(days, True, [], {}), pd.DatetimeIndex(days.astype("datetime64[D]"), name="day")),
+                         (MarketData(days, False, [], {}), pd.Index(days, name="day")),
+                         (MarketData(minutes, True, [], {}, clock=clock),
+                          pd.DatetimeIndex(minutes.astype("datetime64[m]").astype("datetime64[ns]"), name="bar_end"))):
+        for start, stop in ((0, None), (0, 1), (700, 1300), (5, 5)):
+            got = market.index(stop, start)
+            assert got.identical(want[start:stop]) and got.dtype == want.dtype and type(got) is type(want)
+            assert getattr(got, "freq", None) is None
+    got = market.view().clock()
+    assert got["bar_start"].equals(pd.Series(want - pd.Timedelta(minutes=5), index=want)) and got["bar_start"].dtype == "datetime64[ns]"
+    assert got["session"].equals(pd.Series(clock["session"].astype("datetime64[D]").astype("datetime64[ns]"), index=want))
 
 
 def test_default_view_sits_at_the_last_bar_and_labels_follow_the_store():
