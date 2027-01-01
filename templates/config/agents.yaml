@@ -28,6 +28,7 @@ auth: login
 command: claude
 
 startup_seconds: 120   # how long a session may take to report what it was given before it is stopped
+provider_patience_minutes: 15   # how long a session of Claude Code keeps trying when it cannot reach Claude, before it ends
 parallel: 3            # how many agents `research agent trial` runs at once
 
 # The share of finder sessions started with `agent run` that do not see earlier work, from 0 to 1. It is drawn for each

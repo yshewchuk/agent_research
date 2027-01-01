@@ -85,6 +85,20 @@ def _base_environment() -> dict[str, str]:
     }
 
 
+def patience(minutes: float) -> dict[str, str]:
+    """What has Claude Code keep trying for about this long when it cannot reach the provider; by itself it gives up after 10
+    tries, about three minutes. Its waits begin at half a second, double up to 32 seconds and are an eighth longer on average
+    (seen with version 2.1.358). More than 15 tries count only with its watchdog on, which would also wait for the plan's
+    usage limit to reset: a session ends there at once, as without it (code.claude.com/docs/en/errors, "Tune retry behavior")."""
+    tries, waited = 0, 0.0
+    while waited < minutes * 60:
+        waited += 1.125 * min(0.5 * 2 ** tries, 32)
+        tries += 1
+    return {"CLAUDE_CODE_RETRY_WATCHDOG": "1", "CLAUDE_CODE_MAX_RETRIES": str(tries),
+            "CLAUDE_CODE_RETRY_WATCHDOG_MAX_WAIT_MS": str(int(minutes * 60_000)),      # the same for an overloaded provider
+            "CLAUDE_CODE_RETRY_WATCHDOG_MAX_USAGE_LIMIT_WAIT_MS": "1"}
+
+
 def agent_environment(inst: Instance, config: AgentsConfig) -> dict[str, str]:
     """The agent process's whole environment. Built from nothing: of the launcher's own
     variables only PATH, HOME and LANG are carried over."""
@@ -92,6 +106,7 @@ def agent_environment(inst: Instance, config: AgentsConfig) -> dict[str, str]:
         **_base_environment(),
         "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
         "CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1",
+        **patience(config.provider_patience_minutes),
     }
     if config.auth == "api_key":
         key = inst.env.get("ANTHROPIC_API_KEY")
