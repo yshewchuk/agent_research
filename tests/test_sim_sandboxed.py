@@ -6,12 +6,16 @@ error and nothing left behind when the strategy hangs, crashes or answers out of
 tests need x86_64 Linux with Landlock and seccomp; elsewhere they are skipped.
 """
 import os
+import signal
+import threading
+import time
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import pytest
 
+from engine import runner as runner_module
 from engine.runner import Limits, Runner, RunnerConfig, StrategyError
 from engine.runnercheck import STRATEGY_BARS, STRATEGY_PROBES, run_strategy_probe
 from engine.sandbox import lockdown
@@ -290,6 +294,75 @@ def test_rule_breaches_are_the_same_as_in_process(runner):
     assert left_behind(runner.config.jobs_dir.parent) == []
 
 
+# ---------- time limits ----------
+
+BUSY = ("import time\ndef busy(seconds):\n    end = time.process_time() + seconds\n"
+        "    while time.process_time() < end:\n        pass\n")
+ONE_BAR = "the strategy took more than 0.5 seconds to decide on one bar and was stopped"
+AGAIN = "processor time: the machine may have been busy, and the same call can be tried again"
+TOO_SLOW = {       # code, its limits, and the words
+    "computes too long on a bar": (BUSY + "def decide(data, state, params):\n    busy(60)\n", (0.5, 60), ONE_BAR),
+    "computes in other threads": (      # hashing lets them run side by side; the one that has to answer only waits
+        "import hashlib, threading\ndef work():\n    while True:\n        hashlib.sha256(bytes(1 << 20)).digest()\n"
+        "def decide(data, state, params):\n    threads = [threading.Thread(target=work) for _ in range(3)]\n"
+        "    [t.start() for t in threads]\n    threads[0].join()\n", (0.5, 60), ONE_BAR),
+    "computes a little on every bar": (
+        BUSY + "def decide(data, state, params):\n    busy(0.05)\n", (0.5, 1.2),
+        "the strategy ran past the time limit of 1.2 seconds for one simulation and was stopped"),
+    "sleeps on a bar": ("import time\ndef decide(data, state, params):\n    time.sleep(60)\n", (0.5, 60),
+                        "the strategy gave no answer for one bar in 2 seconds and was stopped. It had used only 0."),
+    "sleeps a little on every bar": (
+        "import time\ndef decide(data, state, params):\n    time.sleep(0.2)\n", (0.5, 0.75),
+        "one simulation was not done after 3 seconds and was stopped. The strategy had used only "),
+}
+
+
+@needs_sandbox
+@pytest.mark.parametrize("name", list(TOO_SLOW))
+def test_a_strategy_is_stopped_for_what_it_computes_and_much_later_by_the_clock(tmp_path, monkeypatch, name):
+    code, (decision, simulation), words = TOO_SLOW[name]
+    if "sleeps" in name:
+        monkeypatch.setattr(runner_module, "CLOCK_TIMES", 4)          # 2 seconds for a bar
+    runner = Runner(RunnerConfig(jobs_dir=tmp_path / "jobs", limits=Limits(decision_seconds=decision, simulation_seconds=simulation)))
+    inputs, _ = random_market(9, n=60)
+    with pytest.raises(StrategyError) as e:
+        simulate(inputs, sandbox_factory(runner, "PARAMS = {}\n" + code, inputs.market)[0]({}), starting_cash=1000)
+    error = e.value.error
+    assert error["type"] == "TimeLimit" and error["line"] is None and error["message"].startswith(words), error
+    assert len(error["message"]) <= 300 and error["message"].endswith(AGAIN if "sleeps" in name else "was stopped")
+    assert left_behind(tmp_path) == []
+
+
+@needs_sandbox
+def test_a_strategy_that_the_machine_holds_for_longer_than_its_limit_finishes(tmp_path):
+    runner = Runner(RunnerConfig(jobs_dir=tmp_path / "jobs", limits=Limits(decision_seconds=0.5, simulation_seconds=1)))
+    inputs, _ = random_market(9, n=60)
+    holdings = Holdings({"AAA": 0}, 1.0, 1.0, {"AAA": 0.0})
+    with sandbox_factory(runner, "PARAMS = {}\ndef decide(data, state, params):\n    return {}\n", inputs.market)[0]({}) as source:
+        assert source.decide(4, holdings) == {}
+        child = source._process.proc.pid
+        os.kill(child, signal.SIGSTOP)
+        go_on, held = threading.Timer(1.5, os.kill, (child, signal.SIGCONT)), time.monotonic()
+        go_on.start()
+        assert source.decide(5, holdings) == {} and time.monotonic() - held > 1.4      # past both limits by the clock
+        go_on.join()
+        assert source.decide(6, holdings) == {}
+
+
+@needs_sandbox
+def test_a_look_at_the_whole_simulation_does_not_begin_the_count_for_the_bar(runner):
+    inputs, _ = random_market(9, n=60)
+    holdings = Holdings({"AAA": 0}, 1.0, 1.0, {"AAA": 0.0})
+    with sandbox_factory(runner, "PARAMS = {}\ndef decide(data, state, params):\n    return {}\n", inputs.market)[0]({}) as source:
+        assert source.decide(4, holdings) == {}
+        process, counted_from = source._process, []
+        wait = process._wait
+        process._wait = lambda *given: (counted_from.append(process._bar_used), wait(*given))
+        process._look_at, process._bar_used = 0.0, -1000.0              # a look is due, and the bar before took long
+        assert source.decide(5, holdings) == {}
+        assert process._look_at > 0 and counted_from[0] is None         # it looked, and the wait begins the count
+
+
 # ---------- failures ----------
 
 FAILURES = {
@@ -297,8 +370,6 @@ FAILURES = {
                        "        while True:\n            pass\n", "TimeLimit"),
     "hangs before the first bar": ("while True:\n    pass\ndef decide(data, state, params):\n    return None\n",
                                    "TimeLimit"),
-    "uses up the simulation's time": ("import time\ndef decide(data, state, params):\n    time.sleep(0.3)\n",
-                                      "TimeLimit"),
     "raises": ("def decide(data, state, params):\n    return 1 / 0\n", "ZeroDivisionError"),
     "exits": ("import os\ndef decide(data, state, params):\n    os._exit(3)\n", "Exited"),
     "kills itself": ("import os, signal\ndef decide(data, state, params):\n    os.kill(os.getpid(), signal.SIGKILL)\n",
