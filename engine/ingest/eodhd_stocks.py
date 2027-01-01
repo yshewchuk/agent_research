@@ -25,6 +25,7 @@ SOURCE = "eodhd"
 PREFIX = f"raw/{SOURCE}"
 MANIFEST = f"{PREFIX}/manifest.json"
 FIELDS = ["Date", "Open", "High", "Low", "Close", "Adjusted_close", "Volume"]
+HALF_A_STEP = 0.00005         # EODHD gives prices to four decimals at best
 TYPES = {"Code": pa.string()} | {field: pa.date32() if field == "Date" else pa.float64() for field in FIELDS}
 
 
@@ -115,6 +116,28 @@ def _joins(days, bars, files):
     return np.abs(change) > math.log(SWITCH_CALM), check
 
 
+def _payouts(days, files, whole):
+    """For each row the change since the row before of the ratio of adjusted to raw close, and how far
+    rounding can move it, from the first whole history that holds both days. Later splits and
+    dividends cancel out between two rows of one file. Two files of single days show no dividend,
+    because each was fetched before any later adjustment: the next whole history does."""
+    change, rounding = np.full(len(days), np.nan), np.full(len(days), np.nan)
+    for k in range(whole):
+        dates, close, adjusted = (files[name][k] for name in ("Date", "Close", "Adjusted_close"))
+        if (dates[1:] <= dates[:-1]).any():
+            dates, first = np.unique(dates, return_index=True)
+            close, adjusted = close[first], adjusted[first]
+        row = days.searchsorted(dates)
+        i = np.flatnonzero(np.diff(row) == 1) + 1
+        i = i[np.isnan(change[row[i]])]
+        with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+            scale = np.where((adjusted > 0) & (close > 0), adjusted / close, np.nan)
+            error = HALF_A_STEP / adjusted + HALF_A_STEP / close
+            change[row[i]] = scale[i] / scale[i - 1]
+            rounding[row[i]] = error[i] + error[i - 1]
+    return change, rounding
+
+
 def _prices(data: bytes, *more: str):
     fields = [*more, *FIELDS]
     table = arrow_csv.read_csv(pa.BufferReader(data), read_options=arrow_csv.ReadOptions(use_threads=False),
@@ -182,6 +205,7 @@ def _history(code, files, snapshots, membership, spool, single=None) -> Stock | 
         columns["seen"].append(np.full(len(days), stamp, dtype="datetime64[D]"))
     if not columns:
         return None
+    whole = len(columns["Date"])
     if single:
         n = len(single["Date"])
         rest = {"as_traded": single["Volume"], "uncertain": np.zeros(n, dtype=bool), "change": np.zeros(n),
@@ -197,9 +221,11 @@ def _history(code, files, snapshots, membership, spool, single=None) -> Stock | 
     bars = {k: values[first] for k, values in joined.items()}
     uncertain = bars["uncertain"] if bars["uncertain"].any() else None
     switched, split_check = _joins(days, bars, columns)
+    payout_scale, payout_rounding = _payouts(days, columns, whole)
     return Stock(stock_id(code), days, bars["Open"], bars["High"], bars["Low"], bars["Close"],
                  bars["as_traded"], splits=tuple(_changes(snapshots)), split_check=split_check,
-                 membership=membership, uncertain_volume=uncertain, switched=switched, seen=bars["seen"])
+                 membership=membership, uncertain_volume=uncertain, switched=switched, seen=bars["seen"],
+                 payout_scale=payout_scale, payout_rounding=payout_rounding)
 
 
 def inputs(storage: Storage) -> dict[str, str]:

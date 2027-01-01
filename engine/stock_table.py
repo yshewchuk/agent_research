@@ -25,12 +25,18 @@ from .storage import Storage
 from .util import canonical_json, sha256_hex
 
 DATASET = "stocks_daily"
-VERSION = 8
+VERSION = 9
 PARTS = [None, "most_traded", "smaller"]
 REASONS = [None, "no_previous", "gap", "off_calendar", "bad_price", "suspected_split", "split_mismatch", "bad_split",
            "zero_volume", "previous_zero_volume", "price_scale"]
 MAX_MOVE = 25
 SCALE_WATCH = 5
+
+# Reading dividends, all as fractions of the previous close.
+SMALLEST_DIVIDEND = 0.0001    # kept on top of what rounding explains
+WORST_ROUNDING = 0.01         # where rounding could hide or make up this much, nothing is known
+LARGE_DIVIDEND = 0.10         # one this large has to show in the price
+WRONG_WAY_WATCH = 20          # rows during which a change that no dividend can cause raises the bar
 
 # Compact records only for the temporary transpose from stock histories to years.
 # Keep prices and traded value at double precision. Returns are fractions.
@@ -39,7 +45,8 @@ ROW = np.dtype([
     ("open", "float64"), ("high", "float64"), ("low", "float64"), ("close", "float64"),
     ("volume", "float64"), ("traded_value", "float64"),
     ("close_return", "float32"), ("intraday_return", "float32"), ("overnight_return", "float32"),
-    ("sessions_since", "int32"), ("part", "uint8"), ("reason", "uint8"),
+    ("sessions_since", "int32"), ("dividend", "float32"), ("dividend_flagged", "bool"),
+    ("part", "uint8"), ("reason", "uint8"),
 ])
 SCHEMA = pa.schema([(name, pa.from_numpy_dtype(ROW[name])) for name in ROW.names[:-2]] + [
     ("known_date", pa.date32()), ("is_member", pa.bool_()), ("sample_part", pa.string()),
@@ -68,6 +75,9 @@ class Stock:
     estimates the share ratio since i - 1, with NaN where unavailable. Optional
     switched[i] says that the source's prices changed basis since i - 1.
     Optional seen[i] is the day on which row i was first downloaded.
+    Optional payout_scale[i] is the change since i - 1 of the ratio of a close adjusted for splits
+    and dividends to the raw one, and payout_rounding[i] the largest relative error that rounded
+    prices can leave in it. Without them no dividend is known.
     """
     stock_id: int
     days: np.ndarray
@@ -82,6 +92,8 @@ class Stock:
     uncertain_volume: np.ndarray | None = None
     switched: np.ndarray | None = None
     seen: np.ndarray | None = None
+    payout_scale: np.ndarray | None = None
+    payout_rounding: np.ndarray | None = None
 
 
 def _events(days, splits, seen=None):
@@ -207,6 +219,31 @@ def _returns(rows, factors, implied, switched=False):
     rows["intraday_return"] = np.where(scale, np.nan, intraday - 1)
 
 
+def _dividends(rows, factors, scale, rounding):
+    """The cash paid since the previous row as a fraction of its close, to be added to `close_return`.
+
+    Before an ex-day the source lowers its adjusted closes by that fraction, so adjusted over raw
+    close grows by 1 / (1 - fraction) on the day, and by the factor of a split. A change that rounding
+    can explain is no dividend. Nothing lets that ratio fall, so a fall is an error of the source,
+    and for some rows afterwards a rise has to be twice as large as it: the error may be taken back,
+    or the series be noisy. A large payment that neither the open nor the close shows is an error too.
+    """
+    paid = 1 - _divide(factors, scale)
+    noise = rounding + SMALLEST_DIVIDEND
+    bar = noise
+    back = np.where(paid < -noise, -paid, 0)
+    if back.any():
+        lately = np.r_[np.zeros(WRONG_WAY_WATCH - 1), back]
+        bar = np.maximum(noise, 2 * np.lib.stride_tricks.sliding_window_view(lately, WRONG_WAY_WATCH).max(axis=1))
+    known = np.isfinite(rows["close_return"]) & np.isfinite(paid) & (noise <= WORST_ROUNDING)
+    cents = _divide(0.005, rows["close"])          # a fall within closes rounded to cents is nothing to report
+    with np.errstate(invalid="ignore"):
+        fell = np.fmin(rows["close_return"], rows["overnight_return"]) <= -paid / 2
+        impossible = known & ((paid < -noise - cents - _previous(cents)) | (paid > LARGE_DIVIDEND) & ~fell)
+    rows["dividend"] = np.where(known & ~impossible, np.where(paid > bar, paid, 0), np.nan)
+    rows["dividend_flagged"] = impossible
+
+
 def _stock(stock: Stock):
     days = stock.days
     if not len(days):
@@ -226,7 +263,10 @@ def _stock(stock: Stock):
         rows["traded_value"][stock.uncertain_volume] = np.nan
     rows["sessions_since"] = _gaps(days, years)
     check = stock.split_check if stock.split_check is not None else np.nan
-    _returns(rows, _events(days, stock.splits, stock.seen), check, stock.switched if stock.switched is not None else False)
+    factors = _events(days, stock.splits, stock.seen)
+    _returns(rows, factors, check, stock.switched if stock.switched is not None else False)
+    unknown = np.full(len(days), np.nan)
+    _dividends(rows, factors, *(unknown if a is None else a for a in (stock.payout_scale, stock.payout_rounding)))
     starts = np.r_[0, np.flatnonzero(np.diff(years)) + 1]
     for start, block in zip(starts, np.split(rows, starts[1:])):
         year = int(years[start])

@@ -11,7 +11,7 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 from engine import curated, stock_table
-from engine.ingest import eodhd_volume
+from engine.ingest import eodhd_stocks, eodhd_volume
 from engine.ingest.events import sessions_between
 from engine.storage import LocalStorage
 
@@ -48,6 +48,40 @@ def errors():
     for reason in ("price_scale", "suspected_split"):
         print(f"Persistent moves flagged as {reason}: {(move['reason'] == stock_table.REASONS.index(reason)).sum()}/{n}")
     print(f"Persistent moves lost overall: {np.isnan(move['close_return']).sum()}/{n}")
+
+
+def dividends(count=400, years=10):
+    """Dividends read back from closes in cents and adjusted closes to four decimals, by the later
+    splits of the stock. One payer in ten pays a large special dividend once."""
+    rng, n = np.random.default_rng(631), years * 252
+    days = np.array(sessions_between(date(2005, 1, 1), date(2004 + years + 1, 12, 31))[:n], dtype="datetime64[D]")
+    print(f"{'Later splits':>12} {'Paid':>6} {'Found':>6} {'Flagged':>7} {'Invented':>8} {'Unknown days':>12} {'Largest error':>13} {'Error a year':>12}")
+    for split in (1, 4, 20, 100, 1000):
+        paid = found = flagged = invented = unknown = 0
+        worst = total = 0.0
+        for _ in range(count // 5):
+            returns, truth = rng.normal(.0004, .02, n), np.zeros(n)
+            truth[rng.integers(1, 63)::63] = rng.uniform(.0002, .015)
+            if rng.random() < .1:
+                truth[rng.integers(1, n)] = rng.uniform(.1, .5)
+            truth[0] = 0
+            close = np.maximum(np.round(rng.uniform(5, 100) * np.exp((returns - truth).cumsum()), 2), .01)
+            truth[1:] = np.round(truth[1:] * close[:-1], 4) / close[:-1]              # dollars to four decimals
+            adjusted = np.round(close * np.r_[np.cumprod((1 - truth[1:])[::-1])[::-1], 1] / split, 4)
+            bars = {"Date": [days], "Close": [close], "Adjusted_close": [adjusted]}
+            rows = np.zeros(n, dtype=stock_table.ROW)
+            rows["sessions_since"], rows["volume"] = 1, 100
+            rows["open"] = rows["close"] = close
+            stock_table._returns(rows, np.ones(n), np.full(n, np.nan))
+            stock_table._dividends(rows, np.ones(n), *eodhd_stocks._payouts(days, bars, 1))
+            got, known = rows["dividend"][1:], ~np.isnan(rows["dividend"][1:])
+            truth = truth[1:]
+            paid, found = paid + (truth > 0).sum(), found + ((truth > 0) & (got > 0)).sum()
+            flagged, invented = flagged + rows["dividend_flagged"].sum(), invented + ((truth == 0) & (got > 0)).sum()
+            unknown += (~known & ~rows["dividend_flagged"][1:]).sum()
+            error = np.nan_to_num(got) - truth
+            worst, total = max(worst, np.abs(error[known]).max(initial=0)), total + error.sum()
+        print(f"{split:>12} {paid:>6} {found:>6} {flagged:>7} {invented:>8} {unknown:>12} {worst:>13.5f} {total / (count // 5) / years:>12.5f}")
 
 
 def make_sample(storage, count=5000):
@@ -153,6 +187,7 @@ def volume_basis_errors():
 if __name__ == "__main__":
     errors()
     volume_basis_errors()
+    dividends()
     with tempfile.TemporaryDirectory() as folder:
         lake = LocalStorage(folder)
         make_sample(lake)

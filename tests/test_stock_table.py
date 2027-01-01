@@ -162,7 +162,7 @@ def test_second_source_with_as_traded_shares_writes_identical_parquet(lake, tmp_
                     close=np.array([100, 52, 49]), volume=np.array([100, 205, 210]),
                     splits=(Split(date(2022, 1, 3), 2, date(2021, 12, 30)),
                             Split(date(2022, 1, 3), 3, date(2022, 1, 4))),
-                    membership={2022: "smaller"})
+                    membership={2022: "smaller"}, payout_scale=np.array([np.nan, 2, 1]), payout_rounding=np.zeros(3))
 
     other = LocalStorage(tmp_path / "other")
     index = {"files": []}
@@ -384,6 +384,87 @@ def test_multiple_actions_in_gap_and_dividends_stay_in_price_returns(lake):
     assert t.volume[0] == 100 and t.close_return[1] == pytest.approx(-.02)
     assert t.close_return[2] == pytest.approx(48 / 49 - 1)
     assert t.overnight_return[2] == pytest.approx(48 / 49 - 1)
+    assert pd.isna(t.dividend[0]) and t.dividend[1:].tolist() == pytest.approx([.02, 1 / 49])
+
+
+def paying(closes, paid, split=1.0, drift=0.0):
+    """Made-up bars of a stock with these dividends, {row: dollars}, and a split of `split` after them.
+    The adjusted close is rounded to four decimals as EODHD's, times an error of up to `drift`."""
+    days = [str(d) for d in pd.bdate_range("2021-01-04", periods=len(closes)).date]
+    factor, rows = 1 / split, []
+    for i in range(len(closes) - 1, -1, -1):
+        wrong = 1 + drift * (-1) ** i
+        rows.append((days[i], closes[i], closes[i], f"{closes[i] * factor * wrong:.4f}", 100))
+        if i in paid:
+            factor *= 1 - paid[i] / closes[i - 1]
+    return rows[::-1]
+
+
+@pytest.mark.parametrize("split, tolerance", [(1, 2e-5), (7, 2e-5), (200, 6e-4)])
+def test_dividends_are_read_from_the_adjusted_close_and_rounding_is_not(lake, split, tolerance):
+    closes = np.round(40 + np.random.default_rng(3).normal(0, .4, 80).cumsum(), 2)
+    closes[30] = round(closes[29] - 9, 2)                 # a special dividend of a quarter of the price
+    put(lake, "eod/a", {"A": prices(*paying(closes, {10: .31, 30: 9, 60: .02}, split))})
+    build_curated(lake)
+    t = table(lake)
+    expected = np.zeros(80)
+    expected[[10, 30]] = .31 / closes[9], 9 / closes[29]
+    if split < 200:                                       # with such a split to come, rounding hides two cents
+        expected[60] = .02 / closes[59]
+    np.testing.assert_allclose(t.dividend[1:], expected[1:], atol=tolerance)
+    assert np.array_equal(t.dividend[1:] > 0, expected[1:] > 0)
+    assert pd.isna(t.dividend[0]) and not t.dividend_flagged.any()
+
+
+def test_dividend_of_a_split_day_and_of_days_without_a_return(lake):
+    rows = [("2021-01-04", 100, 100, 24.5, 10), ("2021-01-05", 50, 50, 25, 20),          # 2% paid on the day of a 2-for-1 split
+            ("2021-01-06", 50, 50, 25, 0), ("2021-01-07", 50, 50, 26, 20),               # no close that traded before it
+            ("2021-01-08", 50, 50, .002, 20), ("2021-01-11", 50, 50, .002, 20)]          # rounding alone is 5% here
+    put(lake, "eod/a", {"A": prices(*rows)})
+    put(lake, "splits/a", {"A": splits(("2021-01-05", "2/1"))})
+    build_curated(lake)
+    t = table(lake)
+    assert t.dividend[1] == pytest.approx(.02) and t.close_return[1] == 0
+    assert t.dividend[[0, 2, 3, 4, 5]].isna().all() and not t.dividend_flagged.any()
+
+
+def test_impossible_dividends_are_flagged_and_noise_raises_the_bar(lake):
+    closes = np.full(60, 50.)
+    glitch = paying(closes, {50: .5})
+    glitch[20] = (*glitch[20][:3], 48, 100)               # one wrong adjusted close, 4% too low, and back
+    large = paying(closes, {20: 10, 50: .5})              # a fifth of the price, and the price does not move
+    put(lake, "eod/a", {"GLITCH": prices(*glitch), "LARGE": prices(*large), "NOISE": prices(*paying(closes, {}, drift=.002))})
+    build_curated(lake)
+    t = {code: table(lake)[lambda f, c=code: f.stock_id == stock_id(c)].reset_index() for code in ("GLITCH", "LARGE", "NOISE")}
+    for code in ("GLITCH", "LARGE"):
+        assert np.flatnonzero(t[code].dividend_flagged).tolist() == [20] and pd.isna(t[code].dividend[20])
+        assert np.flatnonzero(t[code].dividend > 0).tolist() == [50] and t[code].dividend[50] == pytest.approx(.01, abs=1e-5)
+        assert (t[code].close_return[1:] == 0).all()
+    assert t["NOISE"].dividend_flagged.sum() > 20 and (t["NOISE"].dividend > 0).sum() <= 1
+
+
+def test_a_known_dividend_stays_and_single_days_get_theirs_from_the_next_whole_history(lake):
+    def day(d, close):
+        lake.put(f"raw/eodhd/daily/{d}_{d}.csv.gz", gzip_bytes(
+            f"Code,Ex,Date,Open,High,Low,Close,Adjusted_close,Volume\nA,US,{d},{close},{close},{close},{close},{close},100\n".encode()))
+
+    put(lake, "eod/2021-01-05", {"A": prices(("2021-01-04", 50, 50, 49, 100), ("2021-01-05", 49, 49, 49, 100))})
+    put(lake, "splits/2021-01-05", {"A": None})
+    day("2021-01-06", 49)
+    day("2021-01-07", 48)
+    build_curated(lake)
+    before = table(lake)
+    assert before.dividend[1] == pytest.approx(.02) and before.dividend[[0, 2, 3]].isna().all()
+    # Corrected later, with other figures for 5 January, a dividend on the 7th and one still to come.
+    put(lake, "eod/2021-01-08", {"A": prices(("2021-01-04", 50, 50, 47, 100), ("2021-01-05", 49, 49, 47, 100), ("2021-01-06", 49, 49, 47, 100),
+                                              ("2021-01-07", 48, 48, 47, 100), ("2021-01-08", 47, 47, 47, 100))})
+    put(lake, "splits/2021-01-08", {"A": None})
+    build_curated(lake)
+    after = table(lake)
+    pd.testing.assert_frame_equal(before.drop(columns="dividend"), after.iloc[:4].drop(columns="dividend"), check_exact=True)
+    assert after.dividend[1] == before.dividend[1] and after.dividend[2] == 0
+    assert after.dividend[3] == pytest.approx(1 / 49, abs=1e-5) and after.dividend[4] == pytest.approx(1 / 48, abs=1e-5)
+    assert_full_matches(lake)
 
 
 def test_incremental_new_days_new_year_then_replaced_split_list(lake):

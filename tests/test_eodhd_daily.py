@@ -134,9 +134,11 @@ def lake(market, research_instance, tmp_path):
 
 
 def same_as_one_download(lake, tmp_path, inst):
-    """The daily files give the table that one download of everything on the last day gives."""
+    """The daily files give the table that one download of everything on the last day gives, but for
+    the dividends of days that no whole history holds yet."""
     fresh = Lake(lake.market, tmp_path / "fresh", inst)
     a, b = lake.table(), fresh.table()
+    a["dividend"] = a.dividend.where(a.dividend.notna(), b.dividend)
     pd.testing.assert_frame_equal(a, b, check_exact=False, rtol=1e-6)
     return a
 

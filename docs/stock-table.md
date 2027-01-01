@@ -18,10 +18,12 @@ There is one row for each observed stock and day, including dates outside its sa
 | `overnight_return` | Open divided by that same previous close, minus one. |
 | `intraday_return` | Close divided by open, minus one. |
 | `sessions_since` | Number of exchange sessions since this ID's previous row. One means consecutive sessions. Early closes count as one session. Missing for the first row or when either date is off the XNYS calendar. |
+| `dividend` | Cash paid since the previous row, as a fraction of the previous close: add it to `close_return` for the return with dividends. Zero when none was paid, missing when [it cannot be told](#dividends). |
+| `dividend_flagged` | Whether the source shows a payment that is impossible. `dividend` is then missing. |
 | `is_member`, `sample_part` | Membership for this calendar year alone, selected the previous December. The part is `most_traded`, `smaller` or null. A missing year's list gives false and null. |
 | `return_flagged`, `flag_reason` | Whether the row needs attention before using it for a one-session return, and why. |
 
-Returns are fractions. **Dividends are not removed.** A cash distribution can reduce the measured return. There is no filter on size, activity or security type. A code's absence from a symbols file does not remove its history. The table holds no names, ticker strings or adjusted closes. Its IDs identify provider codes, so continuity across renames and unlabelled ticker reuse cannot be established.
+Returns are fractions. **The three returns are of the price alone.** A cash distribution lowers them by what `dividend` gives back. There is no filter on size, activity or security type. A code's absence from a symbols file does not remove its history. The table holds no names, ticker strings or adjusted closes. Its IDs identify provider codes, so continuity across renames and unlabelled ticker reuse cannot be established.
 
 ## Splits and warnings
 
@@ -71,6 +73,17 @@ In the merged history a row can follow one from another price file. The later fi
 
 A real move of a later split's size on ordinary volume, in an otherwise calm stock, looks the same and is lost. These changes stay in: a first fall on which the volume grows by the factor, a stretch shorter than 30 traded bars, a change in a stock that jumps a lot, one that also includes a later split under factor `3`, and one between two price files of which the later lacks one of the two days.
 
+## Dividends
+
+EODHD's adjusted close is the raw close divided by all later splits and lowered by all later dividends. Before an ex-day it is lower by the fraction of the previous close that was paid. Between two neighbouring days of one file everything later cancels out, and the ratio of adjusted to raw close grows by the day's split factor and by 1 / (1 - fraction). `dividend` is that fraction. It is taken from the first whole history that holds both days, so a later download never changes a value, and it uses the same split factors as the returns.
+
+- **Rounding is not a dividend.** The reader takes adjusted closes to have four decimals. A change counts only when it is larger than the rounding of both closes can explain, plus a hundredth of a percent. With a large later split the adjusted closes are small numbers and small dividends are lost. Where rounding could explain 1% or more, `dividend` is missing.
+- **Impossible changes are flagged, not used.** Nothing but a split lets the ratio fall, so a fall beyond what rounding both the adjusted closes and closes in cents explains is an error of the source. For 20 rows from any such fall, however small, a rise must be twice as large to count: the error may be taken back, or the series be noisy. A payment above 10% must show in the price: the open or the close has to have fallen by at least half of it.
+- **It goes with the return.** Where `close_return` is missing, so is `dividend`. Other columns and their flags do not depend on it.
+- **What the source treats as a dividend counts as one**, such as a spin-off that it takes out of the adjusted close. So does a small stock split that it adjusts for and does not list.
+
+Days that came one by one in the daily update have no dividend at first. Each file of a single day is fetched before any later adjustment, so its adjusted close is the raw one and two of them show nothing. The values appear at the next build after the stock's whole history was fetched again, for whatever reason. Earlier rows then change from missing to a number and in nothing else. No command fetches the whole sample again yet; it would cost 2 EODHD calls a stock. The other way is the day's dividends of the whole market from the endpoint that gives the splits, at 100 calls a session. The update does not ask for them, and this has not been tried.
+
 ## Snapshots and rebuilds
 
 Under `raw/eodhd/`, the reader uses `sample/members-<date>.json.gz` by year, the per-code CSVs in `eod/` and `splits/`, and the single days in `daily/`. It ignores the current symbol directory. The last ISO date in a key is its UTC download day. Within a day, a later numbered batch for a code supersedes an earlier one. The reader reverses volume adjustments using only that day's split list and only events effective by the download day. With a missing or null list it retains the reported shares, which can still be adjusted.
@@ -106,6 +119,6 @@ The files of single days hold prices and volume as traded, because the stocks wi
 
 ### Reading and rebuilding
 
-The reader uses the downloader's manifest hashes when present and verifies them when reading raw files. Otherwise it hashes the raw files directly. When an input changes the builder rechecks histories across year boundaries and writes only years with changed records. It reads all histories again for that, about 14 ms of processor time for each stock with 20 years (measured on 500 stocks, so some 70 seconds for 5,000), and nothing when no file was added. Local temporary disk holds CSVs and yearly records. Each year's Parquet file is sorted by date then ID. Prices, shares and traded value are 64-bit, returns are 32-bit, and repeated labels use dictionary encoding. An engine reader can project only the fields it needs, read batches in year order and carry the final partial day into the next batch. The optional [stock group tool](series.md#stock-groups) uses only anonymous arrays in a separate sandbox job.
+The reader uses the downloader's manifest hashes when present and verifies them when reading raw files. Otherwise it hashes the raw files directly. When an input changes the builder rechecks histories across year boundaries and writes only years with changed records. It reads all histories again for that, about 14 ms of processor time for each stock with 20 years (measured on 500 stocks, so some 70 seconds for 5,000; the dividends have since added about 2 ms), and nothing when no file was added. Local temporary disk holds CSVs and yearly records. Each year's Parquet file is sorted by date then ID. Prices, shares and traded value are 64-bit, returns are 32-bit, and repeated labels use dictionary encoding. An engine reader can project only the fields it needs, read batches in year order and carry the final partial day into the next batch. The optional [stock group tool](series.md#stock-groups) uses only anonymous arrays in a separate sandbox job.
 
-Run `uv run python -m tests.study_stock_table` on Linux to reproduce the synthetic warning and performance measurements. The timing starts with local raw files already present. Peak process memory includes generating them, and the read measures a local scan immediately after writing.
+Run `uv run python -m tests.study_stock_table` on Linux to reproduce the synthetic warning, dividend and performance measurements. The timing starts with local raw files already present. Peak process memory includes generating them, and the read measures a local scan immediately after writing.
