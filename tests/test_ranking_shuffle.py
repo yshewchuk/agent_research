@@ -126,7 +126,8 @@ def test_kept_values_are_used_and_none_is_added(tmp_path, monkeypatch):
     from engine.tools import kept_values
     from engine.tools.kept_values import KeptValues
     kept = KeptValues.__new__(KeptValues)
-    kept._ctx, kept._folder, kept._sandbox = SimpleNamespace(runner=None), tmp_path, []
+    no_series = SimpleNamespace(naming=lambda code: SimpleNamespace(series_names=[]))
+    kept._ctx, kept._folder, kept._sandbox = SimpleNamespace(runner=None, whole_data=no_series), tmp_path, []
     monkeypatch.setattr(kept_values, "_same_sandbox", lambda ctx, sandbox: True)
     monkeypatch.setattr(KeptValues, "_work_out", lambda *a: pytest.fail("it was worked out"))
     code = "def signal(data):\n    return data.series('AAA')\n"
