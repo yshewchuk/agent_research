@@ -333,7 +333,7 @@ An agent is a language model that works through one run's tools alone, with no f
 
 One-time setup:
 
-1. **Log in to Claude Code.** Install [Claude Code](https://code.claude.com/docs) and run `claude` once, as the user the engine runs as, to log in. The launcher uses that login. (`auth: api_key` in `config/agents.yaml` passes `ANTHROPIC_API_KEY` from the instance's `.env` instead. That path is untested.)
+1. **Log in to Claude Code.** Install [Claude Code](https://code.claude.com/docs), version 2.1.301 or newer, and run `claude` once, as the user the engine runs as, to log in. The launcher uses that login. (`auth: api_key` in `config/agents.yaml` passes `ANTHROPIC_API_KEY` from the instance's `.env` instead. That path is untested.)
 2. **Set the model** in `config/budgets.yaml` under `models.signal_finder`, `models.strategy_developer` or `models.strategy_evaluator` (`models.session_reviewer` is for `agent review-sessions` and `agent survey-sessions --reasons`). Until it is set, `agent run` refuses unless you pass `--model`. The effort level (`low`, `medium`, `high`, `xhigh` or `max`) is set the same way under `efforts.<role>`, or with `--effort` on `agent run`, `trial` and `bench`, which goes first. Where neither says, it is `medium`. It is always passed to Claude Code and recorded with the run.
 3. **Review the limits** under `per_run` in `config/budgets.yaml` (tool calls, trials, turns, minutes, optionally cost) and the settings in `config/agents.yaml`.
 

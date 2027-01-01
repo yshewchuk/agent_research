@@ -124,7 +124,7 @@ The reader uses the downloader's manifest hashes when present and verifies them 
 
 ### The copy on this machine
 
-Each group test and each ranking reads the files of several years. Where the lake is in remote storage, a file is fetched the first time a session needs it and then kept in the instance's `cache/stock_files/` (`engine/stock_files.py`). Later calls of any session read it from there, also while the connection is down. The index that a run started with is kept too, so the run goes on with the same table when a new version is built.
+Each group test and each ranking reads the files of several years. Where the lake is in remote storage, a file is fetched the first time a session needs it and then kept in the instance's `cache/stock_files/` (`engine/stock_files.py`). Later calls of any session read it from there, also while the connection is down. The index is kept when a run starts, so the run goes on with the same table when a new version is built, as long as the files it needs are kept or have not changed. A file that changed before any session had fetched it is gone, and the call fails.
 
 - A file is named by the checksum that the index gives for it and is compared with it at every read. One that does not match is removed and fetched again.
 - When two sessions need the same file, one fetches it and the other waits.

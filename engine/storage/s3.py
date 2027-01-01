@@ -41,9 +41,10 @@ class S3Storage(Storage):
                 if not _of_the_line(e):
                     raise
                 end = end or time.monotonic() + PATIENCE
-                if time.monotonic() + wait > end:             # the error itself holds the address, so only its kind is told
+                left = end - time.monotonic()
+                if left <= 0:                                 # the error itself holds the address, so only its kind is told
                     raise Unreachable(f"the data storage could not be reached ({type(e).__name__})") from None
-            time.sleep(wait)
+            time.sleep(min(wait, left))                       # the last try is at the end of the time
             wait *= 2
 
     def _full(self, key: str) -> str:

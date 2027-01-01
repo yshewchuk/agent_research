@@ -18,9 +18,10 @@ from engine.purge import purge_data
 from engine.runner import Runner, RunnerConfig
 from engine.runnercheck import Probe, run_probe
 from engine.stock_files import INDEX, YEAR, StockFiles, index_of, read_year
+from engine.stock_groups import GroupError
 from engine.storage import open_storage
 from engine.util import sha256_hex
-from tests.remote_lake import remote
+from tests.remote_lake import remote, room_on_the_disk  # noqa: F401 - a fixture
 from tests.stores import set_config
 from tests.test_kept_groups import MEAN, MEDIAN, SLOW, built, correct, same, session  # noqa: F401 - a fixture
 from tests.test_stock_groups import needs_sandbox
@@ -117,6 +118,23 @@ def test_a_new_version_takes_away_what_neither_it_nor_an_open_run_names(inst, li
     with session(inst) as s:
         s.read(MEAN)
     assert set(kept(inst)) == {third["index"], third["2019"], third["2020"]}
+
+
+def test_a_new_version_before_the_first_read_matters_only_for_files_that_changed(inst, monkeypatch):
+    with session(inst) as local:
+        expected = local.read(MEAN, fresh=True)
+    line = remote(inst, monkeypatch)
+    with session(inst) as s, session(inst) as late:
+        assert set(kept(inst)) == {named(inst)["index"]} and not line.stocks()
+        correct(inst, 2021)                                       # a year after the days that the sessions see
+        assert same(s.read(MEAN), expected)
+        shutil.rmtree(inst.cache_dir / stock_files.STOCK_FILES)
+        with pytest.raises(GroupError):                           # the index it began with is nowhere any more
+            late.read(MEAN, fresh=True)
+    with session(inst) as s:
+        correct(inst, 2020)
+        with pytest.raises(GroupError):                           # and here the file
+            s.read(MEAN, fresh=True)
 
 
 def test_a_run_that_a_stopped_machine_left_open_holds_nothing(inst, line, monkeypatch):

@@ -1,19 +1,28 @@
 """A stand-in for a remote storage: an instance's local lake behind the client that `open_storage` would make, with a
 line that can be slow, break off or be down."""
 import base64
+import collections
 import hashlib
 import io
 import threading
 import time
 from pathlib import Path
 
+import pytest
 from botocore.exceptions import ClientError, EndpointConnectionError, ReadTimeoutError
 
-from engine import storage
+from engine import stock_files, storage
 from engine.config import Instance
 from tests.stores import set_config
 
 BUCKET, FOLDER = "a-private-bucket", "a-private-folder"
+
+
+@pytest.fixture(autouse=True)
+def room_on_the_disk(monkeypatch):
+    """What is kept does not depend on how full the disk of the tests is. For every test of a module that imports it."""
+    usage = collections.namedtuple("usage", "total used free")(2 ** 41, 2 ** 40, 2 ** 40)
+    monkeypatch.setattr(stock_files.shutil, "disk_usage", lambda _: usage)
 
 
 class Remote:

@@ -89,7 +89,8 @@ def patience(minutes: float) -> dict[str, str]:
     """What has Claude Code keep trying for about this long when it cannot reach the provider; by itself it gives up after 10
     tries, about three minutes. Its waits begin at half a second, double up to 32 seconds and are an eighth longer on average
     (seen with version 2.1.358). More than 15 tries count only with its watchdog on, which would also wait for the plan's
-    usage limit to reset: a session ends there at once, as without it (code.claude.com/docs/en/errors, "Tune retry behavior")."""
+    usage limit to reset: a session ends there at once, as without it (code.claude.com/docs/en/errors, "Tune retry behavior").
+    Versions before 2.1.301 do not know that last limit, so the README asks for this one."""
     tries, waited = 0, 0.0
     while waited < minutes * 60:
         waited += 1.125 * min(0.5 * 2 ** tries, 32)

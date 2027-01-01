@@ -16,7 +16,7 @@ from engine.tools.kept_values import FOLDER as VALUES, GROUPS_FOLDER, ORDERS_FOL
 from tests import test_review as reviews
 from tests import test_stock_group_tool as groups
 from tests import test_stock_ranking_tool as ranking
-from tests.remote_lake import BUCKET, FOLDER, Clock, remote
+from tests.remote_lake import BUCKET, FOLDER, Clock, remote, room_on_the_disk  # noqa: F401 - a fixture
 from tests.test_stock_groups import needs_sandbox
 
 TEXTS = {"title": "Made up", "predicts": "the next move", "reason": "made up"}
@@ -134,6 +134,7 @@ def test_an_evaluation_gives_the_attempt_back_unless_the_holdout_was_released(tm
     reviews.submit(ledger)
     reviews.set_config(inst, "evaluation", agent_may_release_holdout=True)
     run, args, real = reviews.start(inst), {"strategy_id": "str-0001"}, evaluation._load
+    whole = {name: getattr(evaluation, name) for name in ("_load", "_signal_values", "evaluate")}
     assert tools.call_tool(inst, run, "review_code", dict(args, finding="clean"))["status"] == "ok"
 
     def load(*given, symbols=None):
@@ -151,9 +152,11 @@ def test_an_evaluation_gives_the_attempt_back_unless_the_holdout_was_released(tm
         assert after == ["str-0001"] and kept["verdict"] == "error" and "could not be reached" in kept["stopped"]
     else:
         assert doc["error"] == NOT_LOADED and after == [] and not ledger.evaluations() and not ledger.holdout_releases()
-        monkeypatch.setattr(evaluation, "_load", real)
-        again = tools.call_tool(inst, run, "evaluate", args)
-        assert again.get("error") != NOT_LOADED and (again.get("rejection") or {}).get("check") != "evaluated"
+        for name, its in whole.items():                          # the line is back, and the same call gives an evaluation
+            monkeypatch.setattr(evaluation, name, its)
+        again, (record,) = tools.call_tool(inst, run, "evaluate", args), ledger.evaluations()
+        assert again["status"] == "ok" and again["result"]["verdict"] == record["verdict"] != "error", again
+        assert ledger.read_run(run)["evaluations_started"] == ["str-0001"]
 
 
 def test_the_parts_of_a_backtest_that_stand_apart_say_it_in_the_same_words(tmp_path):

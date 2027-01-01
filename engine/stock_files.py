@@ -25,6 +25,7 @@ from pathlib import Path
 
 from .cache import STOCK_FILES, held
 from .curated import index_key, load_index_document
+from .stock_table import DATASET
 from .storage import Storage
 from .util import sha256_hex
 
@@ -46,6 +47,12 @@ def index_of(storage: Storage, sha256: str) -> dict:
     if now != sha256:
         raise ValueError("the store changed")
     return index
+
+
+def keep_index(storage: Storage, raw: bytes) -> None:
+    """Keep the index that a run starts with, so that the run can go on with its table after a new version is built."""
+    if (kept := _kept(storage)) is not None and any(e["dataset"] == DATASET for e in json.loads(raw)["files"]):
+        kept.get(sha256_hex(raw) + INDEX, lambda: raw)
 
 
 def read_year(storage: Storage, entry: dict) -> bytes:

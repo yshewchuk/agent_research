@@ -249,13 +249,13 @@ def test_s3_every_reader_gives_up_after_two_minutes_and_names_no_address(far, tm
     client.down = True
     with pytest.raises(Unreachable) as e:
         ASKS[ask](storage, tmp_path)
-    assert clock.waits == [2, 4, 8, 16, 32]
+    assert clock.waits == [2, 4, 8, 16, 32, 58]                 # the last try is at the end of the two minutes
     assert str(e.value) == "the data storage could not be reached (EndpointConnectionError)"
     told = "".join(traceback.format_exception(e.value))
     assert not [name for name in (BUCKET, FOLDER, "https") if name in told]
 
 
-@pytest.mark.parametrize("code,status,tries", [("AccessDenied", 403, 1), ("ExpiredToken", 400, 1), ("SlowDown", 503, 6), ("InternalError", 500, 6)])
+@pytest.mark.parametrize("code,status,tries", [("AccessDenied", 403, 1), ("ExpiredToken", 400, 1), ("SlowDown", 503, 7), ("InternalError", 500, 7)])
 def test_s3_a_refusal_is_not_asked_again_and_trouble_of_the_storage_is(far, monkeypatch, code, status, tries):
     storage, client, _ = far
     asked = []
