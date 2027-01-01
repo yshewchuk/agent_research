@@ -3,11 +3,23 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import time
+from collections.abc import Callable
 from typing import Any
 
-from botocore.exceptions import ClientError
+from botocore.exceptions import ClientError, ConnectionError, HTTPClientError, IncompleteReadError
 
-from .base import ChecksumMismatch, Storage, StorageError, normalize_key
+from .base import ChecksumMismatch, Storage, StorageError, Unreachable, normalize_key
+
+PATIENCE = 120          # seconds after the first failure in which a reader tries again
+FIRST_WAIT = 2          # seconds before the second try; each later wait is twice as long
+
+
+def _of_the_line(e: Exception) -> bool:
+    """Whether the line or the storage's own trouble made it fail, and not a refusal: no such key, or no right to it."""
+    if isinstance(e, ClientError):
+        return e.response.get("ResponseMetadata", {}).get("HTTPStatusCode", 0) in (429, *range(500, 600))
+    return isinstance(e, (ConnectionError, HTTPClientError, IncompleteReadError))
 
 
 class S3Storage(Storage):
@@ -19,6 +31,20 @@ class S3Storage(Storage):
         self.bucket = bucket
         self.folder = folder
         self.use_sha256 = use_sha256_checksum
+
+    def _patiently(self, read: Callable[[], Any]) -> Any:
+        wait, end = FIRST_WAIT, None
+        while True:
+            try:
+                return read()
+            except Exception as e:
+                if not _of_the_line(e):
+                    raise
+                end = end or time.monotonic() + PATIENCE
+                if time.monotonic() + wait > end:             # the error itself holds the address, so only its kind is told
+                    raise Unreachable(f"the data storage could not be reached ({type(e).__name__})") from None
+            time.sleep(wait)
+            wait *= 2
 
     def _full(self, key: str) -> str:
         return f"{self.folder}/{key}"
@@ -38,7 +64,7 @@ class S3Storage(Storage):
         kwargs: dict[str, Any] = {"Bucket": self.bucket, "Key": self._full(key)}
         if self.use_sha256:
             kwargs["ChecksumMode"] = "ENABLED"
-        head = self.client.head_object(**kwargs)
+        head = self._patiently(lambda: self.client.head_object(**kwargs))
         if head.get("ContentLength") != size:
             raise ChecksumMismatch(f"size mismatch after upload of {key}")
         if self.use_sha256:
@@ -46,12 +72,12 @@ class S3Storage(Storage):
                 raise ChecksumMismatch(f"sha256 mismatch after upload of {key}")
         else:
             # ETags are not MD5 digests for encrypted objects, so compare a read-back instead
-            body = self.client.get_object(Bucket=self.bucket, Key=self._full(key))["Body"].read()
+            body = self._get(key)
             if hashlib.sha256(body).hexdigest() != sha256:
                 raise ChecksumMismatch(f"sha256 mismatch on read-back after upload of {key}")
 
     def _get(self, key):
-        return self._open(key).read()
+        return self._patiently(lambda: self._open(key).read())
 
     def _open(self, key):
         try:
@@ -74,7 +100,7 @@ class S3Storage(Storage):
 
     def _head(self, key, **asked):
         try:
-            return self.client.head_object(Bucket=self.bucket, Key=self._full(key), **asked)
+            return self._patiently(lambda: self.client.head_object(Bucket=self.bucket, Key=self._full(key), **asked))
         except ClientError as e:
             if e.response.get("Error", {}).get("Code") in ("404", "NoSuchKey", "NotFound"):
                 return None
@@ -98,7 +124,7 @@ class S3Storage(Storage):
             kwargs: dict[str, Any] = {"Bucket": self.bucket, "Prefix": full_prefix}
             if token:
                 kwargs["ContinuationToken"] = token
-            resp = self.client.list_objects_v2(**kwargs)
+            resp = self._patiently(lambda: self.client.list_objects_v2(**kwargs))
             for obj in resp.get("Contents", []):
                 k = obj["Key"]
                 if not k.startswith(base):
