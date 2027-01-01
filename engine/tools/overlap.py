@@ -39,8 +39,9 @@ from ..gates.outlook import development_edge
 from ..runner import RunnerError
 from ..runs import RunContext
 from ..sim.accounting import Inputs, Simulation
+from ..storage import Unreachable
 from .beside_mix import Measures
-from .common import no_later
+from .common import NOT_LOADED_PART, no_later
 
 FOLDER = "strategy_days"
 KEPT = 4                     # folders of earlier data or settings left in the cache, the newest
@@ -81,7 +82,8 @@ def overlap(ctx: RunContext, run: Simulation, inputs: Inputs, local: Mapping, me
     try:
         section = _overlap(ctx, run, inputs, local, measures, ran)
     except Exception as exc:  # noqa: BLE001 - the comparison must never make a backtest fail
-        section = {"unavailable": f"the comparison could not be worked out ({type(exc).__name__})"}
+        section = {"unavailable": NOT_LOADED_PART if isinstance(exc, Unreachable) else
+                   f"the comparison could not be worked out ({type(exc).__name__})"}
     return section, len(ran)
 
 
@@ -172,7 +174,7 @@ def _run(ctx, sid: str, inputs, local, settings) -> Days:
         run = replay(ctx, sid)
         edge = development_edge(run, inputs, starting_cash=local["starting_cash"], settings=settings).edge
         return Days(daily_returns(run), edge.returns, held(ctx, run))
-    except RunnerError:                # the sandbox did not start, which says nothing about the strategy
+    except (RunnerError, Unreachable):  # the sandbox did not start or the data did not come, which says nothing about the strategy
         raise
     except Exception:  # noqa: BLE001 - one odd record must not cost the comparison with the others
         return NOTHING

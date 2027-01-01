@@ -34,8 +34,9 @@ from ..ledger import LedgerError
 from ..runs import RunContext
 from ..sources import idea_behind
 from ..sim.accounting import Inputs, Simulation
-from ..storage import open_storage
+from ..storage import Unreachable, open_storage
 from .beside_mix import Measures
+from .common import NOT_LOADED_PART
 from .strategies import code_checksum
 from .universe import store_names
 
@@ -85,6 +86,8 @@ def _reason(exc: Exception, ctx: RunContext, otherwise: str) -> str:
         text = " ".join(str(exc).split())
         text = text.replace(str(ctx.inst.config_dir / EVALUATION_FILE), "the evaluator's settings")
         return text.replace(str(ctx.inst.path), "the instance")[:300]
+    if isinstance(exc, Unreachable):
+        return NOT_LOADED_PART
     return f"{otherwise} ({type(exc).__name__})"
 
 

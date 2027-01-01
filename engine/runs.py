@@ -69,7 +69,7 @@ from .runner import JobData, Runner, RunnerConfig, runner_for
 from .sandbox.fills import DEFAULT_PLACEMENT_BARS
 from .sandbox.market import MarketData, day_keys
 from .sources import has_web, real_store
-from .storage import Storage, open_storage
+from .storage import Storage, Unreachable, open_storage
 from .util import parse_date
 from . import series as series_rules
 from .curated import load_index
@@ -896,6 +896,8 @@ class RunContext:
                 wc = build_working_copy(open_storage(self.inst), Cache(self.inst), parse_cap(self.unseen_through),
                                         self.store, with_series(DEFAULT_DATASETS, self.series_names), tickers,
                                         series=self.series_names)
+            except Unreachable:
+                raise
             except Exception:  # noqa: BLE001 - the reason is recorded in plain words, without paths
                 raise UnseenUnavailable("the store's data after this run's cap could not be read") from None
             try:
@@ -953,6 +955,8 @@ def _intraday_unseen(self: RunContext) -> JobData:
                                     "curated", with_series(intraday.DATASETS, self.series_names),
                                     list(self.market.symbols),
                                     start=start, series=self.series_names)
+        except Unreachable:
+            raise
         except Exception:  # noqa: BLE001 - the reason is recorded in plain words, without paths
             raise UnseenUnavailable("the store's data after this run's cap could not be read") from None
         try:
