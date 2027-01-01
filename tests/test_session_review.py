@@ -31,6 +31,7 @@ from tests import agent_stub
 from tests.agentkit import MODEL
 from tests.stores import set_config
 from tests.test_bench import NOTHING, needs_sandbox, scripted, setup_folder
+from tests.test_launcher import ALLOWED_ENVIRONMENT
 
 REVIEWER = "stub-reviewer"
 
@@ -600,7 +601,7 @@ def test_the_review_is_written_for_the_owner_and_changes_nothing(developer, tmp_
     assert argv[argv.index("--permission-mode") + 1] == "dontAsk" and "--no-session-persistence" in argv
     assert seen["mcp_config"] == {"mcpServers": {}} and seen["stdin"] == (folder / "message.md").read_text()
     assert seen["system_prompt"].startswith("You are the session reviewer") and seen["cwd_entries"] == []
-    assert set(seen["env"]) == {"PATH", "HOME", "LANG", "CLAUDE_CODE_DISABLE_AUTO_MEMORY", "CLAUDE_CODE_DISABLE_CLAUDE_MDS"}
+    assert set(seen["env"]) == ALLOWED_ENVIRONMENT
     assert not Path(seen["private_dir"]).exists() and not any((tmp_path / "stub" / "work").iterdir())
 
 
