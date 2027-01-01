@@ -353,12 +353,12 @@ class DailyReturns:
 
     def __init__(self, days: int, held, rules: dict):
         self.held, self.rules = sorted(set(held)), rules
-        self.total, self.parts = {h: np.zeros((days, len(SERIES))) for h in self.held}, {h: np.zeros(days) for h in self.held}
+        self.total, self.parts = ({h: np.zeros((days, len(SERIES))) for h in self.held} for _ in range(2))
 
     def table(self, h: int) -> np.ndarray:
         """Days by SERIES."""
         with np.errstate(all="ignore"):
-            return np.where(self.parts[h][:, None] > 0, self.total[h] / self.parts[h][:, None], np.nan)
+            return np.where(self.parts[h] > 0, self.total[h] / self.parts[h], np.nan)
 
     def add(self, block: _Block, start: int, score, part) -> None:
         rows, t, size = block.rows, int(block.t[0]), len(block.present)
@@ -369,6 +369,8 @@ class DailyReturns:
         bought = part[:n] & np.isfinite(score[:n]) & opened[t + 1:t + 1 + n]
         bought &= bought.sum(axis=1, keepdims=True) >= self.rules["least_stocks"]
         count = bought.sum(axis=1)
+        if not count.any():
+            return                                                   # also where the year has fewer stocks than PICKS
         picks = np.argsort(np.where(bought, -score[:n], np.inf), axis=1, kind="stable")[:, :PICKS]
 
         with np.errstate(all="ignore"):
@@ -389,17 +391,19 @@ class DailyReturns:
             now, which = slice(t + j, t + j + m), np.flatnonzero(count[:m])
             if j - 1 in self.held:                                   # sold at this open
                 sold = value(worth[:m] * last[now] * worth_if_gone[now], m)
-                self._take(j - 1, start + j + which, sold[which] / before[which])
+                self._take(j - 1, start + j + which, before[which], sold[which])
             worth[:m] *= (first if j == 1 else grown)[now]
-            after = value(worth[:m] * worth_if_gone[now], m)
+            after = np.where(before[:m] > 0, value(worth[:m] * worth_if_gone[now], m), 0.0)
             for h in self.held:
                 if j <= h:
-                    self._take(h, start + j + which, after[which] / before[which])
+                    self._take(h, start + j + which, before[which], after[which])
             before[:m] = after
 
-    def _take(self, h, days, grew):
-        self.total[h][days] += grew - 1
-        self.parts[h][days] += 1
+    def _take(self, h, days, before, after):
+        """Picks that are worth nothing any more have lost it all once, and are in hand no longer."""
+        there = before > 0
+        self.total[h][days] += np.divide(after, before, out=np.ones_like(before), where=there) - 1
+        self.parts[h][days] += there
 
     def _worth_if_gone(self, block):
         """1, or what is left of the last price on a day that a fallen stock is not seen."""

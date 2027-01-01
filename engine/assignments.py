@@ -217,11 +217,11 @@ def _set(name, about, f: Path) -> AssignmentSet:
         what, flat = f"rewords of block {block} of {factor}", {}
         need(isinstance(others_say, dict) and others_say and all(isinstance(x, dict) for x in others_say.values()),
              f"{what} must name other factors, each with blocks and the words that they have beside it")
-        for f, said in others_say.items():
+        for other, said in others_say.items():
             for b, words in said.items():
-                need(f != factor and f in blocks and b in blocks[f], f"{what} names {f}: {b}, and no other factor has such a block")
-                _check_words(need, f"{b} of {f} in {what}", words)
-                flat[f, b] = words
+                need(other != factor and other in blocks and b in blocks[other], f"{what} names {other}: {b}, and no other factor has such a block")
+                _check_words(need, f"{b} of {other} in {what}", words)
+                flat[other, b] = words
         rewords[factor, block] = flat
 
     # the frame and the factors must fit, whichever factors an assignment fixes
@@ -424,12 +424,18 @@ def _dealt(s: AssignmentSet, sessions: int, rng: random.Random) -> list[tuple[st
     rows = [[None] * len(s.factors) for _ in range(sessions)]
     for at, (f, blocks) in enumerate(s.factors.items()):
         own = [b for b in blocks if (f, b) in s.shares]
-        rest = [b for b in blocks if b not in own]
-        rest = rng.sample(rest, len(rest))
-        # a share of the sessions rounded up or down, and up as often as it should be, so that many small rounds keep it too
-        dealt = [b for b in own for _ in range(floor(s.shares[f, b] * sessions + rng.random()))][:len(fixed[f])]
+        others = [b for b in blocks if b not in own]
+        others = rng.sample(others, len(others))
+        # Shares are laid end to end from a point that the seed chooses, as in `draw_for`, over the sessions that fix the factor:
+        # each comes out rounded up or down, and up as often as it should be, so that many small rounds keep it too
+        usual = sessions if f in s.always else sum(how_many) / len(rest)            # how many sessions fix it on average
+        upto, dealt = rng.random() if own else 0.0, []
+        for b in own if fixed[f] else ():
+            start, upto = floor(upto), upto + s.shares[f, b] * sessions * len(fixed[f]) / usual
+            dealt += [b] * (floor(upto) - start)
+        dealt = dealt[:len(fixed[f])]                     # an instance that lacks other factors may fix this one less often
         for n, i in enumerate(rng.sample(fixed[f], len(fixed[f]))):
-            rows[i][at] = dealt[n] if n < len(dealt) else rest[(n - len(dealt)) % len(rest)]
+            rows[i][at] = dealt[n] if n < len(dealt) else others[(n - len(dealt)) % len(others)]
     return [tuple(row) for row in rows]
 
 

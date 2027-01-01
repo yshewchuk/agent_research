@@ -317,6 +317,19 @@ class _Earlier:
                 "most_similar": new[0][0] if new else None, "not_compared_with": failed}
 
 
+NOT_TOLD = "later_years"                  # the refusal of a registration whose job with stocks failed on the longer history
+NOT_TOLD_MESSAGE = (
+    "the stock formulas could not be worked out on a longer history than this run can see, or their values changed on that "
+    "history cut short. Nothing was registered and no card was written. The cause can be a machine that was too busy, so you "
+    "can send the same registration again.")
+
+
+def _not_told(code: str, where: str) -> Rejected:
+    """The sandbox gives one error for every failure of a job with stocks. So one that did not finish may be one whose
+    values depend on later data, and no card may come of it."""
+    return Rejected(NOT_TOLD, NOT_TOLD_MESSAGE, code=code, record={"failed_on_longer_history": where})
+
+
 def _unseen(ctx: RunContext, trial: dict, code: str, when: str | None, outcome: str, scores, chosen) -> tuple[dict, dict]:
     """The signal measured once on the sessions this run holds back: (the card's `unseen` block, what the trial log
     records of it), as `measure_unseen` in signals.py. The scores are worked out from a year before the last year the run
@@ -328,6 +341,8 @@ def _unseen(ctx: RunContext, trial: dict, code: str, when: str | None, outcome: 
         data = ctx.signal_data({"stock_groups": trial.get("stock_groups")}, ctx.unseen_data())
     except UnseenUnavailable as e:
         return unavailable(str(e))
+    except GroupError:
+        raise _not_told(code, "a series that when reads") from None
     except Exception:  # noqa: BLE001 - recorded, and the signal registered without it
         return unavailable("the store's data after this run's cap could not be prepared")
     market, n = data.market(), len(ctx.market)
@@ -345,13 +360,16 @@ def _unseen(ctx: RunContext, trial: dict, code: str, when: str | None, outcome: 
             if not same_bars(chosen, longer[:n]).all():
                 raise differs("when, on this run's bars")
             longer = longer[start:]
-        length = len(market) - start
-        later, record["lookahead"]["scores"] = _scores(ctx, ctx.submitted, code, market.keys[start:],
-                                                       bands((n - start) / length, (length - 1) / length))
     except Rejected as r:
         raise r if r.check == READ_LATER_DATA else differs("when, on the held-back bars") from None
-    except (_Failed, RunnerError, GroupError):
-        return unavailable("the signal's code did not run to the end on the longer history")
+    except (_Failed, RunnerError):
+        return unavailable("the code of when did not run to the end on the longer history")
+    length = len(market) - start
+    try:
+        later, record["lookahead"]["scores"] = _scores(ctx, ctx.submitted, code, market.keys[start:],
+                                                       bands((n - start) / length, (length - 1) / length))
+    except GroupError:
+        raise _not_told(code, "the scores") from None
     mine, its = scores.table(np.arange(year, n)), later.table(np.arange(year, n) - start)
     place = np.searchsorted(its[0], mine[0])
     has = np.isfinite(mine[1]).any(axis=0)                # a member of another year has no column there, and no score here

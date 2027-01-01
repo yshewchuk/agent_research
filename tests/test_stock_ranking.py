@@ -235,8 +235,8 @@ def test_only_stocks_that_cost_and_trade_enough_take_part(lake):
 ANY = {**RULES, "least_close": 0.0, "least_traded_value": 0.0, "least_stocks": 30}
 
 
-def daily_returns(storage, scores, *held):
-    daily = ranking.DailyReturns(len(scores.keys), held, ANY)
+def daily_returns(storage, scores, *held, **rules):
+    daily = ranking.DailyReturns(len(scores.keys), held, {**ANY, **rules})
     labels = [str(d) for d in scores.keys.astype("datetime64[D]")]
     ranking.measure(storage, load_index_document(storage)[1], scores, [f"return_{max(held)}"], ANY, labels, daily=daily, samples=20)
     return {h: daily.table(h) for h in held}
@@ -311,6 +311,30 @@ def test_the_daily_returns_are_those_of_the_parts_in_hand_and_never_know_what_co
         short = ranking.Scores(scores.keys[:end], scores.values[:end], [(a, min(b, end), ids) for a, b, ids in scores.blocks if a < end])
         for h, table in daily_returns(lake, short, 3, 5).items():
             assert np.allclose(table, held[h][:end], rtol=0, atol=1e-12, equal_nan=True)
+
+
+def test_too_few_stocks_for_a_pick_give_no_number_and_no_error(lake):
+    days = sessions(1)[:60]
+    truth = made_up(lake, days, 20, 4)
+    assert np.isnan(daily_returns(lake, scored(lake, days, truth, truth["q"]), 3)[3]).all()
+
+
+def test_picks_that_are_worth_nothing_have_lost_it_once_and_are_then_left_out(lake):
+    days = sessions(1)[:150]
+
+    def gone(rows, there):
+        """The five best fall, are not seen for three days, and come back."""
+        rows["close_return"][80:100, :5] = np.expm1(-0.05)
+        there[100:103, :5] = False
+
+    truth = made_up(lake, days, 45, 4, change=gone)
+    values = np.tile(-np.arange(45.0), (len(days), 1))
+    values[100:103, :5] = np.nan
+    table = daily_returns(lake, scored(lake, days, truth, values), 5, vanished_loss=1.0)[5]
+    assert np.isfinite(table[12:]).all()
+    # five parts lose all on the first day, beside the one just bought, and none of them counts after it
+    assert table[100, 0] == pytest.approx(-5 / 6, abs=0.02) and table[100, 4] > -0.15
+    assert (table[12:100] > -0.1).all() and (np.abs(table[101:]) < 0.1)[:, 0].all()
 
 
 def broken_there(days, truth):

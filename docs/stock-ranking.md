@@ -4,7 +4,7 @@ A finder can write a formula that puts the stocks of the year's sample in order 
 
 ## Turning it on
 
-Set `stock_ranking: true` in `config/research.yaml`. Where the store has the stock table with dividends, "single stocks" is then drawn as one of the kinds of funds in the set `finders_daily` (the block `single_stocks`, see [assignments](assignments.md)), on daily bars of the owner's own store. Give the block a `share` to have it more often. Only a session whose assignment holds the block is offered the tool, `rank_stocks`. It has all the other tools of a finder as well. Every other session reads and sends exactly what it did before. An instance with its own `assignment_sets.yaml` has to copy the block in by hand.
+Set `stock_ranking: true` in `config/research.yaml`. Where the store has the stock table with dividends, "single stocks" is then drawn as one of the kinds of funds in the set `finders_daily` (the block `single_stocks`, see [assignments](assignments.md)), on daily bars of the owner's own store. Its `share` in `config/assignment_sets.yaml` is a fifth of that set's sessions. Only a session whose assignment holds the block is offered the tool, `rank_stocks`. It has all the other tools of a finder as well. Every other session reads and sends exactly what it did before. An instance with its own `assignment_sets.yaml` has to copy the block in by hand.
 
 In place of `true` the setting can change who takes part. It is frozen in the run's record when it starts:
 
@@ -47,7 +47,7 @@ For ten years with 1,500 members a year, the series add 1.5 to 2.5 seconds to a 
 
 ## From a test to a signal
 
-`register_signal` takes a trial of `rank_stocks` and the outcome to register. The look-ahead checks run again with more cut-offs. Then the signal is measured once on the years the finder does not see, judged by the same rule as every signal, and nothing of it is shown to the finder. It is a copy when its scores and those of a registered signal with the same outcome have a mean daily rank correlation above `duplicate_threshold`, on the days both speak. The card keeps both functions, `when`, the outcome and the settings above, which is all it takes to work the signal out again.
+`register_signal` takes a trial of `rank_stocks` and the outcome to register. The look-ahead checks run again with more cut-offs. Then the signal is measured once on the years the finder does not see, judged by the same rule as every signal, and nothing of it is shown to the finder. If the stock formulas do not run to the end on those years, the registration is refused (`later_years`) and no card is written: the sandbox gives the same error when their values changed on a shortened history, so the one cannot be told from the other. The same call can be sent again. It is a copy when its scores and those of a registered signal with the same outcome have a mean daily rank correlation above `duplicate_threshold`, on the days both speak. The card keeps both functions, `when`, the outcome and the settings above, which is all it takes to work the signal out again.
 
 These cards lie in `stock_signals/` in the ledger, with ids such as `stk-0001`. Whatever goes through all signals reads `signals/` and does not meet them: rankings, the score at registration, counts of what held up, paper accounts, the daily update and session reviews. Nor can a backtest name one. Sessions with the tool find them through `search_ledger`, and `research handoff` shows the owner those of a session.
 

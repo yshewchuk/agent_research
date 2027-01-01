@@ -202,10 +202,11 @@ sets:
           government: government bonds
           corporate: corporate bonds
           together: shares and bonds together
-          # Only where research.yaml turns on `stock_ranking` and the store has the stock table. Without a share it comes up
-          # as often as each kind of fund; `share: 0.2` makes it a fifth of this set's sessions
+          # A fifth of this set's sessions, but only where research.yaml turns on `stock_ranking` and the store has the stock
+          # table. Elsewhere the block and its share do not count
           single_stocks:
             needs: stock_ranking
+            share: 0.2
             words: single stocks instead of funds (a score that puts many of them in order each day, with `rank_stocks`), where other data can say on which days the order counts
             rewords:
               predict:

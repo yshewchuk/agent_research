@@ -18,6 +18,7 @@ from engine.handoff import handoff
 from engine.instance import init_instance
 from engine.ledger import Ledger, LedgerError
 from engine.runs import check_settings, end_run, open_run, start_run
+from engine.stock_groups import GroupError
 from engine.stock_ranking import RULES, available
 from engine.storage import open_storage
 from engine.tools.signals import values_of
@@ -231,6 +232,14 @@ def test_what_the_best_stocks_returned_is_read_by_reference_from_the_first_look_
     later = told("rank_stocks", code=CODE, when=strong, outcomes=["return_5"])
     assert sorted(later["series_read"]) == sorted([best, everyone]) and later["outcomes"]["return_5"]["days_chosen"] > 50
     trial = ledger.trials(run)[-1]
+
+    def fails(*args):
+        raise GroupError()
+
+    with monkeypatch.context() as longer:                                       # on these years it is kept, on later ones it is not
+        longer.setattr(stock_ranking, "daily_return", fails)
+        refused = tools.call_tool(inst, run, "register_signal", {"trial_id": trial["id"], **TEXTS})
+    assert refused["rejection"]["check"] == "later_years" and ledger.stock_signals() == []
     made = told("register_signal", trial_id=trial["id"], **TEXTS)
     card = ledger.read_stock_signal(made["signal_id"])
     assert card["stock_groups"][best] == {"code": CODE, "rules": {**RULES, "least_stocks": 40}, "sessions_held": 5, "stocks": "best_5"}
@@ -273,7 +282,17 @@ def test_values_that_change_on_the_longer_history_are_refused(tmp_path, monkeypa
             scores.values[len(scores.values) - HELD - 1, 0] += 1e-3
         return scores, screen
 
-    monkeypatch.setattr(tool, "_scores", leaky)
-    doc = tools.call_tool(inst, run, "register_signal", {"trial_id": test["trial_id"], **TEXTS})
-    assert doc["rejection"]["check"] == "read_later_data" and doc["trials"] == 1
-    assert Ledger(inst.ledger_dir).stock_signals() == []
+    def failing(ctx, runner, code, keys, edges):
+        if len(ctx.market) != len(keys):
+            raise GroupError()
+        return plain(ctx, runner, code, keys, edges)
+
+    # the sandbox does not say whether a job failed or its values changed, so neither may leave a card
+    for broken, check in ((leaky, "read_later_data"), (failing, "later_years")):
+        monkeypatch.setattr(tool, "_scores", broken)
+        doc = tools.call_tool(inst, run, "register_signal", {"trial_id": test["trial_id"], **TEXTS})
+        assert doc["rejection"]["check"] == check and doc["trials"] == 1, doc
+        assert Ledger(inst.ledger_dir).stock_signals() == []
+    assert "send the same registration again" in doc["rejection"]["message"]
+    monkeypatch.setattr(tool, "_scores", plain)
+    assert tools.call_tool(inst, run, "register_signal", {"trial_id": test["trial_id"], **TEXTS})["result"]["signal_id"] == "stk-0001"

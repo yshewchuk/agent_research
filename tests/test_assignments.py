@@ -140,8 +140,8 @@ def test_with_single_stocks_every_text_is_about_stocks_and_asks_for_what_their_t
 def test_a_block_with_a_share_comes_up_in_that_share_of_the_sessions_and_the_others_stay_even(inst):
     def give(share):
         return lambda about: about["sets"]["finders_daily"]["factors"]["funds"]["blocks"][stock_ranking.BLOCK].update(share=share)
-    change(inst, give(0.2))
     s = load_sets(inst)["finders_daily"]
+    assert s.shares == {("funds", stock_ranking.BLOCK): 0.2} and for_instance(inst, s)[0].shares == {}         # off in a new instance
     for sessions in (5, 24, 60):
         rounds = [draw(s, sessions, seed) for seed in range(8)]
         for r in rounds:
@@ -154,6 +154,30 @@ def test_a_block_with_a_share_comes_up_in_that_share_of_the_sessions_and_the_oth
         change(inst, give(share))
         with pytest.raises(ConfigError, match=message):
             load_sets(inst)
+
+
+def test_shares_hold_over_many_rounds_of_one_session_however_many_blocks_have_one(inst):
+    s = load_sets(inst)["finders_daily"]
+    for shares in ({"us": 0.2}, {"us": 0.2, "intl": 0.2, "together": 0.1}):
+        one = replace(s, shares={("funds", b): x for b, x in shares.items()})
+        found = [draw(one, 1, seed).rows[0].get("funds") for seed in range(1500)]
+        for block, share in shares.items():
+            assert found.count(block) / len(found) == pytest.approx(share, abs=0.035), (shares, block)
+        assert found.count(None) / len(found) == pytest.approx(0.4, abs=0.045)
+    none = replace(s, others=(0, 1), shares={("funds", "us"): 0.05})             # a session that fixes nothing
+    assert draw(none, 1, 1).rows == ({},)
+
+
+def test_what_is_wrong_with_a_set_is_said_with_the_name_of_its_file(inst):
+    f = inst.config_dir / FILE
+    assert {s.file for s in load_sets(inst).values()} == {f}
+
+    def never(about):
+        about = about["sets"]["finders_daily"]
+        about["leave_out"] += [{"funds": stock_ranking.BLOCK, f: list(about["factors"][f]["blocks"])} for f in ("predict", "data", "how_far")]
+    change(inst, never)
+    with pytest.raises(ConfigError, match=re.escape(f"{f}, set finders_daily: leave_out leaves no assignment with funds: single_stocks")):
+        load_sets(inst)
 
 
 @pytest.mark.parametrize("about, message", [
@@ -187,9 +211,9 @@ def test_the_general_finder_texts_name_no_fund_and_carry_only_the_mark_for_the_r
 # ---------- the draw ----------
 
 def times(s, r):
-    """How often each factor that takes turns is fixed, and how often each block of each factor comes up."""
+    """How often each factor that takes turns is fixed, and how often each block of each factor comes up that has no share."""
     return ([sum(f in row for row in r.rows) for f in s.factors if f not in s.always],
-            [[sum(row.get(f) == b for row in r.rows) for b in blocks] for f, blocks in s.factors.items()])
+            [[sum(row.get(f) == b for row in r.rows) for b in blocks if (f, b) not in s.shares] for f, blocks in s.factors.items()])
 
 
 @pytest.mark.parametrize("name,sessions", [(name, n) for name in NAMES for n in (1, 10, 24)]
