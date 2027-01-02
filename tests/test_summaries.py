@@ -130,7 +130,7 @@ def five_minutes(developer):  # noqa: F811
     set_config(developer, "research", backtest_details=True, backtest_time_shift=True, strength_shown=True, **{SETTING: True})
     session = ToolSession(developer, start_run(developer, open_storage(developer), "developer", "intraday")["id"])
     found = {"universe": a_call(session, "list_universe"), "a signal's card": a_call(session, "search_ledger", id="sig-0001"),
-             "a backtest": a_call(session, "run_research_backtest", code=CODE, grid={"size": [0.5, 1]}, time_shift=True)}
+             "a backtest": a_call(session, "run_research_backtest", code=CODE.replace('"size": 1', '"size": 0.8'), grid={"size": [0.5, 0.8]}, time_shift=True)}
     end_run(developer, session.run_id)
     return found
 
@@ -298,6 +298,9 @@ def test_a_five_minute_backtest_has_its_own_parts(five_minutes):
     assert short["time_shift"]["answer"] == full["time_shift"]["answer"] and short["measured"]["sessions"] == full["measured_from"]["sessions"]
     for name in ("double_costs", "immediate", "two_bars_later"):
         assert short["costs_and_fills"][name]["t"] == beside_mix.short(full["stress"][name]["edge"]["t"], "t")
+    ran = [n["claim_figures"] for n in full["nearby_parameters"] if n["stats"]]
+    assert ran and all({"annual_edge", "t"} == set(figures) for figures in ran) and {*short["nearby_settings"]} == {"settings", "columns", "worst", "middle"}
+    assert short["nearby_settings"]["worst"][1] == min(figures["annual_edge"] for figures in ran)
     assert short["time_of_day_mix"] and [row[-1] for row in short["by_period"]["rows"][:-1]] == [list(b["params"].values()) for b in full["walk_forward"]["blocks"]]
 
 

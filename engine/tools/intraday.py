@@ -20,7 +20,7 @@ from ..sim.declared import undeclared_numbers
 from ..sim.stats import BARS_PER_YEAR, stats, summarize, years_of
 from ..sim.time_of_day import buy_hold, session_returns
 from ..sim.walkforward import Pool, chain_frames, nearby_parameters, neighbours, session_windows, walk_forward_sessions
-from .beside_mix import CHAINED, by_year, one_block, or_unavailable, row, view
+from .beside_mix import CHAINED, by_year, one_block, or_unavailable, row, shown_of, view
 from .common import Rejected, Reply
 from .how_strong import FROM_HERE, from_here
 from .how_strong import STRENGTH as STRENGTH_SHOWN
