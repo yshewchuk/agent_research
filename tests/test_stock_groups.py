@@ -1,4 +1,6 @@
 """Anonymous daily arrays, measured only on invented stocks."""
+from types import SimpleNamespace
+
 import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -7,9 +9,10 @@ import pytest
 from engine import stock_groups as groups
 from engine import stock_ranking, stock_table
 from engine.curated import load_index, load_index_document, save_index
+from engine.lookahead import test_bands
 from engine.runner import Runner, RunnerConfig
 from engine.sandbox import lockdown
-from engine.sandbox.stock_groups import SCORES, Program, compute
+from engine.sandbox.stock_groups import Program, compute
 from engine.storage import LocalStorage
 
 needs_sandbox = pytest.mark.skipif(not lockdown.support()["ok"], reason="requires runner isolation")
@@ -211,17 +214,22 @@ def table_of(folder, days, rows, there):
     return storage, days.astype(np.int64)
 
 
+class InProcess:
+    """A runner whose stock jobs run here, without the sandbox."""
+
+    def stock_group(self, code, combine, minimum, panels, bars, cutoffs, tag):
+        given = list(panels)
+        job = {"combine": combine, "minimum": minimum, "bars": bars, "cutoffs": cutoffs, "blocks": [(a, warm) for a, warm, _ in given]}
+        tables = compute(code, job, [panel for _, _, panel in given])
+        return SimpleNamespace(ok=True, arrays={f"scores_{i}": table for i, table in enumerate(tables)})
+
+
 def scores_of(lake, d):
     """What rank_stocks gets for the same expressions: days by the 40 stocks, each in its own place again."""
-    code, shuffled = d["code"].replace("def value", "def score"), []
-    given = panels(lake, dict(code=code, combine=SCORES))
-    job = {"combine": SCORES, "bars": len(lake[1]), "blocks": [], "cutoffs": [0, 3, 4], "columns": 40}
-    for start, warm, panel in given:
-        job["blocks"].append((start, warm))
-        shuffled.append(panel)
-    days = np.arange(len(lake[1]))
-    ids, values = stock_ranking.Scores(lake[1], compute(code, job, shuffled), given.columns).table(days)
-    out = np.full((len(days), 40), np.nan)
+    storage, keys = lake
+    code, digest = d["code"].replace("def value", "def score"), load_index_document(storage)[1]
+    ids, values = stock_ranking.compute_scores(storage, digest, InProcess(), "", keys, code, test_bands(5))[0].table(np.arange(len(keys)))
+    out = np.full((len(keys), 40), np.nan)
     out[:, ids.astype(int) - 10000] = values
     return out
 

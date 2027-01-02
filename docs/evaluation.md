@@ -473,7 +473,7 @@ neighbour that did badly.
 ### A run stopped by the machine
 
 A time limit, a killed process or a sandbox that does not start says nothing certain about a strategy: the machine can have been too busy. It is neither a
-fault nor a weakness.
+fault nor a weakness. The same holds for [scores of single stocks](stock-ranking.md#what-the-sandbox-gives-back) that take more room than one job may write.
 
 - **Gates 1 to 5:** the run is tried once more, alone. If it is stopped again, the evaluation ends with "not finished: the machine was
   too busy, or the strategy is too slow". There is no verdict and no record, so the evaluation can simply be run again.
@@ -481,8 +481,8 @@ fault nor a weakness.
   the final test. The test counts as used. [Paper trading](paper-trading.md#following-a-strategy-without-approving-it) does not
   follow such a strategy, because nobody knows whether the test would have found a fault.
 - **An error raised by the strategy's own code** stays a fault, whatever its words and its class are called, and also beside a stop in
-  the same check. The one way found to pass such an error off as a stop is in `PLAN.md`, "With the next change to the sandbox". It
-  brings a strategy no verdict, no result of a final test and no paper account.
+  the same check. Only the runner can give an error the name of a stop: one that the sandboxed process reports under such a name is
+  called `Error`, and keeps its words.
 
 What stopped a run is a field of its own, `stopped`, in the report and in the record of an evaluation that ended with an error. Only
 in a record without that field is a stop told by its text, which must then be, whole, one that the engine writes.

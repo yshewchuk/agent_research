@@ -25,7 +25,7 @@ from engine.ledger import HoldoutUsed, Ledger
 from engine.paper_follow import eligible
 from engine.ranking.strategies import strategy_list
 from engine.ranking.strategy_evidence import final_test
-from engine.runner import RunnerError
+from engine.runner import OUTPUT_LIMIT, STOPS, RunnerError
 from engine.runs import end_run, start_run
 from engine.sandbox import lockdown
 from engine.storage import open_storage
@@ -469,6 +469,11 @@ def test_a_run_that_the_machine_stops_twice_leaves_no_record(setup, loads, monke
         end_run(inst, rid)
     assert ledger.evaluations(ids["flop"]) == [] and ledger.holdout_release(ledger.read_strategy(ids["flop"])["checksum"]) is None
     assert ledger.commit_count() > commits and set(loads) == {CAP}             # the session's own records, and no other day read
+    with pytest.raises(EvaluationError, match="has no evaluation"):            # so no paper account either
+        eligible(ledger, ledger.read_strategy(ids["flop"]))
+    listed = strategy_list(inst, "disguised", cards_only=True)
+    shown = [s for rows in listed.jobs.values() for row in rows for s in (row.strategy, *row.strategy.copies)] + [s for s, _why in listed.apart]
+    assert ids["flop"] not in {*(s.strategy_id for s in shown), *listed.unranked} and listed.waiting >= 1
     # stopped once, it is tried again alone, and the evaluation is what it would have been
     runs = busy(monkeypatch, lambda number, bars: number == 4)
     record = evaluate_strategy(inst, ids["flop"], release=False)
@@ -486,32 +491,42 @@ def test_a_final_test_that_the_machine_stops_is_recorded_as_not_finished(setup, 
     assert "holdout" not in record["figures"] and not record["report"]["gates"][-1]["checks"]
     printed = capsys.readouterr().out
     assert "The machine stopped the final test after its release." in printed and "the sandbox did not start within 60 seconds" in printed
-    with pytest.raises(EvaluationError, match="was released already"):         # whether it may be repeated is for the owner to say
-        evaluate_strategy(inst, ids["flop"], final_test=True)
+    last, spec = record["report"]["gates"][-1], ledger.read_strategy(ids["flop"])
+    assert set(last["numbers"]) == {"note"} and last["passed"] is None and "sandbox did not start" in record["report"]["stopped"]
+    assert set(record["figures"]) == set(record["maximum_risk"]) == {"development"}             # nothing of the result
+    assert final_test(ledger, spec, record) == {"figures": None, "bars": None, "faults": [], "stopped": True}
+    with pytest.raises(EvaluationError, match="the machine stopped its final test"):
+        eligible(ledger, spec)
+    for order in ({"final_test": True}, {"release": False}):                   # whether it may be repeated is for the owner to say
+        with pytest.raises(EvaluationError, match="was released already"):
+            evaluate_strategy(inst, ids["flop"], **order)
 
 
-# An exception class that hides the line it was raised on. The sandbox then reports what the runner reports of a time limit of its
-# own, and the engine cannot tell the two apart (PLAN.md, "With the next change to the sandbox"). A plain class is told apart.
-HIDDEN, PLAIN = 'type("TimeLimit", (Exception,), {"__traceback__": None})', 'type("TimeLimit", (Exception,), {})'
+# An exception class with the name of a stop that hides the line it was raised on. The sandbox then reports what the runner reports of a
+# stop of its own, but the runner takes no such name from a process.
+HIDDEN = 'type("{name}", (Exception,), {{"__traceback__": None}})'
 FAKES = '''PARAMS = {"weight": 0.5}
-TimeLimit = MADE
+Stop = MADE
 ASKED = []
 
 
 def decide(data, state, params):
     if WHEN:
-        raise TimeLimit("the strategy took more than 5 seconds to decide on one bar and was stopped")
+        raise Stop("the strategy took more than 5 seconds to decide on one bar and was stopped")
     if not ASKED:
         ASKED.append(1)
         return {FUND: params["weight"]}
     return None
 '''
-FILLED_LATE, IN_THE_TEST = "ASKED and not state.shares[FUND]", f"len(data.days) > int('{DEV}')"        # a number in a text is not asked for in PARAMS
+# The order is filled a day late, which only an evaluation tries. A number in a text is not asked for in PARAMS
+FILLED_LATE = "ASKED and (len(ASKED) > 1 if state.shares[FUND] else ASKED.append(1))"
+IN_THE_TEST = f"len(data.days) > int('{DEV}')"
+NAMED = "Error: the strategy took more than 5 seconds"
 
 
-def handed_in(inst, made, when, fund) -> str:
+def handed_in(inst, name, when, fund) -> str:
     """A strategy that raises the words of a time limit `when`, submitted as a developer submits it."""
-    code = FAKES.replace("MADE", made).replace("WHEN", when).replace("FUND", repr(fund))
+    code = FAKES.replace("MADE", HIDDEN.format(name=name)).replace("WHEN", when).replace("FUND", repr(fund))
     rid = start_run(inst, open_storage(inst), "developer", "disguised")["id"]
     tested = tools.run_research_backtest(inst, rid, {"code": code})
     assert tested["status"] == "ok", tested
@@ -521,43 +536,24 @@ def handed_in(inst, made, when, fund) -> str:
     return done["result"]["strategy_id"]
 
 
-def test_a_faked_stop_on_development_data_gains_a_strategy_nothing(setup, loads, monkeypatch):
+# each name goes through one whole evaluation here, and through every way in by itself in test_stops.py
+@pytest.mark.parametrize("name", (STOPS[0], OUTPUT_LIMIT))
+def test_a_faked_stop_on_development_data_is_a_fault(setup, loads, name):
     inst, _ids = setup
-    ledger = Ledger(inst.ledger_dir)
-    sid = handed_in(inst, HIDDEN, FILLED_LATE, "BD")
-    runs = busy(monkeypatch, lambda number, bars: False)
-    with pytest.raises(EvaluationNotFinished, match="TimeLimit: the strategy took more than 5 seconds"):
-        evaluate_strategy(inst, sid, final_test=True)                     # not even on the owner's order
-    # two runs of the first two gates, two at dearer costs, one filled late, five with missed orders, four nearby, and the one repeat
-    assert len(runs) == 15
-    spec = ledger.read_strategy(sid)
-    assert ledger.evaluations(sid) == [] and ledger.holdout_release(spec["checksum"]) is None and set(loads) == {CAP}
-    listed = strategy_list(inst, "disguised", cards_only=True)
-    assert sid not in str([listed.jobs, listed.apart, listed.unranked]) and listed.waiting >= 1
-    with pytest.raises(EvaluationError, match="has no evaluation"):
-        eligible(ledger, spec)
+    sid = handed_in(inst, name, FILLED_LATE, "BD")
+    record = evaluate_strategy(inst, sid, release=False)
+    assert record["verdict"] == "rejected" and record["failure"] == {"gate": "stress", "checks": ["late_fills"]}
+    assert record["report"]["stopped"] is None and not read(record).stopped
+    assert NAMED in str(record["report"]) and Ledger(inst.ledger_dir).evaluations(sid) and loads == [CAP]
 
 
-def test_a_faked_stop_in_the_final_test_gains_a_strategy_no_result_and_no_paper_account(setup, loads):
+@pytest.mark.parametrize("name", STOPS[1:])
+def test_a_faked_stop_in_the_final_test_is_a_fault(setup, loads, name):
     inst, _ids = setup
-    ledger = Ledger(inst.ledger_dir)
-    sid = handed_in(inst, HIDDEN, IN_THE_TEST, "EQ")
+    sid = handed_in(inst, name, IN_THE_TEST, "EQ")
     record = evaluate_strategy(inst, sid, final_test=True)
-    assert record["verdict"] == "not_finished" and read_verdict(record) == ("not_finished", None) and loads == [CAP, LAST]
-    assert "TimeLimit: the strategy took more than 5 seconds" in record["report"]["stopped"]
-    last, spec = record["report"]["gates"][-1], ledger.read_strategy(sid)
-    assert last["checks"] == [] and set(last["numbers"]) == {"note"} and last["passed"] is None        # nothing of the result
-    assert set(record["figures"]) == set(record["maximum_risk"]) == {"development"} and record["holdout_released"]
-    assert final_test(ledger, spec, record) == {"figures": None, "bars": None, "faults": [], "stopped": True}
-    with pytest.raises(EvaluationError, match="the machine stopped its final test"):
-        eligible(ledger, spec)
-    for order in ({"final_test": True}, {"release": False}):             # the test is used, and no later evaluation makes up for it
-        with pytest.raises(EvaluationError, match="was released already"):
-            evaluate_strategy(inst, sid, **order)
-    # by a class of that name, which hides nothing, it is a fault
-    plain = evaluate_strategy(inst, handed_in(inst, PLAIN, IN_THE_TEST, "IN"), final_test=True)
-    assert plain["verdict"] == "rejected" and plain["failure"] == {"gate": "holdout", "checks": ["account_rules"]}
-    assert plain["report"]["stopped"] is None and "TimeLimit: the strategy took more than 5 seconds" in str(plain["report"])
+    assert record["verdict"] == "rejected" and record["failure"] == {"gate": "holdout", "checks": ["account_rules"]} and loads == [CAP, LAST]
+    assert record["report"]["stopped"] is None and read_verdict(record)[0] == "rejected" and NAMED in str(record["report"])
 
 
 # ---------- calibration on the instance's own data ----------

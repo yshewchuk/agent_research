@@ -6,8 +6,8 @@ cannot pick out the same column by position. Only the engine combines columns. r
 of one day against each other, always all of them, and is the same whatever the order of the columns.
 
 With SCORES in place of a combination the second expression is score(s), and the result is the
-score of each selected member: one row per day, one column per anonymous, shuffled stock. It goes
-to the engine alone (engine/stock_ranking.py), which holds the key to the columns.
+score of each selected member: for each block a table with one row per day, one column per anonymous,
+shuffled stock. They go to the engine alone (engine/stock_ranking.py), which holds the key to the columns.
 """
 from __future__ import annotations
 
@@ -170,10 +170,11 @@ def _combine(method, minimum, selected, values, weights=None):
 
 def compute(code, job, panels):
     """Recompute each function on shorter histories before combining. A block includes
-    its entire warm-up. A cut in one block cannot affect any earlier block."""
+    its entire warm-up. A cut in one block cannot affect any earlier block. One array for
+    all days, or with SCORES a list with the table of each block."""
     program = Program(code, job["combine"])
     scores = program.combine == SCORES
-    result = np.full((job["bars"], job["columns"]) if scores else job["bars"], np.nan)
+    tables, result = [], np.full(job["bars"], np.nan)
     for (start, warm), panel in zip(job["blocks"], panels, strict=True):
         arrays = program.arrays(panel)
         days = len(arrays[0]) - warm
@@ -187,8 +188,10 @@ def compute(code, job, panels):
         select = select & panel["is_member"][warm:]
         if scores:
             keep = select & np.isfinite(values[0])
-            result[start:start + days, :keep.shape[1]][keep] = values[0][keep]
+            table = np.full(keep.shape, np.nan)
+            table[keep] = values[0][keep]
+            tables.append(table)
             continue
         with np.errstate(all="ignore"):
             result[start:start + days] = _combine(program.combine, job["minimum"], select, *values)
-    return result
+    return tables if scores else result
