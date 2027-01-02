@@ -23,6 +23,7 @@ from engine.sim.funds import FundRecord
 from engine.sim.schedule import read_schedule
 from engine.storage import open_storage
 from engine.tools import missed_orders
+from engine.tools.common import Rejected
 from tests.agentkit import make_instance
 from tests.stores import set_config
 from tests.synth import random_walk, two_fund_market
@@ -358,6 +359,19 @@ def test_what_the_ledger_would_refuse_is_refused_before_anything_runs(inst, monk
     assert tools.run_research_backtest(inst, rid, {"code": code, "claim": "lower_risk"})["status"] == "ok"
     other = tools.submit_strategy(inst, rid, {"code": code, "claim": "lower_risk", **FORM})
     assert other["rejection"]["check"] == "claim"
+
+
+@sandbox
+def test_what_the_replays_found_is_kept_when_the_ledger_refuses_after_them(inst, monkeypatch):
+    def refuse(*_args, **_named):
+        raise Rejected("closed", "another submission came first")
+
+    rid, code = begin(inst), ADDS.replace("0.6", "0.58")
+    backtested(inst, rid, code)
+    monkeypatch.setattr(missed_orders, "SECONDS", 0.0)
+    monkeypatch.setattr(Ledger, "write_strategy", refuse)
+    assert handed_in(inst, rid, code)["rejection"]["check"] == "closed"
+    assert Ledger(inst.ledger_dir).trials(rid)[-1]["missed_orders"]["not_run"] == missed_orders.REPLAYS
 
 
 # ---------- the words ----------

@@ -330,8 +330,8 @@ owner (`ideas/<run id>.jsonl`) and returned by no tool.
 
 Both `check_constraints`, for a permitted strategy, and `submit_strategy`, before it records anything, run the strategy a
 few times more with orders missed at random (`engine/tools/missed_orders.py`): the first 8 of the evaluator's own replays with
-[missed orders](evaluation.md#before-the-hand-in), with its chance, seeds, first bar, times of decision and costs. The reply's
-`missed_orders` says how many ran, how many broke off, how many did not run, and the day, rule and detail of the first break-off,
+[missed orders](evaluation.md#before-the-hand-in), with its chance, seeds, first bar, times of decision and costs. In the reply of
+`check_constraints`, `missed_orders` says how many ran, how many broke off, how many did not run, and the day, rule and detail of the first break-off,
 and no result of a run, so they count no trial. They run side by side (`parallel_simulations`), and after 60 seconds no further one is
 started. Where one broke off, `submit_strategy` records nothing and is refused with check `missed_orders`; the same code handed in
 again in that run is recorded without them. The trial log keeps what became of each under `missed_orders`.

@@ -889,11 +889,12 @@ def submit_strategy(ctx: RunContext, args: dict) -> Reply:
         spec["features"] = drew
     spec["checksum"] = code_checksum(code, declared, ids, spec)
     admissible = _admissible(ctx, ctx.settings["max_strategies_per_signal"], ids, ctx.store, spec)
+    replays = {}
     try:
         replays = _missed_orders(ctx, code, spec, admissible)
         spec, created = ctx.ledger.write_strategy(spec, code, admissible, ideas=ideas)
     except Rejected as r:
-        raise Rejected(r.check, r.message, record=r.record, code=code) from None
+        raise Rejected(r.check, r.message, record={**replays, **r.record}, code=code) from None
     result = {"strategy_id": spec["strategy_id"], "status": "submitted", "checksum": spec["checksum"],
               "claim": claim, "max_risk": max_risk, "seen_through": ctx.cap, "params": declared, "signals": ids, "stand_ins": stand_ins,
               "trials_behind": spec["trials"], "ideas_recorded": len(ideas), **timing}
