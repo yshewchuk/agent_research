@@ -5,11 +5,11 @@ import pyarrow.parquet as pq
 import pytest
 
 from engine import stock_groups as groups
-from engine import stock_table
+from engine import stock_ranking, stock_table
 from engine.curated import load_index, load_index_document, save_index
 from engine.runner import Runner, RunnerConfig
 from engine.sandbox import lockdown
-from engine.sandbox.stock_groups import Program, compute
+from engine.sandbox.stock_groups import SCORES, Program, compute
 from engine.storage import LocalStorage
 
 needs_sandbox = pytest.mark.skipif(not lockdown.support()["ok"], reason="requires runner isolation")
@@ -186,43 +186,73 @@ def test_a_rank_is_among_all_the_days_members_whatever_is_selected(lake):
     assert run(lake, definition("finite(lag(rank(s.close), 1)) * 1", minimum=2))[2] == pytest.approx(20 / 21)
 
 
-def sparse_years(seed):
+def sparse_years(seed, sessions=10, apart=30):
     """Members drawn anew each year and stocks that stay away for a while. There are ten sessions a year, so that a short
     window reaches over two of them."""
     rng = np.random.default_rng(seed)
-    days = np.concatenate([np.datetime64(f"{year}-01-02") + np.arange(10) * 30 for year in range(2001, 2005)])
+    days = np.concatenate([np.datetime64(f"{year}-01-02") + np.arange(sessions) * apart for year in range(2001, 2005)])
     rows = observations(days, 40)
     rows["close"] = rng.uniform(1, 100, rows.shape)
     there = np.ones(rows.shape, bool)
-    for first in range(0, len(days), 10):
-        rows["part"][first:first + 10] = rng.integers(0, 2, 40)
+    for first in range(0, len(days), sessions):
+        rows["part"][first:first + sessions] = rng.integers(0, 2, 40)
     for i in np.flatnonzero(rng.random(40) < .7):
         gone = rng.integers(0, len(days))
         there[gone:gone + rng.integers(1, 15), i] = False
+    rows["close_return"] = rng.normal(0, .02, rows.shape)
     return days, rows, there
 
 
-def daily_of(folder, days, rows, there, d):
-    """The number of each of these days from a table that ends with them."""
+def table_of(folder, days, rows, there):
+    """A table that ends with these days."""
     storage, year = LocalStorage(folder), days.astype("datetime64[Y]")
     for y in np.unique(year):
         write_year(storage, rows[year == y][there[year == y]])
-    return run((storage, days.astype(np.int64)), d)
+    return storage, days.astype(np.int64)
 
 
+def scores_of(lake, d):
+    """What rank_stocks gets for the same expressions: days by the 40 stocks, each in its own place again."""
+    code, shuffled = d["code"].replace("def value", "def score"), []
+    given = panels(lake, dict(code=code, combine=SCORES))
+    job = {"combine": SCORES, "bars": len(lake[1]), "blocks": [], "cutoffs": [0, 3, 4], "columns": 40}
+    for start, warm, panel in given:
+        job["blocks"].append((start, warm))
+        shuffled.append(panel)
+    days = np.arange(len(lake[1]))
+    ids, values = stock_ranking.Scores(lake[1], compute(code, job, shuffled), given.columns).table(days)
+    out = np.full((len(days), 40), np.nan)
+    out[:, ids.astype(int) - 10000] = values
+    return out
+
+
+@pytest.mark.parametrize("worked_out", [run, scores_of], ids=["group", "scores"])
 @pytest.mark.parametrize("value", ["rank(s.close)", "mean(rank(s.close), 12)", "lag(rank(mean(s.close, 5)), 7)",
                                    "mean(rank(mean(s.close, 4)), 9) - std(rank(s.close), 3)"])
-def test_no_later_row_moves_a_rank(tmp_path, value):
+def test_no_later_row_moves_a_rank(tmp_path, value, worked_out):
     """Also where a stock joins or leaves the sample, is delisted or is not seen for a while, and where the rank of an
     earlier day rests on the history of a stock that has left since."""
     d = definition(value, "rank(s.close) > 0.3", minimum=2)
     for seed in (4, 7):
         days, rows, there = sparse_years(seed)
-        whole = daily_of(tmp_path / f"{seed}", days, rows, there, d)
+        whole = worked_out(table_of(tmp_path / f"{seed}", days, rows, there), d)
         assert np.isfinite(whole).sum() > 20
         for end in range(8, len(days)):
-            part = daily_of(tmp_path / f"{seed}-{end}", days[:end], rows[:end], there[:end], d)
+            part = worked_out(table_of(tmp_path / f"{seed}-{end}", days[:end], rows[:end], there[:end]), d)
             np.testing.assert_array_equal(part, whole[:end])
+
+
+@pytest.mark.parametrize("value,asks", [("s.close", False), ("rank(mean(s.close_return, 60))", False),
+                                        ("std(rank(s.close_return), 60)", True), ("lag(rank(mean(s.close, 20)), 100)", True)])
+def test_a_score_whose_ranks_reach_back_less_than_a_year_is_what_it_was(tmp_path, monkeypatch, value, asks):
+    """To the last bit: what the members of earlier days bring is then no more than the rows read before."""
+    lake, d = table_of(tmp_path, *sparse_years(4, sessions=250, apart=1)), definition(value, "s.close > 20")
+    asked = []
+    monkeypatch.setattr(groups, "_with_members", lambda *given, now=groups._with_members: asked.append(1) or now(*given))
+    now = scores_of(lake, d)
+    assert bool(asked) == asks and np.isfinite(now[250:]).sum() > 5000
+    monkeypatch.setattr(groups, "_with_members", lambda ids, *_: ids)           # as it was
+    assert np.array_equal(now, scores_of(lake, d), equal_nan=True)
 
 
 BEFORE = [
@@ -245,7 +275,7 @@ def test_without_a_rank_everything_is_as_before(tmp_path, monkeypatch):
     for i, (given, name, numbers) in enumerate(BEFORE):
         d = definition(*given, minimum=2)
         assert groups.name_of(d) == name
-        np.testing.assert_allclose(daily_of(tmp_path / str(i), days, rows, there, d)[[0, 13, 27, 39]], numbers, rtol=1e-12)
+        np.testing.assert_allclose(run(table_of(tmp_path / str(i), days, rows, there), d)[[0, 13, 27, 39]], numbers, rtol=1e-12)
 
 
 @pytest.mark.parametrize("value", [
