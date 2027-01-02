@@ -135,6 +135,7 @@ class Panels:
             self.last = int(rows["date"].to_numpy().max().astype(int))
             if warm:
                 ids = pc.unique(rows["stock_id"])
+                # scores are read as they always were: an earlier day's members, but no more of their own history
                 if self.program.ranks_past and self.program.combine != SCORES:
                     ids = _with_members(ids, history[:-1], self.keys[start - warm:start])
                 for _, past in history[:-1]:
