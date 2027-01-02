@@ -64,6 +64,7 @@ from ..ledger import Ledger
 from ..outcomes import (CLAIMS, ENTRIES, GROUP_KIND, INTRADAY_MAX_HORIZON, MAX_GROUP, MIN_GROUP, NEXT_OPEN,
                         OUTCOME_KINDS, WINDOWS)
 from ..runner import MAX_CELLS, MAX_SERIES, MAX_TEXT
+from ..sandbox.study import MAX_BEYOND as MAX_STUDY_BEYOND
 from ..sandbox.study import MAX_PERIODS, MAX_TRIED, MAX_TRIED_INTRADAY
 from ..series import MORE
 from ..sources import ENGINE_WEB_TOOLS, MAX_QUOTE, MAX_TITLE, MAX_URL, ORIGINS, engine_web, has_web
@@ -331,7 +332,9 @@ TOOL_SPECS: dict[str, dict] = {
             "beyond": {"type": "array", "minItems": 1, "maxItems": MAX_BEYOND, "items": {"type": "string"},
                        "description": "What to take out beside the baseline: signal ids (sig-0001:AAA for one fund of a group "
                                       "signal), offered series, or one second formula as code. The reply's `beyond` says what "
-                                      "is left. No extra trial."},
+                                      "is left. No extra trial. To take out several formulas at once, use `beyond` of study.screen, study.lags or "
+                                      f"study.nearby in explore: it takes up to {MAX_STUDY_BEYOND} columns for an outcome, your own and "
+                                      "\"baseline\" if you name it."},
             "short": {"type": "boolean", "description": "true: only the main figures and every warning. The record keeps everything."},
         }, ("code", "outcome")),
     },
