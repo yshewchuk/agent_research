@@ -444,10 +444,11 @@ SECRETS = ("0.0777", "0777", "4.321", "GLD", "gld", "XLF", "sig-0042", "str-0007
            "gold leads", "Gold leads", "my_gold", "stands at")
 
 
-def test_nothing_of_what_was_found_reaches_the_page(tmp_path, capsys):
+@pytest.mark.parametrize("listed", [[{"symbol": "GLD"}, {"symbol": "XLF"}], [{"symbols": ["GLD", "XLF"], "tradeable": True}]], ids=["each fund", "a summary"])
+def test_nothing_of_what_was_found_reaches_the_page(tmp_path, capsys, listed):
     results = {"rank_correlation": 0.0777, "confirmation": "confirmed", "strategies": [{"strategy_id": "str-0007", "verdict": "parked", "sharpe": 4.321}]}
     code = "def explore(data):\n    my_gold = data.series('GLD')\n    if my_gold.mean() > 0:\n        raise ValueError(f'gold leads by {my_gold.mean()}')\n    return {}\n"
-    calls = [ok("list_universe", symbols=[{"symbol": "GLD"}, {"symbol": "XLF"}]), ok("search_ledger", {"id": "sig-0042"}, **results),
+    calls = [ok("list_universe", symbols=listed), ok("search_ledger", {"id": "sig-0042"}, **results),
              failed("explore", "gold leads by 0.0777", {"code": code}),
              refused("run_research_backtest", "signal sig-0042 is unconfirmed: its range includes 0.0777. Name a confirmed signal", check="signals"),
              refused("run_research_backtest", "the strategy holds GLD and gld at 4.321 percent of the account", check="constraints"),

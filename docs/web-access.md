@@ -47,7 +47,8 @@ session in ten on daily bars and one in eight on five-minute bars, for finders a
 
 - `search_web` takes a `query` and `where`, `web` or `youtube`. It gives ten results of the web, or twenty videos, with title, address, date and a
   short excerpt. A video also has its channel, its length and whether it is listed with captions.
-- `read_page` takes an `address` and, for a long text, a `part` (30,000 characters each, at most 20). A video gives its title, its channel, the
+- `read_page` takes an `address` and, for a long text, a `part` (30,000 characters each, at most 20; with
+  [`reply_reports`](simulator.md#summaries-and-reports) 12,000 each, at most 50, and the first one lists the headings with their parts in `outline`). A video gives its title, its channel, the
   day it was posted, its description and its transcript, each under its own heading. The reply says which service the transcript came from. A
   video without one says so plainly, so that nobody takes its description for what is said in it. When the text comes in a form in which the two cannot
   be told apart, the reply says that instead.

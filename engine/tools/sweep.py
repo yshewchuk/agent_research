@@ -3,7 +3,7 @@
 The best of a grid is picked for being best, so it flatters. The reply first says what the whole sweep did: how many
 settings beat holding their own average weights, what the account would have done with an equal part of it following each
 setting, and the middle one. Then one short row for every setting, in the order of the parameters' values and not of the
-results, and the best one last.
+results, and the best one last. For a claim other than a higher return each row also has the claim's own figures.
 
 Every setting is run once over the full period, by the walk-forward test, whose training windows lie in it, and measured as the
 outlook measures the declared one. The parts start equal and are then left alone, so no money moves between them. The walk-forward view reads
@@ -16,19 +16,20 @@ make a backtest fail. Daily bars only.
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import Future
 
 import numpy as np
 import pandas as pd
 
+from ..gates.claims import RETURN
 from ..gates.edge import t_statistic
 from ..gates.outlook import development_edge
 from ..runner import StrategyError
 from ..sim.accounting import Inputs, RuleBreach, Simulation
 from ..sim.stats import summarize
 from ..sim.walkforward import Pool, WalkForward, _points, _run
-from .beside_mix import Measures, short
+from .beside_mix import Measures, claim_figures, short
 
 MOST_ROWS = 20                   # today's largest grid; of a larger one every second (third, ...) setting has a row
 COLUMNS = ("held", "yearly_return", "sharpe", "worst_fall", "yearly_edge", "edge_t")
@@ -42,23 +43,29 @@ NOTE = ("Look at the whole sweep before its best setting, which was picked on th
         "starting cash, so whole shares and fixed commissions weigh a little more on a real part. In walk_forward the equal "
         "parts choose nothing. each_setting is in the order of the parameters' values; a setting that failed has empty figures. "
         "middle_setting and best_setting have the same columns.")
+# of the note, what a summary of the reply says too (summaries.py)
+CAUTIONS = ("Look at the whole sweep before its best setting, which was picked on these same days and flatters.",
+            "settings of one sweep move together, so most can be ahead by luck.")
+NOTE_CLAIM = " The columns after worst_fall are the claim's own figures, as in the outlook."
 LEFT_OUT = (" Settings that failed ({failed} of {settings}) are left out of share_beating_fixed_mix, of the equal parts and of the "
             "choice of the middle setting, so these can flatter the sweep.")
 
 
-def _kept(inputs: Inputs, run: Simulation, cash: float, settings: Mapping) -> dict:
-    """What is needed of a setting's run: its account and that of its own fixed mix, day by day, and its t."""
+def _kept(inputs: Inputs, run: Simulation, cash: float, settings: Mapping, strategy=None) -> dict:
+    """What is needed of a setting's run: its account and that of its own fixed mix, day by day, its t, and for a claim other than
+    a higher return the claim's figures. `strategy`: of engine/gates/part_of_stress.py."""
     dev = development_edge(run, inputs, starting_cash=cash, settings=settings)
     return {"equity": run.equity, "cash_returns": run.cash_returns, "mix": dev.mix.equity, "block": dev.block,
-            "bars_per_year": settings["bars_per_year"]}
+            "bars_per_year": settings["bars_per_year"],
+            "claim": claim_figures(strategy, run, inputs) if strategy and strategy.subject.claim != RETURN else None}
 
 
-def _setting(inputs: Inputs, make_source, options: dict, params: Mapping, start: int, settings: Mapping,
+def _setting(inputs: Inputs, make_source, options: dict, params: Mapping, start: int, settings: Mapping, strategy=None,
              run: Simulation | Exception | None = None) -> dict:
     """A task (engine/sim/walkforward.py). `run`: the walk-forward test's run of this setting, or what it failed with."""
     if isinstance(run, Exception):
         raise run
-    return _kept(inputs, run or _run(inputs, make_source, options, params, start), options["starting_cash"], settings)
+    return _kept(inputs, run or _run(inputs, make_source, options, params, start), options["starting_cash"], settings, strategy)
 
 
 def _together(kept: list[dict], first: int) -> dict:
@@ -85,16 +92,17 @@ def _row(held: str, figures: Mapping) -> list:
     return [held, *(short(figures[name], name) for name in COLUMNS[1:])]
 
 
-def _line(names: list[str], point: Mapping, figures: Mapping | None) -> list:
-    return [*(point[name] for name in names), *(None if figures is None else short(figures[name], name) for name in FIGURES)]
+def _line(names: list[str], point: Mapping, figures: Mapping | None, of_claim: Sequence[str] = ()) -> list:
+    return [*(point[name] for name in names), *(None if figures is None else short(figures[name], name) for name in FIGURES),
+            *(None if figures is None else (figures["claim"] or {}).get(name) for name in of_claim)]
 
 
-def _each(names: list[str], found: list[tuple[dict, dict | None]]) -> dict:
+def _each(names: list[str], found: list[tuple[dict, dict | None]], of_claim: Sequence[str] = ()) -> dict:
     """One row a setting, by the parameters' values: the first parameter of the grid moves slowest."""
     found = sorted(found, key=lambda one: tuple(one[0][name] for name in names))
     step = -(-len(found) // MOST_ROWS)
-    rows = [_line(names, *one) for one in found[::step]]
-    return {"columns": [*names, *FIGURES], "rows": rows, "settings_without_a_row": len(found) - len(rows)}
+    rows = [_line(names, *one, of_claim) for one in found[::step]]
+    return {"columns": [*names, *FIGURES, *of_claim], "rows": rows, "settings_without_a_row": len(found) - len(rows)}
 
 
 def whole_sweep(*args, **options) -> tuple[dict, int]:
@@ -109,7 +117,7 @@ def whole_sweep(*args, **options) -> tuple[dict, int]:
 
 def _whole_sweep(runs: list[Future], inputs: Inputs, make_source, declared: Mapping, grid: Mapping, full: Simulation,
                  walk: WalkForward, beside: Mapping, measures: Measures | None, *, options: Mapping, parallel: int,
-                 apart: Callable | None) -> dict:
+                 apart: Callable | None, strategy=None) -> dict:
     """The view. `runs` takes in each run that is asked of the pool, `full` is the declared setting's run, `beside` the
     `beside_fixed_mix` view of the walk-forward test."""
     if measures is None:
@@ -121,16 +129,16 @@ def _whole_sweep(runs: list[Future], inputs: Inputs, make_source, declared: Mapp
             if repr(point) == repr(dict(declared)):
                 waiting.append(None)
                 continue
-            runs.append(pool.submit(_setting, dict(options), point, full.start, measures.settings, walk.whole.get(repr(point))))
+            runs.append(pool.submit(_setting, dict(options), point, full.start, measures.settings, strategy, walk.whole.get(repr(point))))
             waiting.append(runs[-1])
         for point, one in zip(points, waiting):
             try:
-                kept = _kept(inputs, full, options["starting_cash"], measures.settings) if one is None else one.result()
+                kept = _kept(inputs, full, options["starting_cash"], measures.settings, strategy) if one is None else one.result()
             except (RuleBreach, StrategyError):
                 found.append((point, None))
                 continue
             accounts.append(kept)
-            found.append((point, _figures(kept)))
+            found.append((point, {**_figures(kept), "claim": kept["claim"]}))
     if not accounts:
         return {"unavailable": "no setting of the grid runs through the full period"}
     order = sorted((one for one in found if one[1] is not None), key=lambda one: one[1]["yearly_edge"])
@@ -139,7 +147,9 @@ def _whole_sweep(runs: list[Future], inputs: Inputs, make_source, declared: Mapp
     before_test = walk.blocks[0].start - full.start - 1                          # the close the first test day starts from
     chosen, failed = walk.stats, len(points) - len(order)
     counts = {"settings": len(points), "ran": len(order), "failed": failed}
-    note, together = (NOTE + LEFT_OUT.format(**counts), THOSE_THAT_RAN.format(**counts)) if failed else (NOTE, ALL)
+    of_claim = list(dict.fromkeys(name for _, f in order for name in f["claim"] or () if name not in FIGURES))
+    note = NOTE + (NOTE_CLAIM if of_claim else "") + (LEFT_OUT.format(**counts) if failed else "")
+    together = THOSE_THAT_RAN.format(**counts) if failed else ALL
     return {
         "note": note, "settings": len(points), "failed": failed,
         "beat_fixed_mix": ahead, "share_beating_fixed_mix": short(ahead / len(order)),
@@ -153,6 +163,6 @@ def _whole_sweep(runs: list[Future], inputs: Inputs, make_source, declared: Mapp
                              "yearly_edge": beside["rows"][-1][-1] if beside.get("rows") else None,
                              # the claims other than a higher return have a t of their own there, not the edge's
                              "edge_t": beside.get("claim_figures", {}).get("t")})],
-        "each_setting": _each(names, found),
-        "middle_setting": _line(names, *middle), "best_setting": _line(names, *best),
+        "each_setting": _each(names, found, of_claim),
+        "middle_setting": _line(names, *middle, of_claim), "best_setting": _line(names, *best, of_claim),
     }

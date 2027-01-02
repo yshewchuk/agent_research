@@ -68,7 +68,7 @@ from ..toolrequests import IDENTIFIER, RESULT, masked, printable
 from . import SERVER_NAME, AgentError
 from .bench import _private, _table
 from .launcher import SUMMARY_FILE, TRANSCRIPT_FILE
-from .session_digest import CUT, ROLE_OF, Call, _short, read_card, read_transcript, refuse_unfinished, trouble, used_of
+from .session_digest import CUT, ROLE_OF, Call, _short, funds_listed, read_card, read_transcript, refuse_unfinished, trouble, used_of
 from .session_reasons import format_reasons, ready, sort_reasons
 from .session_wishes import alike, likeness, most_alike, most_different, wishes_of
 from .settings import check_outside, inside
@@ -497,9 +497,8 @@ def read_session(job: Job) -> Facts:
         symbols = set(job.symbols)
         for call in calls:
             reply = call.reply
-            if call.tool == "list_universe" and isinstance(reply.get("result"), dict):
-                listed = reply["result"].get("symbols")
-                symbols |= {str(s.get("symbol")).upper() for s in listed if isinstance(s, dict)} if isinstance(listed, list) else set()
+            if call.tool == "list_universe":
+                symbols |= {name.upper() for name in funds_listed(reply)}
             known = frozenset(symbols)
             why = _reasons(call, reply, known)
             tool = call.tool if call.tool in _tool_names() or call.tool in (facts.offered or ()) else "[name]"      # one the agent made up

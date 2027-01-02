@@ -306,7 +306,9 @@ own unless that is 1. The benchmarks run side by side too, and the cost search b
 nearby values: it is mostly one run after another, and uses places that they leave empty. It counts one trial
 per distinct parameter setting asked for (1 without a grid, else the grid's distinct points);
 its trial-log entry also records `simulations` and the grid points tried, and for daily bars `simulations_run`: how many
-runs of the strategy the whole call made, every section included.
+runs of the strategy the whole call made, every section included. Each nearby value has `claim_figures`, the strategy's own claim beside that value's
+fixed mix, by the functions that the evaluator's stress checks use (`beside_mix.claim_figures`): the edge and its t for `return`, and what the
+screen of any other claim looks at. They are worked out from the runs that are made anyway.
 `submit_strategy` freezes a strategy only when this exact code had a successful backtest in
 the run (so its declared values keep the account's rules over the run's data), it passes the
 static check and it holds no undeclared numbers.
@@ -425,8 +427,8 @@ The best of a grid was picked for being best, so it flatters. The sweep gives, i
   in the outlook). Settings of one sweep move together, so most of them can be ahead by luck;
 - **all settings together**, as if an equal part of the account followed each, over the full period and over the walk-forward test
   days, and the middle setting by its yearly edge over its mix (a year is `bars_per_year` long, as in the outlook);
-- **one short row for every setting**: its values, its yearly edge over its mix, the t-statistic of that edge and its worst fall. The
-  rows follow the parameters' values and not the results, so a neighbour stands beside its neighbour. Up to 20 rows, which is today's
+- **one short row for every setting**: its values, its yearly edge over its mix, the t-statistic of that edge and its worst fall, and for a claim
+  other than `return` the figures of that claim. The rows follow the parameters' values and not the results, so a neighbour stands beside its neighbour. Up to 20 rows, which is today's
   largest grid; of a larger one every second (third, ...) setting has a row, and `settings_without_a_row` counts the others;
 - the middle and the best setting's rows, the best one last.
 
@@ -484,10 +486,34 @@ gave a fund a weight above 0, with a `warning` when no order was filled.
 
 Both are in the trial's record too. `search_ledger` leaves `what_it_did` out of a strategy's card, as it does the outlook.
 
+### Summaries and reports
+
+With `reply_reports: true` in `config/research.yaml`, or [drawn for a share of the sessions](#features-for-a-share-of-the-sessions), finders and developers get a summary where a
+tool's result is long, and one more tool, `read_report`, which opens the whole. It holds for daily and five-minute bars alike. Off, which it is when left out, nothing changes.
+
+| Reply | The summary has | Only the report has |
+|---|---|---|
+| `run_research_backtest` | the strategy, its fixed mix and the claim's figures beyond it; a row for each grid setting; the worst and the middle of the nearby settings; higher costs and a late fill, where they were run; the walk-forward blocks and the edge by year; the closest recorded strategies; the outlook in words; what to expect from here | the other benchmarks, each fund, the years' returns, every nearby setting, the steps behind the outlook |
+| `list_universe` | every fund, field, series and function by name, the account, the limits and the rules for code | what each series and function is |
+| `search_ledger` | one short row for each item, or a card with all its texts and its main figures; from 5,000 characters on | the other figures |
+| `test_signal` | what [the short reply](measurements.md#the-short-reply) has, and the size of the move | the rest of the measurements |
+
+- **What speaks against a result is always in the summary**, word for word, under `to_note` where it has no place of its own. `engine/tools/summaries.py` goes through the whole result with a list of
+  the plain figures that may be left out and carries everything else, so a warning that is added to a tool later is in the summary without more work. A new plain figure is carried too until its name is on that list.
+- **The report** is the result as the agent would have got it without the summary, after everything that is done to a reply. The reference in the summary (`report`) has its number, `r1` and so on
+  within the session, and its sections with their sizes. `read_report` takes the number and, if wanted, names of sections. It runs nothing and uses up no trial and no tool call.
+- **A session reads its own reports only.** They lie in `reports/runs/<run>/reply_reports/`, which neither agents nor submitted code can reach, and are no part of the ledger. A number has one form and names nothing but a
+  report of the open run (`engine/tools/reports.py`).
+- **For the owner**, the session's summary has `reply_reports`: how many reports the session was given, which it opened and which sections, and the characters in the summaries and in what was opened.
+  `reply_reports.jsonl` beside the folder has every call.
+- **They are deleted** by `research daily` once the session is over and has neither written nor read one for 14 days (`kept_reports_days` in `config/data.yaml`). A session that was cut off and never
+  closed counts as over: what tells is a lock that its tool server holds while it runs. Only the folder goes. The line above, the transcript and the summary stay.
+- When a summary cannot be made or kept, or would be no shorter, the agent gets the whole result.
+
 ### Features for a share of the sessions
 
 The lines `backtest_details`, `backtest_time_shift`, [`strategy_signals`](ranking.md#choosing-signals-by-strength) and [`strength_shown`](ranking-strategies.md#the-figure-that-developers-see)
-of `config/research.yaml` hold for every developer run or for none, and [`held_up_shown`](ranking.md#what-finders-are-told-of-earlier-signals) for every finder run. [`more_series`](series.md#more-series-for-a-share-of-the-sessions) holds for both.
+of `config/research.yaml` hold for every developer run or for none, and [`held_up_shown`](ranking.md#what-finders-are-told-of-earlier-signals) for every finder run. [`more_series`](series.md#more-series-for-a-share-of-the-sessions) and [`reply_reports`](#summaries-and-reports) hold for both.
 `developer_features` and `finder_features` in `config/agents.yaml` give each to a share of the sessions instead, so that sessions with and without it can be compared later:
 
     developer_features:
@@ -496,9 +522,11 @@ of `config/research.yaml` hold for every developer run or for none, and [`held_u
       strategy_signals: 0.5          # the share that chooses signals by strength
       strength_shown: 0.5
       more_series: 0.5
+      reply_reports: 0.5
     finder_features:
       held_up_shown: 0.5
       more_series: 0.5
+      reply_reports: 0.5
 
 - `research agent run` draws for each such session as it starts, each feature by itself, from 0 (none) to 1 (all). A feature that is named goes by its share,
   whatever `research.yaml` says; one that is not named stays as that file says. `least_strength` always comes from there.

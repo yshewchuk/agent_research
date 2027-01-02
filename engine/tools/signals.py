@@ -47,13 +47,14 @@ from ..sim.accounting import load_costs
 from ..sim.funds import inverse_in_store
 from ..sizes import move_and_cost, without_costs
 from ..storage import Unreachable
-from . import beyond
+from . import beyond, reports
 from .common import MAX_FREE_FORM, Inputs, Rejected, Reply, json_safe, no_later, static_check
 from .how_strong import EARLIER, earlier
 from .kept_values import KeptValues
 from .stock_groups import definitions
 from .universe import store_names
 
+SESSION_BARS = "five-minute bars of the regular session; all bars of a session count as one session"
 MAX_SOURCES = 20
 MAX_SOURCE_LENGTH = 300
 MAX_CORRECTIONS, MAX_CORRECTION = 5, 1000       # on one card, and characters in one
@@ -415,7 +416,7 @@ def test_signal(ctx: RunContext, args: dict) -> Reply:
     """Input: {"code": text of `signal(data)`, "outcome": {"kind", "symbol", "horizon",
     "symbol_b" for forward_relative_return, and optionally "claim": "order" (default) or
     "payoff", and for a five-minute return "entry": "by_hand" (default) or "next_open"}, or for a group {"kind": "forward_group_return", "symbols", "horizon"};
-    "note": optional text, "short": true for a short reply, "beyond": up to three things whose values are taken out
+    "note": optional text, "short": true for a short reply (where long replies do not come as a summary, reports.py), "beyond": up to three things whose values are taken out
     beside the baseline (beyond.py)}.
 
     The code passes the static check and the look-ahead test, or the call is rejected (a
@@ -425,7 +426,7 @@ def test_signal(ctx: RunContext, args: dict) -> Reply:
     numbers), "trials_counted"}. Signal values are never returned. A short reply holds `in_short` of the
     measurements (engine/payoff.py) in their place, and not the outcome and the baseline's name; the trial log is the same.
     """
-    inp = Inputs(args, "code", "outcome", "note", "short", "beyond")
+    inp = Inputs(args, "code", "outcome", "note", *(() if reports.on(ctx.record) else ("short",)), "beyond")
     note, short = inp.text("note", 500, required=False), inp.flag("short")
     spec = inp.take(partial(parse_outcome, placement_bars=ctx.placement_bars), args.get("outcome"), ctx.market.symbols,
                     ctx.settings["max_horizon"], ctx.interval)
@@ -495,7 +496,7 @@ def test_signal(ctx: RunContext, args: dict) -> Reply:
         result["registration"] = {"min_independent_windows": floor, "independent_windows": windows,
                                   "enough": windows >= floor}
     if market.clock is not None and not short:
-        result["bars_are"] = "five-minute bars of the regular session; all bars of a session count as one session"
+        result["bars_are"] = SESSION_BARS
     return Reply(result=result, trials=counted, outcome=outcome, measurements=m, record=record)
 
 

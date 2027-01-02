@@ -142,6 +142,19 @@ def test_leftovers_go_and_nothing_of_an_open_run(inst):
     assert [p.name for p in (inst.cache_dir / "staging").iterdir()] == ["new.part"]
 
 
+def test_what_the_reports_of_sessions_take_is_said(inst):
+    assert housekeeping.session_reports(inst, NOW) == "0 MB; deleted 0 MB of sessions that are over and had not used them for 14 days"
+    for name, days, size in (("run-a", 15, 3_000_000), ("run-b", 2, 2_000_000)):
+        folder = inst.reports_dir / "runs" / name / "reply_reports"
+        folder.mkdir(parents=True)
+        (folder / "r1.json").write_bytes(b"x" * size)
+        for path in (folder / "r1.json", folder):
+            os.utime(path, ((NOW - timedelta(days=days)).timestamp(),) * 2)
+    assert housekeeping.session_reports(inst, NOW) == "2 MB; deleted 3 MB of sessions that are over and had not used them for 14 days"
+    set_config(inst, "data", kept_reports_days=1.5)
+    assert housekeeping.session_reports(inst, NOW) == "0 MB; deleted 2 MB of sessions that are over and had not used them for 1.5 days"
+
+
 def test_what_is_kept_and_removed_is_said(inst, monkeypatch):
     remote(inst, monkeypatch)
     storage = open_storage(inst)

@@ -117,6 +117,11 @@ class Instance:
     def kept_files_limit_bytes(self) -> int:
         return int(float(self.data_settings.get("kept_files_limit_mb", 4096)) * 1024 * 1024)
 
+    @property
+    def kept_reports_days(self) -> float:
+        value = self.data_settings.get("kept_reports_days")
+        return 14.0 if value is None else float(value)
+
     # environment (instance .env, then process environment as fallback)
     @property
     def env(self) -> dict[str, str]:

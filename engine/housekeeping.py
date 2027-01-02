@@ -1,8 +1,8 @@
 """What `research daily` does and says about the room that the instance takes on this machine.
 
-It removes copies and leftovers alone: files of the lake that nobody needs (engine/kept_files.py) and working copies that a
-stopped machine left behind. The ledger, reports and the transcripts of sessions are never removed by themselves. They are
-measured, so that the owner sees what grows.
+It removes copies and leftovers alone: files of the lake that nobody needs (engine/kept_files.py), working copies that a
+stopped machine left behind, and the full results behind the summaries of sessions long over (engine/tools/reports.py). The ledger, all
+other reports and the transcripts of sessions are never removed by themselves. They are measured, so that the owner sees what grows.
 """
 from __future__ import annotations
 
@@ -21,6 +21,7 @@ from .kept_files import OPEN_FOR
 from .ledger import Ledger
 from .runner import RunnerConfig
 from .storage import Storage
+from .tools.reports import clean_up
 
 GB = 1024 ** 3
 UNKNOWN = timedelta(hours=24)            # a working copy that no run's record names may be that of a check, which takes minutes
@@ -60,6 +61,12 @@ def tidy(inst: Instance, storage: Storage, now: datetime) -> str:
     old = sum(Downloads(inst.reports_dir).since("removed", _yesterday(now)).values())
     return (f"{size_text(left)} of at most {size_text(inst.kept_files_limit_bytes)}; removed {size_text(old)} of them in 24 hours "
             f"and {size_text(leftovers)} of leftovers")
+
+
+def session_reports(inst: Instance, now: datetime) -> str:
+    """Delete the reports that no session will open again, and say what the others take."""
+    left, deleted = clean_up(inst, now.timestamp())
+    return f"{size_text(left)}; deleted {size_text(deleted)} of sessions that are over and had not used them for {inst.kept_reports_days:g} days"
 
 
 def downloads(inst: Instance, now: datetime) -> tuple[str, str | None]:

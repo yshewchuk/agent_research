@@ -259,9 +259,10 @@ class Daily:
                         if good else "none")
 
     def housekeeping(self, clock):
-        """Room on this machine and bytes over the line. Nothing but copies and leftovers is ever removed here."""
+        """Room on this machine and bytes over the line. Nothing but copies, leftovers and the reports of sessions long over is ever removed here."""
         now = clock()
         self.page.field("Kept files", housekeeping.tidy(self.inst, open_storage(self.inst), now))
+        self.page.field("Session reports", housekeeping.session_reports(self.inst, now))
         text, warning = housekeeping.downloads(self.inst, now)
         self.page.field("Downloaded", text)
         use, warnings = housekeeping.disk_use(self.inst, now)

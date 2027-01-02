@@ -23,6 +23,7 @@ from ..gates.claims import FALLING, LOWER_RISK, RETURN, STEADY, Z90, Comparison,
 from ..gates.edge import average_weights, fair_benchmark
 from ..gates.jobs import Judge
 from ..gates.outlook import DevelopmentEdge, development_edge
+from ..gates.part_of_stress import measured_nearby
 from ..sim.accounting import Inputs, Simulation
 from ..sim.stats import stats, years_of
 from ..sim.walkforward import WalkForward, one_account
@@ -63,6 +64,17 @@ def short(value, name: str = ""):
         return value
     value = float(value)
     return round(value, 2 if name in ("t", "sharpe", "over_mix", "over_plain") or name.endswith("_t") else 4) + 0.0
+
+
+def shown_of(claim: str, measured: Mapping) -> dict | None:
+    """The claim's own figures of one setting, from what `measured_nearby` gives; None where they could not be worked out."""
+    names = ("annual_edge", "t") if claim == RETURN else tuple(measured)
+    return {name: short(measured[name], name) for name in names} if measured else None
+
+
+def claim_figures(strategy, run: Simulation, inputs: Inputs) -> dict | None:
+    """The same of a run that was made anyway. `strategy`: of engine/gates/part_of_stress.py."""
+    return shown_of(strategy.subject.claim, measured_nearby(strategy, run, inputs))
 
 
 def row(label, bars: int, sharpe: float | None, mix_sharpe: float | None, found: Comparison) -> list:

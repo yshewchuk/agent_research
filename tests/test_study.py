@@ -11,6 +11,7 @@ import pandas as pd
 import pytest
 
 from engine import measure, outcomes, tools
+from engine.agents.toolserver import tool_definitions
 from engine.runner import JobData, Limits, Runner, RunnerConfig
 from engine.runs import end_run, start_run
 from engine.sandbox import later, lockdown, study, ta
@@ -128,6 +129,25 @@ def rows_of(doc) -> dict:
     assert doc["status"] == "ok", doc
     t = doc["result"]["table"]
     return {i: dict(zip(t["columns"], r)) for i, r in zip(t["index"], t["rows"])}
+
+
+@pytest.mark.parametrize("interval, horizon", [("1d", {"horizon": 5}), ("5m", {"window": "to_close"})])
+def test_what_the_tools_text_says_of_several_formulas_at_once_is_so(interval, horizon):
+    """In the text on `beyond` of test_signal, on either track."""
+    for store in ("curated", "intraday"):
+        said, = (t.input_schema["properties"]["beyond"]["description"] for t in tool_definitions("finder", store) if t.name == "test_signal")
+        assert said.endswith(f"To take out several formulas at once, use `beyond` of study.screen, study.lags or study.nearby in explore: it takes up to "
+                             f"{study.MAX_BEYOND} columns for an outcome, your own and \"baseline\" if you name it.")
+    d = MARKETS[interval].view()
+    x, after = d.series("AAA").pct_change(), {"kind": "forward_return", "symbol": "AAA", **horizon}
+    calls = (lambda b: study.screen(d, x, after, beyond=b), lambda b: study.lags(d, x, after, [0, 1], beyond=b),
+             lambda b: study.nearby(d, lambda n: ta.sma(x, n), [3, 4], after, beyond=b))
+    formulas = {f"f{k}": d.series("BBB").pct_change(k + 2) for k in range(study.MAX_BEYOND)}
+    for most in (formulas, {**dict(list(formulas.items())[1:]), "engine": "baseline"}):
+        assert all(np.isfinite(call(most)["partial_rank_correlation"]).all() for call in calls)
+    for call in calls:
+        with pytest.raises(ValueError, match="columns for an outcome"):
+            call({**formulas, "engine": "baseline"})
 
 
 @needs_sandbox

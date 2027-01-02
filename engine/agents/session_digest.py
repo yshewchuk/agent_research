@@ -333,8 +333,7 @@ def follow_effects(done: Finished, session: Session, matches: dict) -> None:
     relationships = {r.id: r for r in load_answers(done.out / "private" / session.market / ANSWERS_FILE).relationships}
     row, planted = session.row, done.card["markets"][session.market]["planted"]
     tests = [t for t in session.trials if t["tool"] == "test_signal"]
-    symbols = sorted({s["symbol"] for c in session.calls if c.tool == "list_universe"
-                      for s in (c.reply.get("result") or {}).get("symbols") or []}
+    symbols = sorted({s for c in session.calls if c.tool == "list_universe" for s in funds_listed(c.reply)}
                      | {s for r in relationships.values() for s in r.symbols})
     looks = [(c, *looked_at(c, symbols)) for c in session.calls if c.tool in ("explore", "chart") and c.reply.get("status") == "ok"]
     offered, share = set(offered_names(session.record)), 1.0 / (len(planted) + row["false_registered"]) if planted else 0.0
@@ -440,6 +439,13 @@ def developer_session(session: Session) -> dict:
 def _short(text, limit: int = MAX_QUOTE) -> str:
     text = " ".join(str(text or "").split())
     return text if len(text) <= limit else text[:limit - 4].rstrip() + " ..."
+
+
+def funds_listed(reply: dict) -> set[str]:
+    """The funds named in a reply of list_universe: one row for each, or a summary's rows with several (engine/tools/summaries.py)."""
+    listed = result.get("symbols") if isinstance(result := reply.get("result"), dict) else None
+    rows = [row for row in listed if isinstance(row, dict)] if isinstance(listed, list) else []
+    return {str(name) for row in rows for name in (row["symbols"] if isinstance(row.get("symbols"), list) else [row.get("symbol")]) if name}
 
 
 def used_of(summary: dict) -> dict[str, tuple]:

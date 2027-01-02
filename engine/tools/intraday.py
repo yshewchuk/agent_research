@@ -20,7 +20,7 @@ from ..sim.declared import undeclared_numbers
 from ..sim.stats import BARS_PER_YEAR, stats, summarize, years_of
 from ..sim.time_of_day import buy_hold, session_returns
 from ..sim.walkforward import Pool, chain_frames, nearby_parameters, neighbours, session_windows, walk_forward_sessions
-from .beside_mix import CHAINED, by_year, one_block, or_unavailable, row, view
+from .beside_mix import CHAINED, by_year, one_block, or_unavailable, row, shown_of, view
 from .common import Rejected, Reply
 from .how_strong import FROM_HERE, from_here
 from .how_strong import STRENGTH as STRENGTH_SHOWN
@@ -33,6 +33,8 @@ from .what_it_did import what_it_did
 # A deterministic bound on exchanges with a locked-down child. The runner's
 # time limits still apply independently to unusually expensive decisions.
 MAX_DECISIONS = 1_000_000
+OUTLOOK_NOTE = ("Net session returns less a cost-free mix at average weights by time of day, including cash and overnight gaps. "
+                "The evaluator's checks for five-minute strategies run after submission and are not part of this.")
 METRICS = (*HEADLINE, "sessions", "cost", "flat_breaches", "missed_orders", "max_orders_per_week")
 
 
@@ -214,12 +216,11 @@ def backtest(ctx, code: str, p: Prepared, grid, apart=None, shift: bool = False)
     def measured(run) -> DevelopmentEdge:
         return development_edge(run, inputs, starting_cash=local["starting_cash"], settings=judged)
 
-    dev, strategy = measured(full), None
-    if ctx.settings.get(STRENGTH_SHOWN):
-        strategy = strategy_of(full, dev.block, claim=claims.RETURN, declared=declared, settings=judged, starting_cash=local["starting_cash"],
-                               benchmark_fund=local["benchmark_fund"], timing=Timing(p.schedule, timing["placement_bars"]))
+    dev = measured(full)
+    strategy = strategy_of(full, dev.block, claim=claims.RETURN, declared=declared, settings=judged, starting_cash=local["starting_cash"],
+                           benchmark_fund=local["benchmark_fund"], timing=Timing(p.schedule, timing["placement_bars"]))
     near = nearby_parameters(inputs, make_source, declared, parallel=parallel, start=p.start, apart=apart,
-                             measure=strategy and partial(measured_nearby, strategy), **options)
+                             measure=partial(measured_nearby, strategy), **options)
     _funds_refused(p.funds, record)
     stress = _stress(inputs, make_source, declared, options, judged, parallel, full, dev, apart)
     _funds_refused(p.funds, record)
@@ -244,6 +245,7 @@ def backtest(ctx, code: str, p: Prepared, grid, apart=None, shift: bool = False)
             item["breach"] = {"day": m.label(breach["bar"]), "rule": breach["rule"], "detail": breach["detail"][:300]}
         else:
             item["stats"] = _headline(row["stats"])
+            item["claim_figures"] = shown_of(claims.RETURN, row["measured"])
         nearby.append(item)
     simulations = 4 + wf.simulations + near.simulations
     undeclared = [{"line": n.line, "value": n.value} for n in undeclared_numbers(code)]
@@ -264,8 +266,7 @@ def backtest(ctx, code: str, p: Prepared, grid, apart=None, shift: bool = False)
         "trials_counted": points,
         "outlook": {"edge": _edge_of(dev),
                     "benchmark": "time_of_day",
-                    "note": "Net session returns less a cost-free mix at average weights by time of day, "
-                            "including cash and overnight gaps. The evaluator's checks for five-minute strategies run after submission and are not part of this."},
+                    "note": OUTLOOK_NOTE},
     }
     record.update(simulations=simulations, grid_points_tried=wf.grid_points_tried, undeclared_numbers=len(undeclared),
                   backtest=result, funds=_funds_record(p.funds))
@@ -273,7 +274,7 @@ def backtest(ctx, code: str, p: Prepared, grid, apart=None, shift: bool = False)
         clock = time.perf_counter()
         result["time_shift"] = _late(ctx, p, inputs, make_source, judged, options, parallel, apart)
         record["time_shift_seconds"] = round(time.perf_counter() - clock, 3)
-    if strategy is not None:
+    if ctx.settings.get(STRENGTH_SHOWN):
         clock = time.perf_counter()
 
         def figures() -> dict:

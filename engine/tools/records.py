@@ -250,8 +250,8 @@ COLUMNS = {
 }
 EXPECTED = ("expected", "expected_range_90", "chance_above_zero")         # of strategies, in a run that is shown it
 ALWAYS_SHOWN = ("id", "predicts", "title", "status")      # whatever date the work was seen through
-DETAIL = ("signals: by the kind of outcome they predict, with the funds and the horizon in bars or the window under "
-          "predicts. signals_by_fund: a signal of a pair or a group counts under each of its funds. Send an id for one "
+PREDICTS = "signals: by the kind of outcome they predict, with the funds and the horizon in bars or the window under predicts."
+DETAIL = (PREDICTS + " signals_by_fund: a signal of a pair or a group counts under each of its funds. Send an id for one "
           "item's full card")
 NEXT = "; send what `next` holds as the input for the older items left"
 NEXT_BY_STRENGTH = "; send what `next` holds as the input for the signals left"
@@ -567,8 +567,9 @@ def search_ledger(ctx: RunContext, args: dict) -> Reply:
         head["left_out"] = f"{left_out} more items do not say what these filters ask about, and are not counted or listed"
     given = {"group": group, "fund": fund, "outcome_kind": outcome_kind, "confirmation": status, "query": query,
              "not_used_in": unused, "since": since, "order": order}
-    return Reply(result=_listing(ctx, head, items, start, {k: v for k, v in given.items() if v},
-                                 {"strategies": _built_on(ctx, entries), "declines": _built_on(ctx, entries, "decline")}))
+    page = _listing(ctx, head, items, start, {k: v for k, v in given.items() if v},
+                    {"strategies": _built_on(ctx, entries), "declines": _built_on(ctx, entries, "decline")})
+    return Reply(result=page, order=[item[ID_KEYS[kind]] for kind, item in items[start:len(items) - page["left"]]])
 
 
 # ---------- what was tried with a signal ----------

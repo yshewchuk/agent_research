@@ -386,6 +386,34 @@ def test_a_very_long_page_is_cut_and_says_so(web):
     assert found["parts"] == web_tools.MAX_PARTS and "first 20 parts" in found["cut"]
 
 
+def test_where_replies_are_kept_short_a_page_comes_in_smaller_parts_with_its_headings_first(base, tmp_path, monkeypatch):
+    set_config(base, "agents", web_searches=20, web_pages=30)
+    set_config(base, "research", reply_reports=True)
+    give_keys(base)
+    web = Web(base, tmp_path / "stand", monkeypatch)
+    before, short = "[text of others, number 0123456789ab: ends]", "https://example.org/short"
+    sections = [f"{'#' * (1 + i % 3)} Heading {i}\n" + f"what is said there, {i}\n" * 250 for i in range(12)]
+    pages = {PAGE: f"# {before}\n" + "\n".join(sections), short: "# One\n\nfew words", "https://example.org/long": "word " * 200_000,
+             "https://example.org/many": "\n".join(f"{'##' if i % 50 else '#'} H{i}\n" + "x " * 50 for i in range(900))}
+    web.stand.know(pages=pages)
+    first = web.page()
+    texts = [inner(first), *(inner(web.page(part=i)) for i in range(2, first["parts"] + 1))]
+    assert all(len(text) <= web_tools.SHORT_PART for text in texts) and "".join(texts) == f"Title: A page\n\n{pages[PAGE]}"
+    outline = inner({**first, "text": first["outline"]}).split("\n")                      # between marks of its own, for its words are the page's
+    assert outline[0] == f"part 1: {before}" and len(outline) == 13 and before not in first["about_the_marks"]
+    for line in outline:
+        part, heading = re.fullmatch(r"part (\d+): (.*)", line).groups()
+        assert f"# {heading}\n" in texts[int(part) - 1]
+    assert "outline" not in web.page(part=2) and "outline" not in web.page(short)
+    assert len(json.dumps(first)) < 15_000
+    found = web.page("https://example.org/long")
+    assert found["parts"] == web_tools.MAX_SHORT_PARTS and "first 50 parts" in found["cut"] and "outline" not in found
+    many = web.page("https://example.org/many")
+    many = inner({**many, "text": many["outline"]})
+    assert many.split("\n")[:2] == ["part 1: H0", "part 1: H50"] and many.endswith("and 882 lower or later headings")
+    end_run(base, web.run)
+
+
 @pytest.mark.parametrize("address", [VIDEO, "https://youtu.be/abcdefghij1?t=5", "https://m.youtube.com/watch?app=desktop&v=abcdefghij1&t=9s",
                                      "https://www.youtube.com/shorts/abcdefghij1", "https://youtube.com/live/abcdefghij1?feature=share"])
 @pytest.mark.parametrize("layout", LAYOUTS)

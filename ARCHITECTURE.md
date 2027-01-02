@@ -263,6 +263,7 @@ Names may change during the build.
 | | `run_research_backtest` | Runs a strategy on development data with walk-forward testing; returns results by year, trade counts, benchmarks, a table of nearby parameter values, how closely its daily results follow those of recorded strategies, and an outlook: the evaluator's trial-adjusted bar and evidence check, worked out from development data by the evaluator's own code |
 | | `submit_strategy` | Fixes the strategy and hands it to the evaluator |
 | | `decline` | Closes a signal with no strategy, with the reasons |
+| Finder and developer | `read_report` | Opens the full result behind a summary of the same session, [where long replies come as summaries](docs/simulator.md#summaries-and-reports) |
 | Strategy evaluator | `run_audit` | Runs the strategy through the second simulator and compares with the developer's results |
 | | `run_stress` | Cost, delay, missed-trade, resampling, parameter and benchmark checks |
 | | `run_holdout` | One logged run on the holdout; available only after the other gates pass |

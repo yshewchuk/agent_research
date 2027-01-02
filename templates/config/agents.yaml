@@ -63,7 +63,9 @@ source_discount: 2
 #   strategy_signals: 0.5          # the share that chooses signals by strength; least_strength stays in research.yaml
 #   strength_shown: 0.5
 #   more_series: 0.5               # the series under more_series in universe.yaml, and the chart's panels
+#   reply_reports: 0.5             # summaries of long replies, and read_report for the whole
 # The same for finder sessions.
 # finder_features:
 #   held_up_shown: 0.5
 #   more_series: 0.5
+#   reply_reports: 0.5

@@ -72,7 +72,7 @@ from ..sim.walkforward import Pool, nearby_parameters, walk_forward
 from ..sources import has_web, take_origin
 from ..staticcheck import check_code
 from . import missed_orders
-from .beside_mix import beside_mix
+from .beside_mix import beside_mix, shown_of
 from .common import Inputs, Rejected, Reply, no_later, static_check
 from .how_strong import FROM_HERE, from_here
 from .how_strong import STRENGTH as STRENGTH_SHOWN
@@ -101,6 +101,8 @@ MEASURED_NOTE = ("The strategy is measured from this day: the first on which eve
                  "stand-in) has a value and every fund it may hold has a price. Every result in this reply, each "
                  "benchmark's included, starts there from cash; the bars before it count for nothing, though the "
                  "strategy can still read them. The evaluator measures from the same day.")
+MEASURED_NOTE_SESSIONS = ("First bar end by which every signal or stand-in has had a value and every eligible fund a price. All comparisons "
+                          "start from cash here. Earlier bars are history only.")
 
 
 # ---------- the account ----------
@@ -242,8 +244,7 @@ def measured_bar(ctx: RunContext, signals: dict, stand_ins: dict[str, str],
     info = {**described(inputs.market, start, signals, stand_ins, held), "note": MEASURED_NOTE}
     if ctx.interval == "5m":
         info.update(sessions=len(np.unique(inputs.market.clock["session"][start:])),
-                    note="First bar end by which every signal or stand-in has had a value and every eligible "
-                         "fund a price. All comparisons start from cash here. Earlier bars are history only.")
+                    note=MEASURED_NOTE_SESSIONS)
     return start, info
 
 
@@ -604,8 +605,8 @@ def _backtest(ctx: RunContext, code: str, p: Prepared, grid: dict | None, claim:
                                       f"day {m.label(exc.bar)}: {exc.rule}: {exc.detail[:300]}",
                        record=dict(record, breach=_breach(m, exc))) from None
     record["outlook_seconds"] = outlook_seconds
-    strategy = None                             # for its figure from here on, by the settings and blocks of the outlook
-    if ctx.settings.get(STRENGTH_SHOWN) and measures is not None:
+    strategy = None                   # for the claim's figures of other settings, and for its figure from here on, by the outlook's settings and blocks
+    if measures is not None:
         strategy = strategy_of(full, measures.dev.block, claim=claim, declared=declared, settings=measures.settings,
                                starting_cash=local["starting_cash"], benchmark_fund=local["benchmark_fund"])
     near = nearby_parameters(inputs, make_source, declared, parallel=parallel, start=start, apart=apart,
@@ -629,6 +630,8 @@ def _backtest(ctx: RunContext, code: str, p: Prepared, grid: dict | None, claim:
         if "breach" in row:
             item["breach"] = {"day": m.label(row["breach"]["bar"]), "rule": row["breach"]["rule"],
                               "detail": row["breach"]["detail"][:300]}
+        elif strategy is not None:
+            item["claim_figures"] = shown_of(claim, row["measured"])
         nearby.append(item)
     simulations = 1 + wf.simulations + near.simulations
     result = {
@@ -664,7 +667,7 @@ def _backtest(ctx: RunContext, code: str, p: Prepared, grid: dict | None, claim:
         # last, so that a setting which fails only here cannot change what became of the backtest
         result["sweep"], record["sweep_simulations"] = whole_sweep(
             inputs, make_source, declared, grid, full, wf, result["walk_forward"]["beside_fixed_mix"], measures,
-            options=options, parallel=parallel, apart=apart)
+            options=options, parallel=parallel, apart=apart, strategy=strategy)
         record["sweep_seconds"] = round(time.perf_counter() - clock, 3)
     if shift:
         clock = time.perf_counter()

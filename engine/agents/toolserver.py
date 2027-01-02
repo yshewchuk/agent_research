@@ -64,11 +64,12 @@ from ..ledger import Ledger
 from ..outcomes import (CLAIMS, ENTRIES, GROUP_KIND, INTRADAY_MAX_HORIZON, MAX_GROUP, MIN_GROUP, NEXT_OPEN,
                         OUTCOME_KINDS, WINDOWS)
 from ..runner import MAX_CELLS, MAX_SERIES, MAX_TEXT
+from ..sandbox.study import MAX_BEYOND as MAX_STUDY_BEYOND
 from ..sandbox.study import MAX_PERIODS, MAX_TRIED, MAX_TRIED_INTRADAY
 from ..series import MORE
 from ..sources import ENGINE_WEB_TOOLS, MAX_QUOTE, MAX_TITLE, MAX_URL, ORIGINS, engine_web, has_web
 from ..sources import MAX_SOURCES as MAX_WEB_SOURCES
-from ..tools import MAX_FREE_FORM, call_tool, rank_stocks, stock_groups, time_shift, tools_for, web
+from ..tools import MAX_FREE_FORM, call_tool, rank_stocks, reports, stock_groups, summaries, time_shift, tools_for, web
 from ..tools.beyond import MAX_BEYOND
 from ..tools.common import MAX_CODE_BYTES, json_safe, submitted_code
 from ..tools.exploring import MAX_SIGNALS_READ
@@ -331,7 +332,9 @@ TOOL_SPECS: dict[str, dict] = {
             "beyond": {"type": "array", "minItems": 1, "maxItems": MAX_BEYOND, "items": {"type": "string"},
                        "description": "What to take out beside the baseline: signal ids (sig-0001:AAA for one fund of a group "
                                       "signal), offered series, or one second formula as code. The reply's `beyond` says what "
-                                      "is left. No extra trial."},
+                                      "is left. No extra trial. To take out several formulas at once, use `beyond` of study.screen, study.lags or "
+                                      f"study.nearby in explore: it takes up to {MAX_STUDY_BEYOND} columns for an outcome, your own and "
+                                      "\"baseline\" if you name it."},
             "short": {"type": "boolean", "description": "true: only the main figures and every warning. The record keeps everything."},
         }, ("code", "outcome")),
     },
@@ -821,7 +824,8 @@ _ORIGIN_FIELDS = {
 
 
 _SOME_RUNS_ONLY = {"stock_group": (stock_groups.DESCRIPTION, stock_groups.SCHEMA),
-                   "rank_stocks": (rank_stocks.DESCRIPTION, rank_stocks.SCHEMA), **web.SPECS}
+                   "rank_stocks": (rank_stocks.DESCRIPTION, rank_stocks.SCHEMA), **web.SPECS,
+                   reports.TOOL: (reports.DESCRIPTION, reports.SCHEMA)}
 
 
 def _by_strength(schema, least: float):
@@ -834,9 +838,11 @@ def _by_strength(schema, least: float):
 def tool_definitions(role: str, store: str | None = None, record: dict | None = None) -> list[types.Tool]:
     definitions, rule = [], (record or {}).get("signal_rule") if role == "developer" else None
     settings = ((record or {}).get("measured_with") or {}).get("settings") or {}
+    in_short = reports.on(record, role)
     for name in tools_for(role, record):
         if name in _SOME_RUNS_ONLY:
             description, schema = _SOME_RUNS_ONLY[name]
+            description += reports.IN_SHORT.get(name, "") if in_short else ""
             definitions.append(types.Tool(name=name, description=description, input_schema=schema, _meta=WHOLE_REPLIES))
             continue
         description = ROLE_DESCRIPTIONS.get((role, name), TOOL_SPECS[name]["description"])
@@ -910,6 +916,11 @@ def tool_definitions(role: str, store: str | None = None, record: dict | None = 
             schema = deepcopy(schema)
             schema["properties"].update(_ORIGIN_FIELDS)
             schema["required"] = [*schema["required"], "origin"]
+        if in_short and name in reports.IN_SHORT:
+            description += reports.IN_SHORT[name]
+            if "short" in schema["properties"]:
+                schema = deepcopy(schema)
+                del schema["properties"]["short"]
         definitions.append(types.Tool(name=name, description=description, input_schema=schema, _meta=WHOLE_REPLIES))
     return definitions
 
@@ -970,6 +981,10 @@ class ToolSession:
         self.budget: Budget = load_budget(inst)
         self.time = SessionTime.of(inst.reports_dir / "runs" / run_id)
         self.scrubber = Scrubber(inst)
+        self.reports = reports.Reports(inst, run_id) if reports.on(record) else None
+        if self.reports is not None:
+            with contextlib.suppress(OSError):                   # tried again before one is kept
+                self.reports.hold()
         self.cut_off = False                   # whether a call was given up when the time was over
         self._lock = threading.Lock()
         self._in_flight = 0                    # spending calls admitted and not yet logged
@@ -1056,7 +1071,7 @@ class ToolSession:
                 doc["hint"] = hint
             if self.time and name in HANDING_IN and doc.get("status") == "ok":
                 self.time.handed_in(name)
-            doc = self._for_the_agent(doc)
+            doc = self._for_the_agent(doc, args)
         except Exception:  # noqa: BLE001 - whatever went wrong, the agent gets a plain reply and the log gets the rest
             log.exception("tool %s failed outside the engine's own handling", name)
             return self._failure(name, ENGINE_FAILURE_MESSAGE)
@@ -1080,7 +1095,21 @@ class ToolSession:
         result["picture"] = "attached"
         return data
 
-    def _for_the_agent(self, doc: dict) -> dict:
+    def _in_short(self, doc: dict, args) -> None:
+        """Put the summary of a long result in its place and keep the whole, just as it would have been sent, as a report (tools/reports.py).
+        Where that fails the agent gets the whole."""
+        order = doc.pop("order", None)
+        if self.reports is None or doc.get("status") != "ok":
+            return
+        if doc.get("tool") in SPENDING_TOOLS and self.time and self.time.over():
+            return                           # the agent is no longer waiting for it, and would not know of the report
+        try:
+            if made := summaries.summary(doc["tool"], doc["result"], args, order):
+                doc["result"] = self.reports.keep(doc["tool"], doc["result"], made.sections, made.content, made.left_out)
+        except Exception:  # noqa: BLE001 - the result itself is sound
+            log.exception("no summary of %s could be given", doc.get("trial_id") or doc.get("tool"))
+
+    def _for_the_agent(self, doc: dict, args=None) -> dict:
         error = doc.get("error")
         if isinstance(error, dict) and error.get("type") in ENGINE_FAILURES:
             log.error("engine failure in %s (%s): %s", doc.get("tool"), doc.get("trial_id"), error.get("message"))
@@ -1092,9 +1121,10 @@ class ToolSession:
                               {"tables": {name: _with_labels(t) for name, t in result["tables"].items()}})
         # public_reply has already cleaned successful evaluator replies. A
         # second pass can alter frozen code or an id the next call needs.
-        # What a page says holds nothing of ours, and its words are looked up later as they stand.
-        if doc.get("status") != "ok" or self.role != "evaluator" and doc.get("tool") not in ENGINE_WEB_TOOLS:
+        # What a page says holds nothing of ours, and its words are looked up later as they stand. A report was cleaned before it was kept.
+        if doc.get("status") != "ok" or self.role != "evaluator" and doc.get("tool") not in (*ENGINE_WEB_TOOLS, reports.TOOL):
             doc = self.scrubber.clean(doc)
+        self._in_short(doc, args)
         left = self.remaining()
         over = self.time is not None and self.time.over()
         used_up = over or left["calls_left"] == 0 or left["trials_left"] == 0

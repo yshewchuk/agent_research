@@ -123,7 +123,8 @@ SIGNAL_RULE_SETTINGS = ("strategy_signals", "least_strength")
 # strength_shown: a developer is shown what to expect of a strategy from here on, in a backtest and on record (engine/tools/how_strong.py)
 # held_up_shown: a finder is shown beside a test how many earlier signals like it held up (the same)
 # more_series: a run is also offered the series under `more_series` in config/universe.yaml, and its charts can give each series a panel
-OFF_UNLESS_SET = ("backtest_details", "backtest_time_shift", "strength_shown", "held_up_shown", series_rules.MORE)
+# reply_reports: a long reply is a summary, and read_report opens the whole (engine/tools/reports.py)
+OFF_UNLESS_SET = ("backtest_details", "backtest_time_shift", "strength_shown", "held_up_shown", series_rules.MORE, "reply_reports")
 # on or off, or who takes part where single stocks are put in order: engine/stock_ranking.py, RULES. Among a run's settings only
 # where it is on; the record of a run that may use it has the rules a second time (`start_run`)
 STOCK_RANKING = "stock_ranking"

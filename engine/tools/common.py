@@ -22,9 +22,9 @@ MAX_NAME = 40              # how much of an unknown field's name is quoted back
 # tools that stop working once the run's assignment has been closed
 ENDED_BY_CLOSING = ("stock_group", "rank_stocks", "explore", "chart", "test_signal", "register_signal", "correct_signal",
                     "report_nothing_found", "check_constraints", "run_research_backtest", "submit_strategy", "decline", *ENGINE_WEB_TOOLS)
-# kept by the tool itself, in the ledger (engine/ledger.py says why) or beside the transcript (tools/web.py), and left out
+# kept by the tool itself, in the ledger (engine/ledger.py says why) or beside the transcript (tools/web.py, tools/reports.py), and left out
 # of the trial log, so these calls use up no budget and change no other tool's reply
-NOT_IN_THE_TRIAL_LOG = ("request_tool", *ENGINE_WEB_TOOLS)
+NOT_IN_THE_TRIAL_LOG = ("request_tool", "read_report", *ENGINE_WEB_TOOLS)
 
 
 # what every tool says when the lake cannot be reached. Neither text says where it lies or what was asked for
@@ -73,6 +73,7 @@ class Reply:
     error: dict | None = None
     record: dict = field(default_factory=dict)   # further fields for the trial log only
     output: dict | None = None               # what the call returned, kept in the ledger beside its trial (explore)
+    order: list[str] | None = None           # the ids on a page of the ledger, in order: for its summary (summaries.py)
 
 
 # ---------- input validation ----------
@@ -301,6 +302,8 @@ def call(inst, run_id: str, name: str, args, tools: dict[str, Callable[[RunConte
     doc.update(status=reply.status, trials=counted)
     if reply.status == "ok":
         doc["result"] = json_safe(reply.result)
+        if reply.order is not None and ctx.settings.get("reply_reports") and ctx.role != "evaluator":
+            doc["order"] = reply.order       # the tool server takes it out again
     elif reply.status == "rejected":
         doc["rejection"] = reply.rejection
     else:

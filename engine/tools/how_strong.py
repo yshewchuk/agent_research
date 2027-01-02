@@ -19,11 +19,13 @@ from ..gates.part_of_stress import known_nearby, part_of_stress, replays
 from ..runs import RunContext
 from ..sim.accounting import Simulation
 from ..stops import NotFinished
+from .beside_mix import shown_of
 from .common import no_later
 
 STRENGTH, HELD_UP = "strength_shown", "held_up_shown"        # in config/research.yaml: for developers, and for finders
 FROM_HERE, EARLIER = "expected_from_here", "earlier_signals"             # in the replies
 NOT_WORKED_OUT = "expected_not_worked_out"
+AGAIN = "at_dearer_costs_and_filled_late"
 
 # ---------- developers ----------
 
@@ -68,13 +70,26 @@ def from_here(ctx: RunContext, strategy, full: Simulation, figures: Callable[[],
             ctx.inst, ctx.ledger, store=ctx.store, cap=ctx.cap, stress=stress, figures=figures(), settings=strategy.settings,
             spec={"claim": claim, "signals": backtest["signals"], "development": backtest}, days=days_in(full), of_days=days_of(ctx.market),
             tries=ctx.ledger.run_totals(ctx.run_id)["trials"] + tries)
+        again = {} if strategy.intraday else {AGAIN: _again(claim, stress)}
     except ValueError:
         return {"unavailable": NO_FIGURE}
     except NotFinished:
         return {"unavailable": "the machine stopped one of its runs"}
     except Exception as exc:  # noqa: BLE001 - it must never make a backtest fail
         return {"unavailable": f"it could not be worked out ({type(exc).__name__})"}
-    return {"claim": claim, "unit": UNIT[claim], **found}
+    return {"claim": claim, "unit": UNIT[claim], **found, **again}
+
+
+def _again(claim: str, stress: Mapping) -> dict:
+    """The claim's figures in the two replays that the figure rests on. Five-minute bars have them under `stress`."""
+    of = {check["name"]: check["numbers"] for check in stress["checks"]}
+    dearer, late = of["costs"]["runs"][0], of["late_fills"]
+
+    def figures(numbers: Mapping) -> dict | None:
+        broke = numbers.get("breach") or numbers.get("error")
+        return {"broke_off": broke["rule"] if isinstance(broke, Mapping) else str(broke)[:300]} if broke else shown_of(claim, numbers)
+
+    return {"cost_multiple": dearer["multiple"], "dearer_costs": figures({k: v for k, v in dearer.items() if k != "multiple"}), "late_fill": figures(late)}
 
 
 def on_record(ctx: RunContext) -> dict[str, dict] | None:
