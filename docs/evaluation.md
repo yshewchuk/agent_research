@@ -481,8 +481,8 @@ fault nor a weakness. The same holds for [scores of single stocks](stock-ranking
   the final test. The test counts as used. [Paper trading](paper-trading.md#following-a-strategy-without-approving-it) does not
   follow such a strategy, because nobody knows whether the test would have found a fault.
 - **An error raised by the strategy's own code** stays a fault, whatever its words and its class are called, and also beside a stop in
-  the same check. The one way found to pass such an error off as a stop is in `PLAN.md`, "With the next change to the sandbox". It
-  brings a strategy no verdict, no result of a final test and no paper account.
+  the same check. Only the runner can give an error the name of a stop: one that the sandboxed process reports under such a name is
+  called `Error`, and keeps its words.
 
 What stopped a run is a field of its own, `stopped`, in the report and in the record of an evaluation that ended with an error. Only
 in a record without that field is a stop told by its text, which must then be, whole, one that the engine writes.

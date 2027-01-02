@@ -12,9 +12,8 @@ import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
-from .runner import RunnerError, StrategyError
+from .runner import STOPS, RunnerError, StrategyError
 
-LIMITS = ("TimeLimit", "CpuLimit", "Killed")     # the runner's names for a time limit and for a killed process
 MESSAGE = "not finished: the machine was too busy, or the strategy is too slow"
 # The same in the texts of older records, which hold no origin: the whole text has to be one that the engine wrote. It is that of a
 # strategy's run, of the runner's own failure, or of a signal's job, whose name the error of its evaluation can carry in front.
@@ -22,7 +21,7 @@ _N = r"[\d.e+-]+"
 _JOB = (rf"the code ran past the time limit of {_N} seconds and was stopped"
         rf"|the code used more than {_N} seconds of processor time and was stopped|the process was killed \(processor time or memory limit\)")
 _RUN = (rf"TimeLimit: the strategy (ran past the time limit of {_N} seconds for one simulation|took more than {_N} seconds to (decide on one bar"
-        rf"|take the next bar)) and was stopped|({'|'.join(LIMITS)}): ({_JOB})")
+        rf"|take the next bar)) and was stopped|({'|'.join(STOPS)}): ({_JOB})")
 _RECORDED = re.compile(rf"StrategyError: ({_RUN})|(RunnerError|NotReady): .*"
                        rf"|((ValueError|SignalFailed): )?sig-\d+ could not be recomputed: ({_JOB})", re.S)
 
@@ -45,9 +44,9 @@ class Stopped:
 
 
 def is_limit(error: Mapping | None) -> bool:
-    """Whether the error of a sandbox job is a stop by the machine. An error that the submitted code raised names its line,
-    whatever the code called it."""
-    return (error or {}).get("type") in LIMITS and error.get("line") is None
+    """Whether the error of a sandbox job is a stop by the machine. The runner takes none of these names from the process itself
+    (`_check_error` in engine/runner.py), and its own errors name no line."""
+    return (error or {}).get("type") in STOPS and error.get("line") is None
 
 
 def stopped(exc: BaseException) -> str | None:

@@ -98,7 +98,9 @@ MAX_ASKED = 10_000         # series a job may say it asked for, or read: a bound
 MAX_LEFT_OUT = 10          # calls of `study` in one job of which a reply says what they left out
 ENTRIES = ("signal", "explore", "chart", "probe")     # one job, one result (a strategy has its own way in)
 MIN_OUTPUT_FILES = MAX_SERIES + 2    # what a chart job writes: result.json and one file per series, and one to spare
-OUTPUT_LIMIT = "OutputLimit"         # the error of a job that wrote more than its folder or a file may hold
+# The names of the errors by which the runner says that it stopped a job. Only it can, so `_check_error` takes none of them from a process
+STOPS = ("TimeLimit", "CpuLimit", "Killed")      # a stop by the machine (engine/stops.py)
+OUTPUT_LIMIT = "OutputLimit"         # the job wrote more than its folder or a file may hold
 OUTPUT_POLL_SECONDS = 0.2            # how often the parent looks at a running job's output folder
 # Jobs on five-minute bars that one process runs at a time, whatever number of calls asks for them: each
 # holds a few hundred MB. One look-ahead test has all of its jobs at once (lookahead.py, MAX_PARALLEL).
@@ -610,10 +612,12 @@ def _first_rows(t: dict, name: str | None) -> list[dict]:
 
 
 def _check_error(e) -> dict:
+    """The error that a sandboxed process reports. Its words are the code's own, and so is the name: one of the runner's would pass
+    the code's error off as a stop."""
     if not isinstance(e, dict):
         raise _BadOutput("the error report is malformed")
     kind = e.get("type")
-    if not isinstance(kind, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]{0,63}", kind):
+    if not isinstance(kind, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]{0,63}", kind) or kind in (*STOPS, OUTPUT_LIMIT):
         kind = "Error"
     message = e.get("message")
     message = message if isinstance(message, str) else ""
