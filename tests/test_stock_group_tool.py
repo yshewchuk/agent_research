@@ -22,6 +22,7 @@ DAYS = trading_days(245)
 CAP, HELD = 220, 80
 OUTCOME = {"kind": "forward_return", "symbol": "SPY", "horizon": 1}
 CODE = definition("s.close_return", "s.volume > 25")["code"]
+RANKED = definition("s.close_return", "(rank(s.volume) > 0.5) & ~(lag(rank(s.volume), 1) < 0.5)")["code"]      # the same stocks
 
 
 def instance(path, enabled=True, table=True):
@@ -90,7 +91,7 @@ def test_budget_versions_and_safe_errors(tmp_path):
     def call(code, combine="mean"):
         return session.call("stock_group", {"code": code, "combine": combine}).document
 
-    for bad in ("s.stock_id", "s.close[:, 0]", "s.close[::-1]", "s.close, s.open", "str(s.close)"):
+    for bad in ("s.stock_id", "s.close[:, 0]", "s.close[::-1]", "s.close, s.open", "str(s.close)", "rank(s.close, 5)"):
         doc = call(definition(bad)["code"])
         assert doc["status"] == "rejected" and doc["trials"] == 0
     doc = call(definition("s.sample_part")["code"])
@@ -106,19 +107,21 @@ def test_budget_versions_and_safe_errors(tmp_path):
 
 
 @needs_sandbox
-def test_saved_series_confirmation_developer_and_later_days(tmp_path, monkeypatch):
+@pytest.mark.parametrize("stocks", [CODE, RANKED], ids=["by a threshold", "by a rank"])
+def test_saved_series_confirmation_developer_and_later_days(tmp_path, monkeypatch, stocks):
     monkeypatch.setattr(lookahead, "MAX_PARALLEL", 2)
     inst = instance(tmp_path / "inst")
     rid = start(inst)["id"]
     ledger = Ledger(inst.ledger_dir)
-    group = tools.call_tool(inst, rid, "stock_group", {"code": CODE, "combine": "mean"})
+    group = tools.call_tool(inst, rid, "stock_group", {"code": stocks, "combine": "mean"})
     assert group["status"] == "ok" and group["trials"] == 1, group
     ref = group["result"]["ref"]
     assert group["result"]["summary"]["days"] == CAP - HELD
     assert group["result"]["flagged_rows_masked"] == 30
     trial = ledger.find_trial(group["trial_id"])
-    assert ledger.read_code(trial["code_sha256"]) == CODE
-    assert tools.list_universe(inst, rid)["result"]["stock_group"]["saved_refs"] == [ref]
+    assert ledger.read_code(trial["code_sha256"]) == stocks
+    about = tools.list_universe(inst, rid)["result"]["stock_group"]
+    assert about["saved_refs"] == [ref] and "rank(x)" in about["expressions"]
     chart = tools.chart(inst, rid, {"series": [{"ref": ref}]})
     assert chart["status"] == "ok" and chart["result"]["series"][0]["points"] == CAP - HELD, chart
     # explore and charts by code read the same number, with a fund's prices beside it
@@ -153,7 +156,7 @@ def test_saved_series_confirmation_developer_and_later_days(tmp_path, monkeypatc
     assert registered["status"] == "ok", registered
     sid = registered["result"]["signal_id"]
     card = ledger.read_signal(sid)
-    assert card["stock_groups"][ref] == {"code": CODE, "combine": "mean", "minimum": 20}
+    assert card["stock_groups"][ref] == {"code": stocks, "combine": "mean", "minimum": 20}
     assert card["unseen"]["measurements"]["rank_correlation"] > .99
     assert card["confirmation"]["status"] == "confirmed"
     assert "rank_correlation" not in str(registered["result"]["unseen"])
