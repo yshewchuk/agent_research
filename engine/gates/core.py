@@ -545,6 +545,11 @@ def _slow_strategy_checks(r: _Run) -> list[dict]:
     return []
 
 
+def with_missed_orders(stress: Mapping, i: int) -> dict:
+    """simulate's options for the `i`-th replay with missed orders, here and before a hand-in (missed_orders.py)."""
+    return {"missed_orders": stress["missed_order_probability"], "missed_seed": [stress["seed"], i]}
+
+
 def _replay(r: _Run, kind: str, value) -> tuple:
     """One replay of the stress checks: (reading, numbers), and for a neighbour whether it is permitted."""
     st = r.settings["stress"]
@@ -553,7 +558,7 @@ def _replay(r: _Run, kind: str, value) -> tuple:
     if kind == "late":
         return r.try_reading(late=value)
     if kind == "missed":
-        return r.try_reading(missed_orders=st["missed_order_probability"], missed_seed=[st["seed"], value])
+        return r.try_reading(**with_missed_orders(st, value))
     return _nearby(r, {**r.subject.declared, value[0]: value[1]})
 
 

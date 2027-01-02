@@ -520,12 +520,18 @@ class Ledger:
                 raise LedgerError(f"no such strategy: {strategy_id}")
             return json.loads(f.read_text())
 
+    @staticmethod
+    def same_strategy(spec: dict, existing: list[dict]) -> dict | None:
+        """The one of the `existing` specs that is identical to `spec`, or None: the same checksum over code, parameters and
+        signals, on the same store and seen-through day."""
+        return next((s for s in existing if s.get("checksum") == spec.get("checksum")
+                     and s.get("store") == spec.get("store") and s.get("seen_through") == spec.get("seen_through")), None)
+
     def write_strategy(self, spec: dict, code: str, check=None, ideas: list[str] | None = None) -> tuple[dict, bool]:
         """Freeze a strategy spec in its own folder under the next id, with its code, and rebuild
         the index. Returns (spec, True).
 
-        A spec identical to one already frozen (the same checksum over code, parameters and
-        signals, on the same store and seen-through day) is not written again: the existing
+        A spec identical to one already frozen (`same_strategy`) is not written again: the existing
         spec is returned, with False. `check(existing specs, that spec or None)` runs with the
         lock held, before anything is written, and may raise to refuse the write (the limit on
         strategies per signal is applied there, so two submissions at the same moment cannot
@@ -533,9 +539,7 @@ class Ledger:
         the same commit."""
         with self._writing(f"strategy: {spec.get('title', '')[:60]}"):
             existing = self.strategies()
-            same = next((s for s in existing if s.get("checksum") == spec.get("checksum")
-                         and s.get("store") == spec.get("store") and s.get("seen_through") == spec.get("seen_through")),
-                        None)
+            same = self.same_strategy(spec, existing)
             if check is not None:
                 check(existing, same)
             if same is not None:
