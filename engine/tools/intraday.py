@@ -214,12 +214,11 @@ def backtest(ctx, code: str, p: Prepared, grid, apart=None, shift: bool = False)
     def measured(run) -> DevelopmentEdge:
         return development_edge(run, inputs, starting_cash=local["starting_cash"], settings=judged)
 
-    dev, strategy = measured(full), None
-    if ctx.settings.get(STRENGTH_SHOWN):
-        strategy = strategy_of(full, dev.block, claim=claims.RETURN, declared=declared, settings=judged, starting_cash=local["starting_cash"],
-                               benchmark_fund=local["benchmark_fund"], timing=Timing(p.schedule, timing["placement_bars"]))
+    dev = measured(full)
+    strategy = strategy_of(full, dev.block, claim=claims.RETURN, declared=declared, settings=judged, starting_cash=local["starting_cash"],
+                           benchmark_fund=local["benchmark_fund"], timing=Timing(p.schedule, timing["placement_bars"]))
     near = nearby_parameters(inputs, make_source, declared, parallel=parallel, start=p.start, apart=apart,
-                             measure=strategy and partial(measured_nearby, strategy), **options)
+                             measure=partial(measured_nearby, strategy), **options)
     _funds_refused(p.funds, record)
     stress = _stress(inputs, make_source, declared, options, judged, parallel, full, dev, apart)
     _funds_refused(p.funds, record)
@@ -244,6 +243,7 @@ def backtest(ctx, code: str, p: Prepared, grid, apart=None, shift: bool = False)
             item["breach"] = {"day": m.label(breach["bar"]), "rule": breach["rule"], "detail": breach["detail"][:300]}
         else:
             item["stats"] = _headline(row["stats"])
+            item["claim_figures"] = shown_of(claims.RETURN, row["measured"])
         nearby.append(item)
     simulations = 4 + wf.simulations + near.simulations
     undeclared = [{"line": n.line, "value": n.value} for n in undeclared_numbers(code)]
@@ -273,7 +273,7 @@ def backtest(ctx, code: str, p: Prepared, grid, apart=None, shift: bool = False)
         clock = time.perf_counter()
         result["time_shift"] = _late(ctx, p, inputs, make_source, judged, options, parallel, apart)
         record["time_shift_seconds"] = round(time.perf_counter() - clock, 3)
-    if strategy is not None:
+    if ctx.settings.get(STRENGTH_SHOWN):
         clock = time.perf_counter()
 
         def figures() -> dict:
