@@ -87,12 +87,19 @@ def a_call(session, name, **args) -> tuple:
 
 
 @pytest.fixture(scope="module")
-def daily(tmp_path_factory):
-    """Calls of a finder and a developer on daily bars, whose features are all on."""
+def market(tmp_path_factory):
+    """Daily bars, every feature on."""
     made, cap, last = planted(tmp_path_factory.mktemp("summaries") / "inst", finder_unseen_bars=300, min_independent_windows=0, backtest_details=True,
                               backtest_time_shift=True, strength_shown=True, **{SETTING: True})
     settings = made.load_config("evaluation")
     set_config(made, "evaluation", steady_growth={**settings["steady_growth"], "plain_mix": {"EQ": 0.6, "BD": 0.4}})
+    return made
+
+
+@pytest.fixture(scope="module")
+def daily(market):
+    """Calls of a finder and a developer on daily bars."""
+    made = market
     finder = ToolSession(made, start_run(made, open_storage(made), "finder", "curated")["id"])
     found = {"finder's universe": a_call(finder, "list_universe")}
     for window in (250, 200):
@@ -131,6 +138,28 @@ def five_minutes(developer):  # noqa: F811
 @pytest.fixture(params=["daily", "five_minutes"])
 def results(request):
     return request.getfixturevalue(request.param)
+
+
+@needs_sandbox
+@pytest.mark.heavy
+@pytest.mark.parametrize("store", ["curated", "intraday"])
+def test_a_report_is_the_reply_without_the_switch_key_by_key(store, market, daily, developer):  # noqa: F811
+    """The universe's and the list's are compared in tests/test_reports.py."""
+    grid, made = ({"weight": [0.4, 0.8]}, market) if store == "curated" else ({"size": [0.5, 1]}, developer)
+    calls = {"developer": [("search_ledger", {"id": "sig-0001"}), ("run_research_backtest", {"code": STRATEGY if store == "curated" else CODE, "grid": grid})]}
+    if store == "curated":
+        calls["developer"].insert(0, ("search_ledger", {"id": "str-0001"}))
+        calls["finder"] = [("test_signal", {"code": SIGNAL, "outcome": OUTCOME})]
+    for role, asked in calls.items():
+        got = {}
+        for on in (True, False):
+            set_config(made, "research", **{SETTING: on})
+            session = ToolSession(made, start_run(made, open_storage(made), role, store)["id"])
+            got[on] = [a_call(session, name, **args) for name, args in asked]
+            end_run(made, session.run_id)
+        set_config(made, "research", **{SETTING: True})
+        for (name, full, _order, short, _args), (_, whole, _, plain, _) in zip(got[True], got[False]):
+            assert "report" in short and "report" not in plain and json.loads(text(full)) == json.loads(text(whole)), name
 
 
 def content(tool, full) -> str:
