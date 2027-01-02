@@ -147,12 +147,20 @@ class Panels:
             yield start, warm, panel
 
 
+TOO_LONG = ("The scores of the stocks take more room than one job may write. The formulas may be right: the history is too "
+            "long for them.")
+
+
 class GroupError(ValueError):
     """The only error shared with a caller. Never quote a row or a child's message."""
 
-    def __init__(self, stopped: str | None = None):
-        super().__init__("Could not compute the daily series. Check the array types and operations.")
+    def __init__(self, stopped: str | None = None, too_long: bool = False):
+        super().__init__(TOO_LONG if too_long else "Could not compute the daily series. Check the array types and operations.")
         self.stopped = stopped                   # what the machine stopped, for the evaluator alone (engine/stops.py)
+        self.too_long = too_long                 # the scores of stocks did not fit in what a job may write
+
+    def __reduce__(self):
+        return type(self), (self.stopped, self.too_long)
 
 
 def compute(storage, index_sha256, runner, tag, keys, definition, bands):
@@ -173,7 +181,7 @@ def compute(storage, index_sha256, runner, tag, keys, definition, bands):
         if not result.ok or panels.last is None:
             raise GroupError(result.error["type"] if is_limit(result.error) else None)
         return result.arrays["daily"], panels.flagged, panels.last, {"seed": seed, "cutoffs": cuts}
-    except Unreachable:
+    except (Unreachable, GroupError):
         raise
     except Exception as exc:
         raise GroupError(stopped(exc)) from None

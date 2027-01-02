@@ -598,7 +598,7 @@ A call that does not succeed counts one trial if the code submitted in it ran on
 | `correct_signal` added a text to a card of its own run, or was refused | `ok` or `rejected`, check `signal` | 0 |
 | The signal is already registered for the same target under the other claim | `rejected`, check `claim` | 1 |
 | The signal's values changed on the longer history at registration | `rejected`, check `read_later_data` | 1 |
-| The formulas of `rank_stocks` failed on the longer history at registration | `rejected`, check `later_years` | 1 |
+| The formulas of `rank_stocks` failed on the longer history at registration, or their scores take more room there than a job may write | `rejected`, check `later_years` | 1 |
 | The free-form result held more than 20 values | `rejected`, check `free_form` | 1 |
 | The input was malformed, or named an unknown symbol, outcome or trial | `rejected`, check `input` or `trial` | 0 |
 | The static check refused the code | `rejected`, check `static` | 0 |

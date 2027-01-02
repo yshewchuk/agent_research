@@ -383,7 +383,10 @@ def main(job_dir: str, status_fd: int) -> int:
         import numpy as np
 
         try:
-            np.save("daily.npy", compute(code, job, panels), allow_pickle=False)
+            made = compute(code, job, panels)
+            files = {f"scores_{i}": table for i, table in enumerate(made)} if isinstance(made, list) else {"daily": made}
+            for name, array in files.items():
+                np.save(f"{name}.npy", array, allow_pickle=False)
             result = {"ok": True}
         except BaseException:
             result = {"ok": False, "error": {"type": "StockGroupError", "line": None,

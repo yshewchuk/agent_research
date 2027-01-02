@@ -2,7 +2,8 @@
 
 A time limit, a killed process and a sandbox that does not start can all come from a machine that is too busy. In gates 1
 to 5 such a run is tried once more, alone, and `NotFinished` ends the evaluation if it is stopped again: no verdict and no
-record. After the release of the holdout nothing is tried again. What the strategy's own code raises is no such stop.
+record. After the release of the holdout nothing is tried again. What the strategy's own code raises is no such stop. Scores of
+single stocks over more years than one job may write are one (GroupError in engine/stock_groups.py).
 docs/evaluation.md, "A run stopped by the machine", explains the rule.
 """
 from __future__ import annotations

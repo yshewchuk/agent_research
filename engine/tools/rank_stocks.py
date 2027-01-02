@@ -222,8 +222,8 @@ def rank_stocks(ctx: RunContext, args: dict) -> Reply:
         scores, record["lookahead"]["scores"] = _scores(ctx, ctx.submitted, code, ctx.market.keys, edges)
     except _Failed as e:
         return Reply(status="error", error=e.error, code=code, record=record)
-    except GroupError:
-        return _not_computed(code, record)
+    except GroupError as e:
+        return _not_computed(code, record, e)
     record["ref"] = measuring.score_name(code, rules)
     refs = stock_groups.of_a_score(record["ref"], outcomes)
     daily = measuring.DailyReturns(len(ctx.market), refs, rules)
@@ -249,10 +249,10 @@ def _keep(ctx: RunContext, code: str, rules: dict, daily) -> None:
             kept.write({"code": code, "rules": rules, "sessions_held": h, "stocks": stocks}, values)
 
 
-def _not_computed(code: str, record: dict) -> Reply:
-    return Reply(status="error", code=code, record=record, error={
+def _not_computed(code: str, record: dict, e: GroupError) -> Reply:
+    return Reply(status="error", code=code, record=dict(record, stopped=e.stopped) if e.too_long else record, error={
         "type": "StockRankingError", "line": None,
-        "message": "Could not compute the scores. Check the array types and operations."})
+        "message": str(e) if e.too_long else "Could not compute the scores. Check the array types and operations."})
 
 
 # ---------- registration ----------
@@ -322,11 +322,17 @@ NOT_TOLD_MESSAGE = (
     "the stock formulas could not be worked out on a longer history than this run can see, or their values changed on that "
     "history cut short. Nothing was registered and no card was written. The cause can be a machine that was too busy, so you "
     "can send the same registration again.")
+TOO_LONG_MESSAGE = (
+    "the scores of the stocks were to be worked out on a longer history than this run can see, and take more room there than one "
+    "job may write. The formulas may be right: the history is too long for them. This is a limit of the machine and says nothing "
+    "against the signal. Nothing was registered and no card was written. Sending the same registration again does not help.")
 
 
-def _not_told(code: str, where: str) -> Rejected:
+def _not_told(code: str, where: str, e: GroupError) -> Rejected:
     """The sandbox gives one error for every failure of a job with stocks. So one that did not finish may be one whose
-    values depend on later data, and no card may come of it."""
+    values depend on later data, and no card may come of it. Scores that did not fit say nothing against the signal."""
+    if e.too_long:
+        return Rejected(NOT_TOLD, TOO_LONG_MESSAGE, code=code, record={"failed_on_longer_history": where, "stopped": e.stopped})
     return Rejected(NOT_TOLD, NOT_TOLD_MESSAGE, code=code, record={"failed_on_longer_history": where})
 
 
@@ -341,8 +347,8 @@ def _unseen(ctx: RunContext, trial: dict, code: str, when: str | None, outcome: 
         data = ctx.signal_data({"stock_groups": trial.get("stock_groups")}, ctx.unseen_data())
     except UnseenUnavailable as e:
         return unavailable(str(e))
-    except GroupError:
-        raise _not_told(code, "a series that when reads") from None
+    except GroupError as e:
+        raise _not_told(code, "a series that when reads", e) from None
     except Unreachable:                    # the same call works once the data can be loaded: nothing is written before
         raise
     except Exception:  # noqa: BLE001 - recorded, and the signal registered without it
@@ -370,8 +376,8 @@ def _unseen(ctx: RunContext, trial: dict, code: str, when: str | None, outcome: 
     try:
         later, record["lookahead"]["scores"] = _scores(ctx, ctx.submitted, code, market.keys[start:],
                                                        bands((n - start) / length, (length - 1) / length))
-    except GroupError:
-        raise _not_told(code, "the scores") from None
+    except GroupError as e:
+        raise _not_told(code, "the scores", e) from None
     mine, its = scores.table(np.arange(year, n)), later.table(np.arange(year, n) - start)
     place = np.searchsorted(its[0], mine[0])
     has = np.isfinite(mine[1]).any(axis=0)                # a member of another year has no column there, and no score here
@@ -414,8 +420,8 @@ def register(ctx: RunContext, trial: dict, label: str | None, origin: dict | Non
         scores, record["lookahead"]["scores"] = _scores(ctx, ctx.submitted, code, ctx.market.keys, edges)
     except _Failed as e:
         return Reply(status="error", error=e.error, code=code, outcome=outcome, record=record)
-    except GroupError:
-        return _not_computed(code, record)
+    except GroupError as e:
+        return _not_computed(code, record, e)
     declared, idea = declared_origin(ctx, origin)
     unseen = None
     if ctx.unseen_through is not None:

@@ -473,7 +473,7 @@ neighbour that did badly.
 ### A run stopped by the machine
 
 A time limit, a killed process or a sandbox that does not start says nothing certain about a strategy: the machine can have been too busy. It is neither a
-fault nor a weakness.
+fault nor a weakness. The same holds for [scores of single stocks](stock-ranking.md#what-the-sandbox-gives-back) that take more room than one job may write.
 
 - **Gates 1 to 5:** the run is tried once more, alone. If it is stopped again, the evaluation ends with "not finished: the machine was
   too busy, or the strategy is too slow". There is no verdict and no record, so the evaluation can simply be run again.

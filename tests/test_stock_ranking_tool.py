@@ -287,6 +287,11 @@ def test_values_that_change_on_the_longer_history_are_refused(tmp_path, monkeypa
             raise GroupError()
         return plain(ctx, runner, code, keys, edges)
 
+    def too_long(ctx, runner, code, keys, edges):
+        if len(ctx.market) != len(keys):
+            raise GroupError("OutputLimit: on so many years", too_long=True)
+        return plain(ctx, runner, code, keys, edges)
+
     # the sandbox does not say whether a job failed or its values changed, so neither may leave a card
     for broken, check in ((leaky, "read_later_data"), (failing, "later_years")):
         monkeypatch.setattr(tool, "_scores", broken)
@@ -294,5 +299,19 @@ def test_values_that_change_on_the_longer_history_are_refused(tmp_path, monkeypa
         assert doc["rejection"]["check"] == check and doc["trials"] == 1, doc
         assert Ledger(inst.ledger_dir).stock_signals() == []
     assert "send the same registration again" in doc["rejection"]["message"]
+    # scores that do not fit there are the machine's limit: no card either, and the reply and the log say why
+    monkeypatch.setattr(tool, "_scores", too_long)
+    doc = tools.call_tool(inst, run, "register_signal", {"trial_id": test["trial_id"], **TEXTS})
+    assert doc["rejection"] == {"check": "later_years", "message": tool.TOO_LONG_MESSAGE} and "nothing against the signal" in tool.TOO_LONG_MESSAGE.replace("\n", " ")
+    ledger = Ledger(inst.ledger_dir)
+    assert ledger.stock_signals() == [] and ledger.trials(run)[-1]["stopped"] == "OutputLimit: on so many years"
+
+    def never_fit(*_):
+        raise GroupError("OutputLimit: on so many years", too_long=True)
+
+    monkeypatch.setattr(tool, "_scores", never_fit)
+    doc = tools.call_tool(inst, run, "rank_stocks", {"code": CODE, "outcomes": ["return_3"]})
+    assert doc["status"] == "error" and "The formulas may be right: the history is too long" in doc["error"]["message"]
+    assert ledger.trials(run)[-1]["stopped"] == "OutputLimit: on so many years"
     monkeypatch.setattr(tool, "_scores", plain)
     assert tools.call_tool(inst, run, "register_signal", {"trial_id": test["trial_id"], **TEXTS})["result"]["signal_id"] == "stk-0001"

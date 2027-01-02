@@ -98,6 +98,7 @@ MAX_ASKED = 10_000         # series a job may say it asked for, or read: a bound
 MAX_LEFT_OUT = 10          # calls of `study` in one job of which a reply says what they left out
 ENTRIES = ("signal", "explore", "chart", "probe")     # one job, one result (a strategy has its own way in)
 MIN_OUTPUT_FILES = MAX_SERIES + 2    # what a chart job writes: result.json and one file per series, and one to spare
+OUTPUT_LIMIT = "OutputLimit"         # the error of a job that wrote more than its folder or a file may hold
 OUTPUT_POLL_SECONDS = 0.2            # how often the parent looks at a running job's output folder
 # Jobs on five-minute bars that one process runs at a time, whatever number of calls asks for them: each
 # holds a few hundred MB. One look-ahead test has all of its jobs at once (lookahead.py, MAX_PARALLEL).
@@ -648,7 +649,8 @@ def _looked(given, symbols: list[str]) -> dict | None:
             **({"cut": True} if given.get("cut") is True or len(kept) < len(outcomes) else {})}
 
 
-def _validate(entry: str, doc, output: Path, bars: int, columns: int | None = None) -> JobResult:
+def _validate(entry: str, doc, output: Path, bars: int, columns: int | list[tuple[int, int]] | None = None) -> JobResult:
+    """`columns`: how many a signal on a group has, or for scores of stocks the (days, columns) of every table."""
     if not isinstance(doc, dict) or not isinstance(doc.get("ok"), bool):
         raise _BadOutput("result.json is malformed")
     if not doc["ok"]:
@@ -656,7 +658,12 @@ def _validate(entry: str, doc, output: Path, bars: int, columns: int | None = No
     if entry == "stock_group":
         if set(doc) != {"ok"}:
             raise _BadOutput("unexpected stock group output")
-        return JobResult(ok=True, arrays={"daily": _load_array(output / "daily.npy", bars, columns)})
+        if columns is None:
+            return JobResult(ok=True, arrays={"daily": _load_array(output / "daily.npy", bars)})
+        tables = {f"scores_{i}": shape for i, shape in enumerate(columns)}
+        if set(os.listdir(output)) != {"result.json", *(f"{name}.npy" for name in tables)}:
+            raise _BadOutput("the files are not one for each year of scores")
+        return JobResult(ok=True, arrays={name: _load_array(output / f"{name}.npy", *shape) for name, shape in tables.items()})
     if entry == "signal":
         extras = doc.get("extras", {})
         if not isinstance(extras, dict) or len(extras) > MAX_EXTRAS:
@@ -842,20 +849,24 @@ class Runner:
 
     def stock_group(self, code, combine, minimum, panels, bars, cutoffs, tag):
         """Give this child only the anonymous stock arrays. It can return one daily array, or with SCORES
-        one of days by the widest block's columns."""
-        blocks = []
+        a table for each block, of its days by its columns."""
+        blocks, tables, limits = [], [], self.config.limits
 
         def write(folder):
             for start, warm, panel in panels:
                 np.savez(folder / f"stocks_{len(blocks)}.npz", allow_pickle=False, **panel)
                 blocks.append((start, warm))
-                if combine == SCORES:
-                    job["columns"] = max(job.get("columns", 0), panel["is_member"].shape[1])
+                tables.append((len(panel["is_member"]) - warm, panel["is_member"].shape[1]))
 
         job = {"entry": "stock_group", "combine": combine, "minimum": minimum, "blocks": blocks,
                "bars": bars, "cutoffs": cutoffs}
         self._remove_old_stock_jobs()
-        return self._one_job(code, job, write, tag, self.config.limits, bars)
+        result = self._one_job(code, job, write, tag, limits, bars, tables if combine == SCORES else None)
+        most = limits.file_size_mb * 1024 * 1024 - 128                # of numbers, after the file's own header
+        if combine == SCORES and not result.ok and any(8 * days * columns > most for days, columns in tables):
+            result.error = {"type": OUTPUT_LIMIT, "line": None,
+                            "message": f"the scores of one year take more than the {limits.file_size_mb} MB that a file may have"}
+        return result
 
     def _remove_old_stock_jobs(self) -> None:
         """A job's folder goes when the job ends. One whose engine was killed stays until its run is closed, and the
@@ -878,7 +889,7 @@ class Runner:
             (job / "input" / "code.py").write_text(code)
             (job / "input" / "job.json").write_text(json.dumps(dict(description, limits=limits.as_dict())))
             self._hand_over(job, ident)
-            result = self._execute(description["entry"], job, ident, limits, bars, columns or description.get("columns"))
+            result = self._execute(description["entry"], job, ident, limits, bars, columns)
             result.seconds = time.monotonic() - started
             result.looked = _looked(result.looked, description.get("symbols") or [])
             return result
@@ -961,7 +972,7 @@ class Runner:
         over = over or output_problem(output, limits)
         if over:
             return JobResult(ok=False, lockdown=status, error={
-                "type": "OutputLimit", "line": None, "message": over + "; the job was stopped and its output discarded"})
+                "type": OUTPUT_LIMIT, "line": None, "message": over + "; the job was stopped and its output discarded"})
         if proc.returncode < 0:
             return JobResult(ok=False, lockdown=status, error=_signal_error(-proc.returncode, limits))
         if proc.returncode != 0:

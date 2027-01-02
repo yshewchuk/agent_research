@@ -28,10 +28,11 @@ import pyarrow.parquet as pq
 from .groups import _mean, daily_correlations, daily_terms, date_range
 from .lookahead import choose_cutoffs, test_bands
 from .measure import BOOTSTRAP_SAMPLES, BOOTSTRAP_SEED, MIN_BLOCK, MIN_PERIOD_BARS, _sign, period_labels, windows_apart
+from .runner import OUTPUT_LIMIT
 from .sandbox.later import centred_ranks
 from .sandbox.stock_groups import SCORES, Program
 from .stock_files import index_of, read_year
-from .stock_groups import GroupError, Panels
+from .stock_groups import TOO_LONG, GroupError, Panels
 from .stock_table import DATASET
 from .stops import is_limit, stopped
 from .storage import Unreachable
@@ -124,17 +125,18 @@ def compute_scores(storage, index_sha256, runner, tag, keys, code, edges) -> tup
         seed = secrets.randbits(63)
         cuts = choose_cutoffs(len(keys), seed, edges)
         result = runner.stock_group(code, SCORES, 0, panels, len(keys), cuts, tag)
+        if not result.ok and result.error["type"] == OUTPUT_LIMIT:
+            raise GroupError(f"{OUTPUT_LIMIT}: {TOO_LONG} ({result.error['message']})", too_long=True)
         if not result.ok or panels.last is None:
             raise GroupError(result.error["type"] if is_limit(result.error) else None)
-        # the runner has checked that this is a plain table of 64-bit floats of exactly the shape asked for
-        values = result.arrays["daily"]
-        holds = np.zeros(values.shape, dtype=bool)
-        for start, end, ids in panels.columns:
-            holds[start:end, :len(ids)] = True
-        if np.isinf(values).any() or np.isfinite(values[~holds]).any():
-            raise GroupError()
+        # a table for each year. The runner has checked that each is a plain one of 64-bit floats of exactly its days and columns
+        values = np.full((len(keys), max(len(ids) for _, _, ids in panels.columns)), np.nan)
+        for (start, end, ids), table in zip(panels.columns, result.arrays.values(), strict=True):
+            if np.isinf(table).any():
+                raise GroupError()
+            values[start:end, :len(ids)] = table
         return Scores(keys, values, panels.columns, panels.last), {"seed": seed, "cutoffs": cuts}
-    except Unreachable:
+    except (Unreachable, GroupError):
         raise
     except Exception as exc:
         raise GroupError(stopped(exc)) from None
