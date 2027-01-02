@@ -280,7 +280,7 @@ Declare `PARAMS`, `SIGNALS` as needed, `DECISIONS` and optionally `FLAT` and `ST
 `check_constraints` and `run_research_backtest` start at the first bar by which every
 signal or substitute has had a value and every eligible fund a price. The earlier history
 is available for indicators. The full run and walk-forward runs must honour a promise
-to finish flat. A broken promise in a neighbour is reported beside that value. Stress
+to finish flat. A broken promise in a neighbour is reported beside that value, and any other has `claim_figures`, its edge and t. Stress
 keeps the actual holdings, gains, losses and breach count.
 
 The first test starts at the opening bar after the initial training span. Every test starts

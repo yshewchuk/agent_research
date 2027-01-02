@@ -142,7 +142,7 @@ A plain percentile range, as the rank correlation has, confirmed up to 13% on th
 
 ## The short reply
 
-`"short": true` asks `test_signal` for a short reply (`in_short` in `engine/payoff.py`). It has the same field names and four significant figures: the statistic the signal claims with its range, what it adds beyond the baseline with its range, how many periods share the sign, the high and low side with their difference, the claimed statistic for each later entry, and the three closest registered signals. The outcome and the baseline's name are left out. Every warning stays: `registration` with too few windows, `could_not_recompute`, `needs_fast_action`, `without_largest_contributor`, values that are not finite, and a range that is `null`. The trial log keeps the whole measurement either way, and so does a card registered from it.
+`"short": true` asks `test_signal` for a short reply (`in_short` in `engine/payoff.py`). It has the same field names and four significant figures: the statistic the signal claims with its range, what it adds beyond the baseline with its range, how many periods share the sign, the high and low side with their difference, the claimed statistic for each later entry, and the three closest registered signals. The outcome and the baseline's name are left out. Every warning stays: `registration` with too few windows, `could_not_recompute`, `needs_fast_action`, `without_largest_contributor`, values that are not finite, and a range that is `null`. The trial log keeps the whole measurement either way, and so does a card registered from it. Sessions with [`reply_reports`](simulator.md#summaries-and-reports) have no `short`: every reply comes that way, and `read_report` opens the rest.
 
 ## Beyond something named
 
