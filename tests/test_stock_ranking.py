@@ -53,12 +53,13 @@ def test_a_rank_is_among_the_days_members_alone_and_ties_share_it():
     assert np.array_equal(lagged, [[np.nan] * 5, [1, .25, .25, np.nan, np.nan]], equal_nan=True)
 
 
-def test_rank_score_and_dividend_are_for_this_kind_of_job_alone():
+def test_rank_is_for_stock_groups_too_and_score_and_dividend_are_not():
     Program(formulas("s.dividend + rank(s.close)"), SCORES)
     assert Program(formulas("mean(rank(s.close), 5)"), SCORES).ranks_past and not Program(formulas("rank(mean(s.close, 5))"), SCORES).ranks_past
-    for value in ("rank(s.close)", "s.dividend"):
-        with pytest.raises(ValueError):
-            Program(f"def select(s): return s.close > 0\ndef value(s): return {value}", "mean")
+    group = formulas("rank(s.close)", "lag(rank(s.close), 1) > 0.5").replace("score", "value")
+    assert Program(group, "mean").ranks_past and not Program(group.replace("lag(rank(s.close), 1)", "rank(lag(s.close, 1))"), "mean").ranks_past
+    with pytest.raises(ValueError):
+        Program(formulas("s.dividend").replace("score", "value"), "mean")
     for code in (formulas("s.close").replace("score", "value"), formulas("rank(s.close, 5)"), formulas("s.close[0]"), formulas("s.stock_id")):
         with pytest.raises(ValueError):
             Program(code, SCORES)

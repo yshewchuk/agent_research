@@ -2,7 +2,8 @@
 
 Interpret the small Python subset directly. In particular there is no Python namespace,
 indexing, mutation, reduction across stocks or way to choose an axis. Even a full repeat
-cannot pick out the same column by position. Only the engine combines columns.
+cannot pick out the same column by position. Only the engine combines columns. rank(x) sets the members
+of one day against each other, always all of them, and is the same whatever the order of the columns.
 
 With SCORES in place of a combination the second expression is score(s), and the result is the
 score of each selected member: one row per day, one column per anonymous, shuffled stock. It goes
@@ -118,7 +119,7 @@ class Program:
                 self.history = max(self.history, depth + n)
                 inner = self._expression(args[0], depth + n)
                 return lambda s: _past(name, inner(s), n)
-            if name == "rank" and self.combine == SCORES and len(args) == 1:
+            if name == "rank" and len(args) == 1:
                 self.ranks_past |= depth > 0
                 ranked = self._expression(args[0], depth)
                 return lambda s: _rank(ranked(s), s["is_member"])

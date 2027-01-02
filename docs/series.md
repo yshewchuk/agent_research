@@ -71,7 +71,11 @@ def select(s): return s.low + 17 > s.high / 3
 def value(s): return s.open * 7 - s.close / 11
 ```
 
-Each expression acts on days by stocks. The engine admits only the operations listed by `list_universe`. History follows the same stock across years on the run's bar calendar. Only members of the day's own sample count. A member can use earlier observations from before it joined or while it was out of the sample. Each observation must have been known at its own close. Missing sessions still occupy their place in a window. A missing observation never counts, even when the code fills a gap. All three returns on a flagged row are missing before either function runs. The summary counts flagged member rows once across the visible sample and masks small positive totals.
+Each expression acts on days by stocks. The engine admits only the operations listed by `list_universe`. History follows the same stock across years on the run's bar calendar. Only members of the day's own sample count. A member can use earlier observations from before it joined or while it was out of the sample. Each observation must have been known at its own close. Missing sessions still occupy their place in a window. A missing observation never counts, even when the code fills a gap. All three returns on a flagged row are missing before either function runs.
+
+`rank(x)` gives a stock's place among that day's members with a finite `x`, in both functions: 0 for the lowest, 1 for the highest, ties sharing their average, missing for every other stock. It compares them before the selection, so a rank in `value(s)` does not change with what `select(s)` leaves. Inside `lag`, `mean`, `std`, `min` and `max` the rank of an earlier day is the one among that day's members, also those that have left the sample since.
+
+The summary counts flagged member rows once across the visible sample and masks small positive totals.
 
 Choose `mean`, `median`, `share_positive` (fraction strictly above zero), `std` (population standard deviation) or `weighted_mean`. For the last, return a pair of arrays from `value(s)`, values first and weights second. Only selected finite values with finite positive weights count. Both the contributor count and, for weights, the effective count (sum of weights)² / sum of squared weights must meet the minimum. The engine repeats both functions on shuffled and shortened histories before combining.
 

@@ -17,7 +17,7 @@ In place of `true` the setting can change who takes part. It is frozen in the ru
 
 ## What a finder sends
 
-`select(s)` and `score(s)` are single expressions in the language of [stock groups](series.md#stock-groups), with the column `dividend` and one more operation: `rank(x)`, a stock's place among that day's members from 0 to 1. Optional code `when(data)` says on which days the signal speaks. It is ordinary signal code and goes through the same look-ahead test. One call may ask for up to six outcomes, each a trial: the `return`, `volatility` or `volume` of each stock over 3, 5, 10, 20, 40 or 60 sessions.
+`select(s)` and `score(s)` are single expressions in the language of [stock groups](series.md#stock-groups), which has `rank(x)`, a stock's place among that day's members from 0 to 1. There is one more column, `dividend`. Optional code `when(data)` says on which days the signal speaks. It is ordinary signal code and goes through the same look-ahead test. One call may ask for up to six outcomes, each a trial: the `return`, `volatility` or `volume` of each stock over 3, 5, 10, 20, 40 or 60 sessions.
 
 ## How it is measured
 

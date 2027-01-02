@@ -22,7 +22,8 @@ DESCRIPTION = (
     "select(s) returns a boolean array and value(s) a numeric array, both days by stocks. "
     "For weighted_mean return a pair of arrays (values, positive weights) from value(s). "
     "Choose how to combine the selected finite values. share_positive gives the fraction above zero. "
-    "std uses the population standard deviation. list_universe gives the columns, operations and minimum. "
+    "std uses the population standard deviation. In both functions rank(x) gives each stock's place among all of that "
+    "day's members, from 0 for the lowest x to 1 for the highest. list_universe gives the columns, operations and minimum. "
     "The following example shows the form.\n"
     "def select(s): return s.low + 17 > s.high / 3\n"
     "def value(s): return s.open * 7 - s.close / 11\n"
@@ -38,6 +39,12 @@ SCHEMA = {
         "combine": {"type": "string", "enum": list(COMBINE)},
     },
 }
+EXPRESSIONS = ("Use arithmetic, comparisons, &, |, ~, abs, log, sqrt, finite, minimum, maximum, "
+               "where(condition, yes, no). lag(x, n) goes back n sessions. mean, std, min and max "
+               "take (x, n) over n complete sessions ending today within each stock. Use positive "
+               f"whole numbers totalling at most {MAX_HISTORY} along each path. No indexing or imports.")
+RANK = (" rank(x) compares a day's members that have a finite x, whether or not select keeps them, and is missing for "
+        "other stocks. Ties share their average. The rank of an earlier day is among the members of that day.")
 
 
 def interface(ctx):
@@ -50,10 +57,7 @@ def interface(ctx):
                  "sessions_since counts sessions since the previous observation. Missing numbers are NaN. "
                  "Flagged rows have all three returns missing. Empty text means no label."),
         "sample_part": PARTS[1:], "flag_reason": REASONS[1:],
-        "expressions": ("Use arithmetic, comparisons, &, |, ~, abs, log, sqrt, finite, minimum, maximum, "
-                        "where(condition, yes, no). lag(x, n) goes back n sessions. mean, std, min and max "
-                        "take (x, n) over n complete sessions ending today within each stock. Use positive "
-                        f"whole numbers totalling at most {MAX_HISTORY} along each path. No indexing or imports."),
+        "expressions": EXPRESSIONS + RANK,
         "minimum": ctx.settings["stock_group_minimum"],
         "missing": ("A day below the minimum contributors is missing. Weighted means also need that many "
                     "effective contributors, computed as (sum of weights)² / sum of squared weights."),

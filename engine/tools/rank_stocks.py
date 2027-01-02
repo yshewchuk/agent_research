@@ -95,7 +95,7 @@ def interface(ctx: RunContext) -> dict:
         "rows": base["rows"] + " dividend is what was paid since the previous row as a fraction of the previous close: add it to "
                                "close_return for the return with dividends.",
         "sample_part": base["sample_part"], "flag_reason": base["flag_reason"],
-        "expressions": base["expressions"] + " rank(x) compares the members of one day, and is missing for other stocks.",
+        "expressions": stock_groups.EXPRESSIONS + " rank(x) compares the members of one day, and is missing for other stocks.",
         "takes_part": (f"a member that select lets through, with a score, a close of at least ${rules['least_close']:g} and a traded "
                        f"value of at least ${rules['least_traded_value']:,.0f} on more than half of the last {measuring.TRADED} sessions. "
                        f"A day needs {rules['least_stocks']} such stocks."),

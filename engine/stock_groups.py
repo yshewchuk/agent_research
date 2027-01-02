@@ -61,6 +61,13 @@ def _read(source, fields, keys, ids=None, members=False):
     return pa.Table.from_batches(batches) if batches else None
 
 
+def _with_members(ids, history, keys):
+    """These IDs and those of the members on any of these earlier days. An earlier day's rank is among that day's members,
+    so each of them needs its own history, whether or not it is seen again later."""
+    there = [_read(past, {"stock_id", "date", "known_date", "is_member"}, keys) for _, past in history]
+    return pc.unique(pa.concat_arrays([ids, *(pc.unique(t["stock_id"]) for t in there if t is not None)]))
+
+
 def _panel(table, keys, fields, rng):
     """Days by stocks, and the ID of each column. A missing observation stays absent even if the
     expressions would manufacture a finite value there."""
@@ -128,6 +135,8 @@ class Panels:
             self.last = int(rows["date"].to_numpy().max().astype(int))
             if warm:
                 ids = pc.unique(rows["stock_id"])
+                if self.program.ranks_past and self.program.combine != SCORES:
+                    ids = _with_members(ids, history[:-1], self.keys[start - warm:start])
                 for _, past in history[:-1]:
                     earlier = _read(past, fields, self.keys[start - warm:start], ids, self.program.ranks_past)
                     if earlier is not None:
