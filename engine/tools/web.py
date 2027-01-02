@@ -14,6 +14,7 @@ import contextlib
 import fcntl
 import json
 import os
+import re
 import secrets
 from collections.abc import Iterator
 
@@ -21,12 +22,16 @@ from ..ledger import now_utc
 from ..runs import RunContext
 from ..sources import ENGINE_WEB_TOOLS, MAX_URL, WEB_FILE, address_key, read_calls, video_in
 from ..web_services import TAVILY, TRANSCRIPTS, WATCH, ServiceError, Services
+from . import reports
 from .common import Inputs, Rejected, Reply
 
 SEARCH, READ = ENGINE_WEB_TOOLS
 WHERE = ("web", "youtube")
 MAX_QUERY = 200                # characters, the most that TranscriptAPI takes
 PART, MAX_PARTS = 30_000, 20   # characters of a page in one reply, and how many such parts of a page are kept
+SHORT_PART, MAX_SHORT_PARTS = 12_000, 50                  # the same where long replies are kept short (reports.py)
+HEADING = re.compile(r"^(#{1,6})[ \t]+(\S.*)$", re.MULTILINE)
+MAX_HEADINGS, MAX_HEADING = 30, 80                        # in an outline, and characters of one
 NEAR = 5                       # from how many calls left on a reply says so
 UNAVAILABLE = "{} This is no fault of yours and uses up nothing. Go on with what you have, or try again later."
 NO_TEXT = "No text could be read at this address: the page may be gone, or closed to programs. Look for the same thing on another one."
@@ -119,16 +124,26 @@ def _left(result: dict, left: int, what: str) -> dict:
     return {**result, "left_in_this_session": f"{left} {what}"} if left <= NEAR else result
 
 
-def _in_parts(text: str) -> tuple[list[str], bool]:
+def _in_parts(text: str, size: int = PART, most: int = MAX_PARTS) -> tuple[list[str], bool]:
     """The text in parts that end with a line where they can, and whether its end was left out."""
     parts = []
-    while text and len(parts) < MAX_PARTS:
+    while text and len(parts) < most:
         cut = len(text)
-        if cut > PART:
-            cut = next((at + 1 for sign in ("\n", " ") if (at := text.rfind(sign, PART // 2, PART)) > 0), PART)
+        if cut > size:
+            cut = next((at + 1 for sign in ("\n", " ") if (at := text.rfind(sign, size // 2, size)) > 0), size)
         parts.append(text[:cut])
         text = text[cut:]
     return parts, bool(text)
+
+
+def _outline(parts: list[str]) -> str:
+    """The headings found in a text, each with the part that it is in. Where there are many, those of the lower levels are left out first."""
+    found = [(i, len(m[1]), m[2].strip()[:MAX_HEADING]) for i, part in enumerate(parts, 1) for m in HEADING.finditer(part)]
+    every = len(found)
+    while len(found) > MAX_HEADINGS and len(levels := {level for _, level, _ in found}) > 1:
+        found = [one for one in found if one[1] < max(levels)]
+    found = found[:MAX_HEADINGS]
+    return "\n".join([*(f"part {i}: {heading}" for i, _, heading in found), *([f"and {left} lower or later headings"] if (left := every - len(found)) else [])])
 
 
 def _as_text(about: dict) -> str:
@@ -181,7 +196,8 @@ def search_web(ctx: RunContext, args: dict) -> Reply:
 
 
 def read_page(ctx: RunContext, args: dict) -> Reply:
-    """Output: {"address", "kind", "part", "parts", "text"}, the text between two marks, with "transcript" for a video, or
+    """Output: {"address", "kind", "part", "parts", "text"}, the text between two marks, with "transcript" for a video and, where long
+    replies are kept short, "outline" in the first of several parts, or
     {"unavailable"} when no service answers or none has any text."""
     inp = Inputs(args, "address", "part")
     address, part = inp.text("address", MAX_URL), 1 if args.get("part") is None else args["part"]
@@ -208,15 +224,18 @@ def read_page(ctx: RunContext, args: dict) -> Reply:
         if "read" in found and (why := refused(found["read"])):        # it was led to another page than the one asked for
             record.end(call, refused=why, left_out=[found["read"]], credits=services.credits)
             raise Rejected("address", why)
-        parts, cut = _in_parts(_as_text(found) if video else f"Title: {found['title'] or 'not given'}\n\n{found['text']}")
+        sizes = (SHORT_PART, MAX_SHORT_PARTS) if reports.on(ctx.record) else (PART, MAX_PARTS)
+        parts, cut = _in_parts(_as_text(found) if video else f"Title: {found['title'] or 'not given'}\n\n{found['text']}", *sizes)
         page = {"parts": parts, "trouble": found.get("trouble"), "about": {
             "kind": "video" if video else "page",
             **({"transcript": FROM[found["transcript_from"]] if found.get("transcript") else f"{_none(found)} {found.get('trouble', '')}".strip()} if video else
                {"date_estimated_by_service": found["date"]}),
-            **({"cut": f"Only its first {MAX_PARTS} parts were kept."} if cut else {})}}
+            **({"cut": f"Only its first {len(parts)} parts were kept."} if cut else {})}}
         record.end(call, credits=services.credits, **page)
     if part > len(page["parts"]):
         raise Rejected("input", f"this text has {len(page['parts'])} part(s)")
     begins, ends, about = _marks()
+    outline = _outline(page["parts"]) if reports.on(ctx.record) and part == 1 < len(page["parts"]) else ""
     return Reply(result=_left({"address": address, **page["about"], "part": part, "parts": len(page["parts"]), "about_the_marks": about,
+                               **({"outline": f"{begins}\n{outline}\n{ends}"} if outline else {}),
                                "text": f"{begins}\n{page['parts'][part - 1]}\n{ends}"}, left, "more pages"))
