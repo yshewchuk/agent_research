@@ -504,8 +504,10 @@ tool's result is long, and one more tool, `read_report`, which opens the whole. 
   within the session, and its sections with their sizes. `read_report` takes the number and, if wanted, names of sections. It runs nothing and uses up no trial and no tool call.
 - **A session reads its own reports only.** They lie in `reports/runs/<run>/reply_reports/`, which neither agents nor submitted code can reach, and are no part of the ledger. A number has one form and names nothing but a
   report of the open run (`engine/tools/reports.py`).
-- **For the owner**, the session's summary has `reply_reports`: how many reports the session was given, which it opened and which sections, and the characters in the summaries and in what was opened. `log.jsonl`
-  beside the reports has every call.
+- **For the owner**, the session's summary has `reply_reports`: how many reports the session was given, which it opened and which sections, and the characters in the summaries and in what was opened.
+  `reply_reports.jsonl` beside the folder has every call.
+- **They are deleted** by `research daily` once the session is over and has neither written nor read one for 14 days (`kept_reports_days` in `config/data.yaml`). A session that was cut off and never
+  closed counts as over: what tells is a lock that its tool server holds while it runs. Only the folder goes. The line above, the transcript and the summary stay.
 - When a summary cannot be made or kept, or would be no shorter, the agent gets the whole result.
 
 ### Features for a share of the sessions

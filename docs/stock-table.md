@@ -147,11 +147,12 @@ A clean-up takes place at most once an hour when a session or a check starts, an
 
 A lake on this machine is read where it lies. So is that of a trial's throwaway instance, which keeps no copy either. `research purge-data` removes the folder with the rest of the cache.
 
-`research daily` ends with three lines about this. None of them names a file of the lake.
+`research daily` ends with four lines about this. None of them names a file of the lake.
 
 - **Kept files**: what the folder takes, and what was removed. The update also removes the working copies that a stopped machine left behind, but never one of an open run.
+- **Session reports**: what the [full results behind summaries](simulator.md#summaries-and-reports) take, and how much was deleted.
 - **Downloaded**: what came from the remote lake in the last 24 hours and this month, the kind of command that fetched most, and how much was read from the disk instead. The counts lie in `reports/downloads.json`.
-- **Disk**: what the instance takes by part, how much it grew since the day before, what the [prepared sandboxes](../README.md#runner-setup) take, and what is free. The ledger, the reports and the transcripts of sessions are never removed by themselves, so this line shows when they need your attention.
+- **Disk**: what the instance takes by part, how much it grew since the day before, what the [prepared sandboxes](../README.md#runner-setup) take, and what is free. The ledger, all other reports and the transcripts of sessions are never removed by themselves, so this line shows when they need your attention.
 
 `downloads_warn_gb`, `disk_free_warn_gb` and `disk_growth_warn_gb` in `config/data.yaml` set when a line also appears under "Needs attention".
 

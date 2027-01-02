@@ -1,8 +1,12 @@
 """Reports behind summaries (engine/tools/reports.py): who may open which, and that what is opened is the whole result. Nothing here needs a
 sandbox. What the summaries say is in tests/test_summaries.py."""
+import fcntl
 import json
 import os
-from concurrent.futures import ThreadPoolExecutor
+import subprocess
+import sys
+import time
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from types import SimpleNamespace
 
 import pytest
@@ -11,12 +15,13 @@ from engine import tools
 from engine.agents import agent_tool_names
 from engine.agents.launcher import run_agent
 from engine.agents.toolserver import ToolSession, tool_definitions
+from engine.instance import REPO_ROOT
 from engine.ledger import Ledger
 from engine.runs import end_run, start_run
 from engine.storage import open_storage
 from engine.tools import reports, summaries
 from engine.tools.common import Rejected
-from engine.tools.reports import IN_SHORT, LOG, SETTING, TOLD, TOOL, Reports, cut, size
+from engine.tools.reports import FOLDER, IN_SHORT, LOG, SETTING, TOLD, TOOL, Reports, clean_up, cut, size
 from tests import agent_stub
 from tests.agentkit import holding, make_instance, use_stub
 from tests.stores import set_config
@@ -187,7 +192,7 @@ def test_a_file_that_was_not_made_here_for_this_session_is_not_read(session, bas
                 lambda: place.write_text("{"), lambda: place.write_text("[]"), lambda: None,
                 lambda: place.write_bytes(target.read_bytes().replace(mine.run_id.encode(), other.run_id.encode()).replace(b'"r2"', b'"r3"', 1))):
         put()
-        assert refused(other, report="r2").startswith("report r2 can no longer be read")
+        assert refused(other, report="r2").startswith(f"report r2 {'can no longer be read' if os.path.lexists(place) else 'is no longer kept'}")
         place.rmdir() if place.is_dir() and not place.is_symlink() else place.unlink(missing_ok=True)
     # nor through a folder that leads to another session's
     own.folder.rename(own.folder.with_name("away"))
@@ -197,7 +202,7 @@ def test_a_file_that_was_not_made_here_for_this_session_is_not_read(session, bas
     own.folder.unlink()
     own.folder.with_name("away").rename(own.folder)
     assert own.open("r1")["run"] == other.run_id
-    assert (own.folder.stat().st_mode & 0o777, (own.folder / "r1.json").stat().st_mode & 0o777, (own.folder / LOG).stat().st_mode & 0o777) == (0o700, 0o600, 0o600)
+    assert (own.folder.stat().st_mode & 0o777, (own.folder / "r1.json").stat().st_mode & 0o777, own.log_file.stat().st_mode & 0o777) == (0o700, 0o600, 0o600)
 
 
 # ---------- what goes wrong ----------
@@ -221,7 +226,7 @@ def test_a_report_that_was_not_finished_cannot_be_read_and_the_agent_gets_the_wh
     # cut off between the file and its line, and in the middle of the line: the number is given out again
     ask(on, "list_universe")
     (kept.folder / "r2.json").write_text("left over")
-    with open(kept.folder / LOG, "a") as fh:
+    with open(kept.log_file, "a") as fh:
         fh.write('{"given": "r2", "tool": "list_un')
     assert refused(on, report="r2") == "this session has no such report; it has r1"
     assert ask(on, "list_universe")["report"]["number"] == "r2" and ask(on, TOOL, report="r2")["content"] == full
@@ -253,6 +258,142 @@ def test_calls_sent_together_get_numbers_of_their_own(session, base):
     with ThreadPoolExecutor(8) as pool:
         found = list(pool.map(lambda k: ask(on, "list_universe")["report"]["number"], range(16)))
     assert sorted(found) == sorted(f"r{k}" for k in range(1, 17)) and list(Reports(base, on.run_id).given()) == [f"r{k}" for k in range(1, 17)]
+
+
+# ---------- reports of sessions long over ----------
+
+NOW = time.time()
+DAY = 86400
+
+
+def aged(run: Reports, days: float, log_days: float | None = None) -> int:
+    """Make the run's reports unused for so many days, and give their bytes. `log_days`: another age of the log, as after a reading."""
+    files = [*run.folder.iterdir()]
+    for path, old in (*((f, days) for f in files), (run.folder, days), (run.log_file, days if log_days is None else log_days)):
+        os.utime(path, (NOW - old * DAY,) * 2)
+    return sum(f.stat().st_size for f in files)
+
+
+def left_by(inst, name: str, days: float, log_days: float | None = None) -> int:
+    """The report folder of a session that is over, with one report and what else lies there."""
+    run = Reports(inst, name)
+    run.keep("list_universe", {"x": "y" * 5000}, {"x": [["x"]]}, {}, "x")
+    for other in ("transcript.jsonl", "summary.json"):
+        (run.folder.parent / other).write_text("kept")
+    return aged(run, days, log_days)
+
+
+def test_reports_unused_for_a_fortnight_go_and_nothing_else_of_the_run(tmp_path):
+    inst = make_instance(tmp_path / "inst")
+    assert clean_up(inst, NOW) == (0, 0)
+    sizes = {name: left_by(inst, name, *days) for name, days in (("over", (15,)), ("read-since", (15, 13)), ("new", (13,)))}
+    (Reports(inst, "over").folder / "half.part").write_text("z" * 7)            # of a machine that stopped
+    os.utime(Reports(inst, "over").folder / "half.part", (0, 0))
+    os.utime(Reports(inst, "over").folder, (NOW - 15 * DAY,) * 2)
+    (inst.reports_dir / "runs" / "without").mkdir()
+    before = Reports(inst, "over").given()
+    set_config(inst, "data", kept_reports_days=16)
+    assert clean_up(inst, NOW) == (sum(sizes.values()) + 7, 0)
+    data = inst.load_config("data")
+    del data["kept_reports_days"]
+    (inst.path / "config" / "data.yaml").write_text(json.dumps(data))           # JSON is YAML too
+    assert clean_up(inst, NOW) == (sizes["read-since"] + sizes["new"], sizes["over"] + 7)
+    over = Reports(inst, "over")
+    assert sorted(p.name for p in over.folder.parent.iterdir()) == sorted([LOG, "summary.json", "transcript.jsonl"])
+    assert over.given() == before and reports.for_the_owner(inst, "over")["given"] == 1
+    with pytest.raises(Rejected, match="report r1 is no longer kept"):
+        over.open("r1")
+    assert over.keep("list_universe", {"x": "y" * 5000}, {"x": [["x"]]}, {}, "x")["report"]["number"] == "r2" and over.open("r2")
+    assert all(Reports(inst, name).open("r1") for name in ("read-since", "new"))
+
+
+def test_no_report_of_a_running_session_goes_however_old_and_those_of_one_that_was_cut_off_do(tmp_path):
+    """With the tool server that a session has. The run stays open in the ledger all the time."""
+    inst = make_instance(tmp_path / "inst")
+    set_config(inst, "research", **{SETTING: True})
+    record = start_run(inst, open_storage(inst), "developer", "disguised")
+    run = Reports(inst, record["id"])
+    server = subprocess.Popen([sys.executable, "-m", "engine.cli", "tool-server", "--run", record["id"], "--instance", str(inst.path)], cwd=REPO_ROOT,
+                              stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        until = time.monotonic() + 120
+        while free(run.folder.parent):
+            assert server.poll() is None and time.monotonic() < until
+            time.sleep(0.1)
+        takes = left_by(inst, record["id"], 400)
+        assert clean_up(inst, NOW) == (takes, 0) and run.open("r1")
+    finally:
+        server.kill()
+        server.wait()
+        server.stdin.close()
+    assert Ledger(inst.ledger_dir).read_run(record["id"])["status"] == "open"
+    assert clean_up(inst, NOW) == (0, takes) and not run.folder.exists()
+    # a session within this process, which has given no report since it began
+    on = ToolSession(inst, record["id"])
+    left_by(inst, record["id"], 400)
+    assert clean_up(inst, NOW)[1] == 0 and refused(on, report="r1").startswith("report r1 is no longer kept") and ask(on, TOOL, report="r2")
+    aged(run, 400)
+    del on
+    assert clean_up(inst, NOW)[1] > 0
+    end_run(inst, record["id"])
+
+
+def free(folder) -> bool:
+    """Whether nobody holds the folder's lock."""
+    if not folder.exists():
+        return True
+    fd = os.open(folder, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except BlockingIOError:
+        return False
+    finally:
+        os.close(fd)
+
+
+def test_the_clean_up_follows_no_link_and_stays_in_the_runs_folder(tmp_path):
+    inst = make_instance(tmp_path / "inst")
+    left_by(inst, "away", 400)
+    runs = inst.reports_dir / "runs"
+    outside = tmp_path / "outside"
+    (runs / "away").rename(outside)                                             # with a folder of reports in it
+    os.utime(outside / FOLDER, (0, 0))
+    (runs / "a-link").symlink_to(outside)
+    (runs / "to-its-reports").mkdir()
+    (runs / "to-its-reports" / FOLDER).symlink_to(outside / FOLDER)
+    (runs / "a-file").mkdir()
+    (runs / "a-file" / FOLDER).write_text("x")
+    (runs / FOLDER).mkdir()                                                     # not within a run's folder
+    (runs / FOLDER / "r1.json").write_text("x")
+    before = sorted(str(p) for p in (*outside.rglob("*"), *runs.rglob("*")))
+    assert clean_up(inst, NOW) == (0, 0) and sorted(str(p) for p in (*outside.rglob("*"), *runs.rglob("*"))) == before
+    # a link among the reports goes, and what it leads to stays
+    left_by(inst, "over", 400)
+    folder = Reports(inst, "over").folder
+    (folder / "r2.json").symlink_to(outside / FOLDER / "r1.json")
+    (folder / "deeper").symlink_to(outside)
+    for link in ("r2.json", "deeper"):
+        os.utime(folder / link, (0, 0), follow_symlinks=False)
+    os.utime(folder, (0, 0))
+    assert clean_up(inst, NOW)[1] > 0 and not folder.exists()
+    assert sorted(str(p) for p in outside.rglob("*")) == [p for p in before if p.startswith(f"{outside}/")]
+
+
+def test_two_clean_ups_at_a_time_do_it_once(tmp_path):
+    inst = make_instance(tmp_path / "inst")
+    takes = sum(left_by(inst, f"run-{k}", 20 if k % 4 else 1) for k in range(80))
+    with ProcessPoolExecutor(4) as pool:
+        done = list(pool.map(clean_up, [inst] * 8, [NOW] * 8))
+    left, _ = clean_up(inst, NOW)
+    assert sum(deleted for _, deleted in done) == takes - left > 0 == clean_up(inst, NOW)[1]
+    assert sorted(p.parent.name for p in (inst.reports_dir / "runs").glob(f"*/{FOLDER}")) == sorted(f"run-{k}" for k in range(0, 80, 4))
+    left_by(inst, "run-1", 20)
+    fd = os.open(inst.reports_dir / "runs" / "run-1", os.O_RDONLY)              # one is at it
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    assert clean_up(inst, NOW)[1] == 0
+    os.close(fd)
+    assert clean_up(inst, NOW)[1] > 0
 
 
 # ---------- for the owner ----------

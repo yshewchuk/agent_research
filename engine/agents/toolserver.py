@@ -982,6 +982,9 @@ class ToolSession:
         self.time = SessionTime.of(inst.reports_dir / "runs" / run_id)
         self.scrubber = Scrubber(inst)
         self.reports = reports.Reports(inst, run_id) if reports.on(record) else None
+        if self.reports is not None:
+            with contextlib.suppress(OSError):                   # tried again before one is kept
+                self.reports.hold()
         self.cut_off = False                   # whether a call was given up when the time was over
         self._lock = threading.Lock()
         self._in_flight = 0                    # spending calls admitted and not yet logged

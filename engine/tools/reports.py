@@ -9,8 +9,12 @@ code can write or read. A report is asked for by its number alone, `r` and digit
 always that of the open run. A file that is not a plain one made here for this very run is not read, whatever its name.
 Nothing of them is in the ledger, so no search finds them.
 
-A report counts only once its line is in the log beside it, and its file is put in place whole before that. So nothing half written
+A report counts only once its line is in the log beside the folder, and its file is put in place whole before that. So nothing half written
 can be read, and a number without a line is given out again. The log also says what was opened, for the owner.
+
+**They go again.** `research daily` deletes the folder of a run that is not running and has neither written nor read a report for
+`kept_reports_days` (config/data.yaml). The log stays, with the transcript and all else of the run. Whether a session runs is not taken from
+the ledger, where one that was cut off stays open: its tool server holds a lock that ends with the process.
 """
 from __future__ import annotations
 
@@ -19,8 +23,10 @@ import fcntl
 import json
 import os
 import re
+import shutil
 import stat
 import uuid
+import weakref
 from collections.abc import Iterator, Mapping, Sequence
 
 from ..config import ConfigError
@@ -31,7 +37,7 @@ from .common import Inputs, Rejected, Reply
 SETTING = "reply_reports"          # in config/research.yaml
 TOOL = "read_report"
 ROLES = ("finder", "developer")
-FOLDER, LOG = "reply_reports", "log.jsonl"
+FOLDER, LOG = "reply_reports", "reply_reports.jsonl"         # in the run's own report folder
 NUMBER = re.compile(r"r[1-9][0-9]{0,5}")
 MOST_NAMED = 100                   # sections in one call
 DESCRIPTION = (
@@ -97,12 +103,22 @@ class Reports:
 
     def __init__(self, inst, run_id: str):
         self.run_id, self.folder = run_id, inst.reports_dir / "runs" / run_id / FOLDER
+        self.log_file, self._running = self.folder.with_name(LOG), None
+
+    def hold(self) -> None:
+        """Say that the run is running, until this object or its process is gone: `clean_up` deletes nothing of it meanwhile."""
+        if self._running is None:
+            self.folder.parent.mkdir(parents=True, exist_ok=True)
+            fd = os.open(self.folder.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            running = weakref.finalize(self, os.close, fd)
+            fcntl.flock(fd, fcntl.LOCK_SH)
+            self._running = running
 
     @contextlib.contextmanager
     def _held(self) -> Iterator:
         """Alone with the log, among the calls of a session that run side by side."""
-        self.folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-        with open(os.open(self.folder / LOG, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o600), "a+", encoding="utf-8") as fh:
+        self.folder.parent.mkdir(parents=True, exist_ok=True)
+        with open(os.open(self.log_file, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o600), "a+", encoding="utf-8") as fh:
             fcntl.flock(fh, fcntl.LOCK_EX)
 
             def write(**line) -> None:
@@ -111,13 +127,13 @@ class Reports:
             yield write
 
     def _ends_a_line(self) -> bool:
-        text = (self.folder / LOG).read_bytes()
+        text = self.log_file.read_bytes()
         return not text or text.endswith(b"\n")
 
     def log(self) -> list[dict]:
         """Every whole line, in order."""
         try:
-            text = (self.folder / LOG).read_text(encoding="utf-8", errors="replace")
+            text = self.log_file.read_text(encoding="utf-8", errors="replace")
         except FileNotFoundError:
             return []
         lines = []
@@ -134,11 +150,13 @@ class Reports:
     def keep(self, tool: str, content: dict, sections: Mapping[str, Sequence[Sequence]], summary: dict, left_out: str) -> dict:
         """Keep a result, and give back its summary with the reference. A result that is no longer than that is given back itself, and not kept."""
         sizes = {name: size(cut(content, paths)) for name, paths in sections.items()}
+        self.hold()
         with self._held() as write:
             number = f"r{len(self.given()) + 1}"
             reply = {**summary, "report": {"number": number, "characters": size(content), "sections": sizes, "left_out": left_out}}
             if size(reply) >= size(content):
                 return content
+            self.folder.mkdir(mode=0o700, exist_ok=True)
             part = self.folder / f"{uuid.uuid4().hex}.part"
             try:
                 with open(os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as fh:
@@ -162,6 +180,8 @@ class Reports:
                     found = json.load(fh) if stat.S_ISREG(about.st_mode) and about.st_nlink == 1 else {}
             finally:
                 os.close(folder)
+        except FileNotFoundError:
+            raise Rejected("report", f"report {number} is no longer kept; make the call that gave it again if you need it") from None
         except (OSError, ValueError):
             found = {}
         if not isinstance(found, dict) or (found.get("run"), found.get("number")) != (self.run_id, number):
@@ -171,6 +191,44 @@ class Reports:
     def note(self, **line) -> None:
         with self._held() as write:
             write(**line)
+
+
+def clean_up(inst, now: float) -> tuple[int, int]:
+    """Delete the reports of every run that is not running and has not used them for `kept_reports_days`. Gives the bytes that are left and
+    those deleted. Only folders of this name right inside a run's own are looked at, and no link is followed."""
+    left = gone = 0
+    with contextlib.suppress(FileNotFoundError), os.scandir(inst.reports_dir / "runs") as runs:
+        for run in runs:
+            with contextlib.suppress(OSError):                   # a link, or a folder that went meanwhile
+                fd = os.open(run.path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                try:
+                    kept, deleted = _clean_up(fd, now - inst.kept_reports_days * 86400)
+                finally:
+                    os.close(fd)
+                left, gone = left + kept, gone + deleted
+    return left, gone
+
+
+def _clean_up(run: int, before: float) -> tuple[int, int]:
+    """The same of the run whose folder is open as `run`, where nothing was used since `before`."""
+    folder = os.open(FOLDER, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=run)
+    try:
+        try:
+            fcntl.flock(run, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            running = False
+        except BlockingIOError:                                  # or another clean-up is at it
+            running = True
+        with os.scandir(folder) as files:
+            about = [os.fstat(folder), *(file.stat(follow_symlinks=False) for file in files)]
+    finally:
+        os.close(folder)
+    takes, used = sum(one.st_size for one in about[1:]), [one.st_mtime for one in about]
+    with contextlib.suppress(FileNotFoundError):
+        used.append(os.stat(LOG, dir_fd=run, follow_symlinks=False).st_mtime)        # every reading has a line there
+    if running or max(used) >= before:
+        return takes, 0
+    shutil.rmtree(FOLDER, dir_fd=run)                            # follows no link either
+    return 0, takes
 
 
 def read_report(ctx: RunContext, args: dict) -> Reply:
