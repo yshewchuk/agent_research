@@ -61,6 +61,53 @@ def test_the_first_functions_give_what_they_always_gave_to_the_last_digit():
     assert compared > 900
 
 
+def test_bars_that_differ_and_marks_of_the_caller_go_through_as_they_always_did():
+    """high, low and close need not cover the same bars, and what a caller wrote on a series stays on what comes out of it."""
+    rng = np.random.default_rng(5)
+    close = pd.Series(50 + np.cumsum(rng.normal(size=90)), index=pd.date_range("2020-01-01", periods=90, name="day"), name="AAA")
+    high, low = close + rng.random(90), close - rng.random(90)
+    marked = [x.copy() for x in (high, low, close)]
+    for x in marked:
+        x.attrs["note"] = "mine"
+    strict = [x.set_flags(allows_duplicate_labels=False) for x in (high, low, close)]
+    named = [high, low.rename_axis("date"), close]
+    compared = 0
+    for given in ((high.iloc[5:], low, close.iloc[:80]), (high, low.iloc[::-1], close), (high, low.iloc[::3], close), named, marked, strict, [*marked[:2], close]):
+        for name, n in (("true_range", ()), ("atr", (14,)), ("atr", (1,))):
+            results = []
+            for fn in (getattr(ta, name), getattr(first_ta, name)):
+                try:
+                    got = fn(*given, *n)
+                    results.append((got.to_numpy().tobytes(), got.index.names, got.index.dtype, got.index.tolist(), got.name, got.attrs,
+                                    got.flags.allows_duplicate_labels))
+                    compared += 1
+                except ValueError:                                # labels that must be unique: pandas' own refusal
+                    results.append("refused")
+            assert results[0] == results[1], name
+    assert compared >= 2 * 3 * 6
+
+
+def test_what_is_done_to_a_result_reaches_neither_the_input_nor_the_next_call():
+    rng = np.random.default_rng(6)
+    s = pd.Series(50 + np.cumsum(rng.normal(size=400)), index=pd.RangeIndex(5000, 5400), name="AAA")
+    other = pd.Series(50 + np.cumsum(rng.normal(size=400)), index=s.index, name="BBB")
+    given = {"s": s, "high": s + 1, "low": s - 1, "close": s, "a": s, "b": other}
+    for name in NAMES:
+        fn = getattr(ta, name)
+        args = [given[p] for p in inspect.signature(fn).parameters if p in given]
+        kept, n = [x.copy(deep=True) for x in args], () if name == "true_range" else (14,)
+        first = fn(*args, *n)
+        want = first.copy(deep=True)
+        assert not any(np.shares_memory(first.to_numpy(), x.to_numpy()) for x in args)
+        first.iloc[:] = -1.0
+        first.attrs["note"], first.name = "spoilt", "spoilt"
+        first.index = first.index + 1
+        for x, was in zip(args, kept, strict=True):
+            pd.testing.assert_series_equal(x, was, check_exact=True)
+            assert not x.attrs
+        pd.testing.assert_series_equal(fn(*args, *n), want, check_exact=True)
+
+
 def test_the_saved_copy_of_the_first_functions_is_not_edited():
     import hashlib
 
