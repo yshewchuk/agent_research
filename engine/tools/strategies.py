@@ -23,7 +23,8 @@ each point of the grid), and at least 1, whether it then succeeds, is rejected o
 the code has run; its trial-log entry also records the simulations run and the grid points
 tried. Nearby parameters and the cost search add no trials. A call refused before
 any code runs counts 0. submit_strategy and
-decline run nothing and count 0.
+decline count 0: what the first of them runs, and check_constraints beside its own run, are replays
+with missed orders, which show no result (engine/tools/missed_orders.py).
 
 What a strategy may build on (docs/evaluation.md, "What a strategy may build on"): in a store
 that holds bars back from finders, it may read confirmed signals only, or by the instance's setting
@@ -70,6 +71,7 @@ from ..sim.stats import stats as _stats_of
 from ..sim.walkforward import Pool, nearby_parameters, walk_forward
 from ..sources import has_web, take_origin
 from ..staticcheck import check_code
+from . import missed_orders
 from .beside_mix import beside_mix
 from .common import Inputs, Rejected, Reply, no_later, static_check
 from .how_strong import FROM_HERE, from_here
@@ -405,7 +407,8 @@ def check_constraints(ctx: RunContext, args: dict) -> Reply:
     Runs the strategy with its declared parameters over the run's data, from its first measured
     bar, and says whether every decision is permitted in the account. Output: {"permitted",
     "breach" (the first one: {"day", "rule", "detail"}, or null), "bars", "first_day",
-    "last_day", "measured_from" ({"day", "bar", "bars", "last_to_start", "note"})}, and for a permitted strategy, where the
+    "last_day", "measured_from" ({"day", "bar", "bars", "last_to_start", "note"})}, and for a permitted strategy
+    "missed_orders", whether it breaks off when an order now and then is not filled (engine/tools/missed_orders.py), and, where the
     run's settings have `backtest_details`, "did" (engine/tools/what_it_did.py).
     """
     inp = Inputs(args, "code")
@@ -429,11 +432,13 @@ def check_constraints(ctx: RunContext, args: dict) -> Reply:
     if timing:
         timing["sessions"] = len(np.unique(m.clock["session"]))
     details = {"did": did(result.run, inputs, asked)} if ctx.settings.get(DETAILS) and result.permitted else {}
-    return Reply(result={**timing, "permitted": result.permitted, "breach": breach, **details, "bars": len(m), "first_day": m.label(0),
+    missed = missed_orders.replayed(ctx, code, lambda: (p, inputs, local)) if result.permitted else None
+    replays = {missed_orders.CHECK: missed_orders.shown(missed)} if missed else {}
+    return Reply(result={**timing, "permitted": result.permitted, "breach": breach, **replays, **details, "bars": len(m), "first_day": m.label(0),
                          "last_day": m.label(len(m) - 1), "measured_from": p.measured},
                  trials=1, record={**timing, "permitted": result.permitted, "breach": breach, **details, "declared": declared,
                                    "signals": p.ids, "stand_ins": p.stand_ins, "funds": _funds_record(p.funds),
-                                   "measured_from": p.measured})
+                                   "measured_from": p.measured, **({missed_orders.CHECK: missed} if missed else {})})
 
 
 # ---------- run_research_backtest ----------
@@ -748,6 +753,24 @@ def _admissible(ctx: RunContext, limit: int | None, ids: list[str], store: str, 
     return check
 
 
+def _missed_orders(ctx: RunContext, code: str, spec: dict, admissible: Callable) -> dict:
+    """What the trial log keeps of the replays with missed orders before a hand-in is recorded. Rejected where one broke off,
+    but not for code that this run was told so of before: that is recorded as it is."""
+    existing = ctx.ledger.strategies()
+    same = ctx.ledger.same_strategy(spec, existing)
+    admissible(existing, same)                   # what the ledger would refuse is refused now
+    if same is not None:
+        return {}
+    told = [t["id"] for t in ctx.ledger.trials(ctx.run_id) if t.get("tool") == "submit_strategy" and t.get("code_sha256") == _sha(code)
+            and (t.get("rejection") or {}).get("check") == missed_orders.CHECK]
+    if told:
+        return {missed_orders.CHECK: {"told_in": told[-1]}}
+    found = {missed_orders.CHECK: missed_orders.replayed(ctx, code, lambda: (prepared(ctx, code), *account(ctx)))}
+    if found[missed_orders.CHECK]["broke_off"]:
+        raise Rejected(missed_orders.CHECK, missed_orders.refusal(found[missed_orders.CHECK]), record=found)
+    return found
+
+
 def take_ideas(inp: Inputs, args: dict) -> list[str]:
     """The optional `ideas`: at most MAX_IDEAS texts of at most MAX_IDEA_LENGTH characters, each a
     relationship the developer thinks a finder should test. Kept for the owner; no tool returns them."""
@@ -769,10 +792,12 @@ def submit_strategy(ctx: RunContext, args: dict) -> Reply:
     successful run_research_backtest in this run with the same claim and max_risk (which also means it kept to the
     account's rules); and the code holds no undeclared numbers. Refused too when it reads an unconfirmed
     signal (a stand-in is a signal like any other), or its backtest held a fund its signals'
-    cards do not name, or when the same strategy was submitted with the other claim. Otherwise the spec is frozen in the ledger for the evaluator, with the
+    cards do not name, or when the same strategy was submitted with the other claim. Refused once, with check `missed_orders`,
+    when it breaks off in a replay in which an order now and then is not filled (engine/tools/missed_orders.py): the same code
+    handed in again is recorded. Otherwise the spec is frozen in the ledger for the evaluator, with the
     stand-ins it declares and, in its development record, the first measured day. Output:
     {"strategy_id", "checksum", "claim", "seen_through", "signals", "stand_ins", "trials_behind",
-    "ideas_recorded"}. Nothing runs, so it counts no trials.
+    "ideas_recorded"}. The replays show no result, so it counts no trials.
 
     A session with web access also says where the idea came from, as for register_signal.
     """
@@ -863,11 +888,12 @@ def submit_strategy(ctx: RunContext, args: dict) -> Reply:
     if drew := ctx.record.get("features"):          # for the owner as well
         spec["features"] = drew
     spec["checksum"] = code_checksum(code, declared, ids, spec)
+    admissible = _admissible(ctx, ctx.settings["max_strategies_per_signal"], ids, ctx.store, spec)
     try:
-        spec, created = ctx.ledger.write_strategy(spec, code, _admissible(ctx, ctx.settings["max_strategies_per_signal"],
-                                                                           ids, ctx.store, spec), ideas=ideas)
+        replays = _missed_orders(ctx, code, spec, admissible)
+        spec, created = ctx.ledger.write_strategy(spec, code, admissible, ideas=ideas)
     except Rejected as r:
-        raise Rejected(r.check, r.message, code=code) from None
+        raise Rejected(r.check, r.message, record=r.record, code=code) from None
     result = {"strategy_id": spec["strategy_id"], "status": "submitted", "checksum": spec["checksum"],
               "claim": claim, "max_risk": max_risk, "seen_through": ctx.cap, "params": declared, "signals": ids, "stand_ins": stand_ins,
               "trials_behind": spec["trials"], "ideas_recorded": len(ideas), **timing}
@@ -876,7 +902,7 @@ def submit_strategy(ctx: RunContext, args: dict) -> Reply:
         result["already_submitted"] = (f"this exact strategy was submitted before as {spec['strategy_id']}; "
                                        "nothing new was written")
     return Reply(result=result, code=code, record={"strategy_id": spec["strategy_id"], "checksum": spec["checksum"],
-                                                   "already_submitted": not created, "ideas": len(ideas)})
+                                                   "already_submitted": not created, "ideas": len(ideas), **replays})
 
 
 # ---------- decline ----------

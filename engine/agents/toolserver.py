@@ -427,6 +427,16 @@ _IDEAS = (f"`ideas` is optional: a list of at most {MAX_IDEAS} short texts, each
           "signal finder should test, such as a signal that may predict a fund its card does not name. They are "
           "kept for the people who set the next assignments, and no tool shows them again.")
 
+# what the two tools say of an order that is not filled, on either track (engine/tools/missed_orders.py)
+_IF_MISSED = {
+    "check_constraints": " For a permitted strategy `missed_orders` says whether it still keeps to the rules when an order now and then is "
+                         "not filled and the old position is still held: how many such runs there were, how many broke off, and the first "
+                         "day, rule and detail.",
+    "submit_strategy": " Before it is recorded the strategy is run a few times with an order now and then not filled, which can take half a "
+                       "minute or more. If it breaks a rule there, nothing is recorded yet and the reply says where: correct it, or hand in "
+                       "the same code again to have it recorded as it is.",
+}
+
 _CLAIM = {"type": "string", "enum": list(STRATEGY_CLAIMS),
           "description": "What the strategy is for: `return` (the default), `lower_risk`, `steady_growth` or "
                          "`falling_markets`."}
@@ -445,7 +455,7 @@ TOOL_SPECS.update({
             f"{_BUILDS_ON}\n\n"
             f"{_MEASURED}\n\n"
             "The reply's `permitted` is true, or false with `breach`: the first day a rule was broken, the rule "
-            "and what happened. Counts 1 trial once the code has run."),
+            "and what happened." + _IF_MISSED["check_constraints"] + " Counts 1 trial once the code has run."),
         "schema": _object({"code": {"type": "string", "description": _STRATEGY_CODE}}, ("code",)),
     },
     "run_research_backtest": {
@@ -526,7 +536,7 @@ TOOL_SPECS.update({
             "It is refused, naming what is missing, if the code fails the "
             "static check, has not had a successful backtest in this run, or holds numbers not declared in "
             "PARAMS; and, naming the signal or the fund, if it reads an unconfirmed signal or holds a fund its "
-            "signals' cards do not name. " + _IDEAS + " Costs no trials."),
+            "signals' cards do not name." + _IF_MISSED["submit_strategy"] + " " + _IDEAS + " Costs no trials."),
         "schema": _object({
             "code": {"type": "string", "description": "The strategy, exactly as backtested."},
             "title": _text("One short line.", 120),
@@ -764,7 +774,8 @@ DEVELOPER_INTRADAY = {
     "explore": INTRADAY_DESCRIPTIONS["explore"] + " Only confirmed signals may be read.",
     "chart": INTRADAY_DESCRIPTIONS["chart"] + " Only confirmed signals may be read.",
     "check_constraints": _SCHEDULE + " Returns permitted and the first breach, including the rolling five-session "
-                         "order limit and the promise to finish flat. Counts one trial once code runs.",
+                         "order limit and the promise to finish flat." + _IF_MISSED["check_constraints"]
+                         + " Counts one trial once code runs.",
     "run_research_backtest": _SCHEDULE + " Optionally give grid mapping parameter names to lists of values. "
         "Each walk-forward test uses the best training Sharpe and starts from cash. Returns full and yearly "
         "results, manual order times, buy and hold, a cost-free time-of-day mix, walk-forward beside that mix, neighbours and "
@@ -773,7 +784,7 @@ DEVELOPER_INTRADAY = {
         "grid point or one without a grid, even on failure once code runs. Stress adds no trials.",
     "submit_strategy": "Send exact code from a successful backtest with all numbers declared, title, description "
                        "and rationale. Freezes schedule, FLAT, bar interval and placement delay. The evaluator "
-                       "checks it afterwards. " + _IDEAS + " No trials.",
+                       "checks it afterwards." + _IF_MISSED["submit_strategy"] + " " + _IDEAS + " No trials.",
 }
 
 

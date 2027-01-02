@@ -487,6 +487,24 @@ fault nor a weakness.
 What stopped a run is a field of its own, `stopped`, in the report and in the record of an evaluation that ended with an error. Only
 in a record without that field is a stop told by its text, which must then be, whole, one that the engine writes.
 
+### Before the hand-in
+
+A strategy that adds new weights to a position it could not sell asks for more than the whole account, and breaks off when an
+order is missed. That is a few lines to mend, and a developer should hear of it before the strategy is frozen. So `check_constraints` and
+`submit_strategy` run the first 8 of the 20 replays of `missed_orders` (`engine/gates/missed_orders.py`, with the settings of this gate) and say
+where they broke off, never what they earned. They decide nothing here: the gates run all 20 afterwards, as for any strategy, and one
+handed in a second time in spite of the reply is judged like the others.
+
+How often the first replays find a strategy that breaks off in some of the 20:
+
+| Breaks off in | 2 replays | 4 | 6 | 8 | 12 |
+| --- | --- | --- | --- | --- | --- |
+| 5 of 20, the fewest that are a fault | 45% | 72% | 87% | 95% | 99.6% |
+| 8 of 20 | 65% | 90% | 98% | 99.6% | 100% |
+| 12 of 20 | 85% | 99% | 99.9% | 100% | 100% |
+
+Eight take two rounds where four run at once. One that breaks off more seldom is found at times as well, though it would be no fault.
+
 ### Records from before these rules
 
 A recorded evaluation is never rewritten. `read` in `engine/gates/findings.py` says what it means today, and whatever shows, ranks or
