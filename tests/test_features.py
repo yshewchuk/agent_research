@@ -27,9 +27,9 @@ from tests.test_ledger_search import MadeUp, asking, ids
 from tests.test_stock_group_tool import instance
 from tests.test_strength_select import signal
 
-DETAILS, SHIFT, STRENGTH, FIGURE, MORE = FEATURES
-HELD_UP, _ = FINDER_FEATURES
-LINES = {DETAILS: True, SHIFT: True, STRENGTH: "strength", FIGURE: True, MORE: True}               # in research.yaml
+DETAILS, SHIFT, STRENGTH, FIGURE, MORE, REPORTS = FEATURES
+HELD_UP, *_ = FINDER_FEATURES
+LINES = {DETAILS: True, SHIFT: True, STRENGTH: "strength", FIGURE: True, MORE: True, REPORTS: True}               # in research.yaml
 BY_ROLE = {"developer": FEATURES, "finder": FINDER_FEATURES}
 FIVE = dict(discovery_start="2024-01-02", signal_test_start="2024-01-10", strategy_test_start="2024-01-19")
 

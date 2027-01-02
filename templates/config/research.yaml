@@ -21,7 +21,7 @@ walk_forward_test_bars: 252    # each test block
 walk_forward_gap: 5            # bars left out between the end of training and the start of its test
 max_strategies_per_signal:     # strategies that may be submitted on one signal; empty: no limit
 # The next four, strategy_signals, backtest_details, backtest_time_shift and strength_shown, hold for every developer run, and
-# held_up_shown for every finder run; more_series holds for both. To give one to a share of the sessions instead, see
+# held_up_shown for every finder run; more_series and reply_reports hold for both. To give one to a share of the sessions instead, see
 # developer_features and finder_features in agents.yaml.
 # Which signals a strategy may read. confirmed, also when the line is absent: those whose result on the bars held back is
 # clearly on the finder's side. strength: those, and any other whose expected strength from all its years is at least
@@ -45,6 +45,9 @@ max_strategies_per_signal:     # strategies that may be submitted on one signal;
 # Runs are offered the series under more_series in config/universe.yaml beside those under series, and `chart` can give each
 # series a panel of its own (docs/series.md, "More series for a share of the sessions"). Off when the line is absent.
 # more_series: true
+# A long reply of a tool is a summary, and the tool read_report opens the whole, kept for that run alone (docs/simulator.md, "Summaries
+# and reports"). Off when the line is absent.
+# reply_reports: true
 # A strategy may hold only the funds named in the outcomes of the signals it reads, their inverse
 # funds (inverse_of in config/universe.yaml) and cash; anything else is refused at backtest and at
 # submission and rejected in evaluation. true when the line is absent.
