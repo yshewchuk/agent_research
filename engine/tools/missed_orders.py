@@ -45,7 +45,7 @@ def settings_of(ctx: RunContext) -> dict:
 
 def replayed(ctx: RunContext, code: str, prepare: Callable[[], tuple]) -> dict:
     """Run them, several at once as the instance allows, and give what the trial log keeps. `prepare` gives what the checks before any code
-    runs leave behind, the simulator's inputs and its settings (strategies.py). Never raises."""
+    runs leave behind, the simulator's inputs and its settings (strategies.py). What goes wrong with them is in the result and not raised."""
     began, settings = time.monotonic(), settings_of(ctx)
     count = min(REPLAYS, settings["stress"]["missed_order_seeds"])
     try:

@@ -492,8 +492,9 @@ in a record without that field is a stop told by its text, which must then be, w
 A strategy that adds new weights to a position it could not sell asks for more than the whole account, and breaks off when an
 order is missed. That is a few lines to mend, and a developer should hear of it before the strategy is frozen. So `check_constraints` and
 `submit_strategy` run the first 8 of the 20 replays of `missed_orders` (`engine/gates/missed_orders.py`, with the settings of this gate) and say
-where they broke off, never what they earned. They decide nothing here: the gates run all 20 afterwards, as for any strategy, and one
-handed in a second time in spite of the reply is judged like the others.
+where they broke off, never what they earned. An error of the strategy's own code is a break-off there as it is here; its text, which the
+code writes, is left out. They decide nothing here: the gates run all 20 afterwards, as for any strategy, and one handed in a second time
+in spite of the reply is judged like the others.
 
 How often the first replays find a strategy that breaks off in some of the 20:
 

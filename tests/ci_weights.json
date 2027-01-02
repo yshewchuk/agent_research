@@ -25,6 +25,7 @@
   "tests/test_evaluator_verdicts.py": 82.55,
   "tests/test_full_run.py": 81.94,
   "tests/test_evaluator_calibration.py": 80.15,
+  "tests/test_missed_orders.py": 80.0,
   "tests/test_hard_bench.py": 78.56,
   "tests/test_kept_groups.py": 75.0,
   "tests/test_luck_trial.py": 70.0,
