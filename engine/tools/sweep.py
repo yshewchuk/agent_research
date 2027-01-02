@@ -43,6 +43,9 @@ NOTE = ("Look at the whole sweep before its best setting, which was picked on th
         "starting cash, so whole shares and fixed commissions weigh a little more on a real part. In walk_forward the equal "
         "parts choose nothing. each_setting is in the order of the parameters' values; a setting that failed has empty figures. "
         "middle_setting and best_setting have the same columns.")
+# of the note, what a summary of the reply says too (summaries.py)
+CAUTIONS = ("Look at the whole sweep before its best setting, which was picked on these same days and flatters.",
+            "settings of one sweep move together, so most can be ahead by luck.")
 NOTE_CLAIM = " The columns after worst_fall are the claim's own figures, as in the outlook."
 LEFT_OUT = (" Settings that failed ({failed} of {settings}) are left out of share_beating_fixed_mix, of the equal parts and of the "
             "choice of the middle setting, so these can flatter the sweep.")

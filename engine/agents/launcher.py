@@ -62,6 +62,7 @@ from ..own_work import copied_unseen
 from ..runs import ROLES, end_run, start_run
 from ..sources import TRANSCRIPT_FILE, WEB_TOOLS, engine_web, has_web
 from ..storage import open_storage
+from ..tools import reports
 from . import SERVER_NAME, SUMMARY_FILE, AgentError, agent_tool_names, session_time, strength_texts, text_prefix, web_access
 from .features import had
 from .settings import (AgentsConfig, BenchAPI, Budget, check_outside, instance_text, load_agents_config, load_budget,
@@ -594,6 +595,8 @@ def run_agent(inst: Instance, role: str, store: str, assignment: str | Path, var
         prompt += "\n" + FRESH_EYES + "\n"
     if on_web:
         prompt += "\n" + web_access.told(web) + "\n"
+    if reports.drawn(inst, role, features):
+        prompt += "\n" + reports.TOLD + "\n"
     if not bench_api and prompt.startswith("-"):
         raise AgentError(f"the assignment in {assignment_source.name} begins with '-', which Claude Code would read as "
                          "an option on its command line; begin it with a word")
@@ -760,6 +763,8 @@ def _finish(inst: Instance, run_id: str | None, out_dir: Path | None, private: P
         if problem:
             summary["run_end_problem"] = problem
         try:
+            if given := reports.for_the_owner(inst, run_id):
+                summary[reports.SETTING] = given
             summary.update(_ledger_view(inst, run_id, budget))
         except (LedgerError, OSError, ValueError, KeyError) as e:
             summary["ledger_problem"] = f"{type(e).__name__}: {e}"[:300]

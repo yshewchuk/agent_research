@@ -7,7 +7,7 @@ Each tool is a function of an open run and a JSON object, and gives back one JSO
      "run_totals": {"calls", "trials"}}
 
 `call_tool` is the one way in: it runs the tool and writes the call to the run's trial log,
-whatever its fate (`request_tool`, `search_web` and `read_page` are kept elsewhere, and their documents have no `trial_id`).
+whatever its fate (`request_tool`, `read_report`, `search_web` and `read_page` are kept elsewhere, and their documents have no `trial_id`).
 A run is offered only its role's tools (ROLE_TOOLS); any other is refused.
 The same call is available as `research tool NAME --run RUN --json TEXT`.
 """
@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from ..ledger import Ledger
 from ..sources import ENGINE_WEB_TOOLS, engine_web
-from . import review
+from . import reports, review
 from .common import MAX_FREE_FORM, Rejected, Reply, ToolError, call
 from .exploring import chart as _chart
 from .exploring import explore as _explore
@@ -57,7 +57,8 @@ TOOLS = {
 }
 TOOL_NAMES = tuple(TOOLS)
 # those that only some runs of a role have: `tools_for` says which
-SOME_RUNS_ONLY = {"stock_group": _stock_group, "rank_stocks": _rank_stocks, "search_web": _search_web, "read_page": _read_page}
+SOME_RUNS_ONLY = {"stock_group": _stock_group, "rank_stocks": _rank_stocks, "search_web": _search_web, "read_page": _read_page,
+                  reports.TOOL: reports.read_report}
 
 # The tools each role is offered. A later role adds a line here.
 ROLE_TOOLS: dict[str, tuple[str, ...]] = {
@@ -76,6 +77,8 @@ def tools_for(role: str, record: dict | None = None) -> tuple[str, ...]:
         names = (*names, "stock_group")
     if role == "finder" and record and record.get("stock_ranking") and record["store"] == "curated":
         names = (*names, "rank_stocks")
+    if reports.on(record, role):
+        names = (*names, reports.TOOL)
     return (*names, *ENGINE_WEB_TOOLS) if record and engine_web(record) else names
 
 

@@ -33,6 +33,8 @@ from .what_it_did import what_it_did
 # A deterministic bound on exchanges with a locked-down child. The runner's
 # time limits still apply independently to unusually expensive decisions.
 MAX_DECISIONS = 1_000_000
+OUTLOOK_NOTE = ("Net session returns less a cost-free mix at average weights by time of day, including cash and overnight gaps. "
+                "The evaluator's checks for five-minute strategies run after submission and are not part of this.")
 METRICS = (*HEADLINE, "sessions", "cost", "flat_breaches", "missed_orders", "max_orders_per_week")
 
 
@@ -264,8 +266,7 @@ def backtest(ctx, code: str, p: Prepared, grid, apart=None, shift: bool = False)
         "trials_counted": points,
         "outlook": {"edge": _edge_of(dev),
                     "benchmark": "time_of_day",
-                    "note": "Net session returns less a cost-free mix at average weights by time of day, "
-                            "including cash and overnight gaps. The evaluator's checks for five-minute strategies run after submission and are not part of this."},
+                    "note": OUTLOOK_NOTE},
     }
     record.update(simulations=simulations, grid_points_tried=wf.grid_points_tried, undeclared_numbers=len(undeclared),
                   backtest=result, funds=_funds_record(p.funds))

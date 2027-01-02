@@ -101,6 +101,8 @@ MEASURED_NOTE = ("The strategy is measured from this day: the first on which eve
                  "stand-in) has a value and every fund it may hold has a price. Every result in this reply, each "
                  "benchmark's included, starts there from cash; the bars before it count for nothing, though the "
                  "strategy can still read them. The evaluator measures from the same day.")
+MEASURED_NOTE_SESSIONS = ("First bar end by which every signal or stand-in has had a value and every eligible fund a price. All comparisons "
+                          "start from cash here. Earlier bars are history only.")
 
 
 # ---------- the account ----------
@@ -242,8 +244,7 @@ def measured_bar(ctx: RunContext, signals: dict, stand_ins: dict[str, str],
     info = {**described(inputs.market, start, signals, stand_ins, held), "note": MEASURED_NOTE}
     if ctx.interval == "5m":
         info.update(sessions=len(np.unique(inputs.market.clock["session"][start:])),
-                    note="First bar end by which every signal or stand-in has had a value and every eligible "
-                         "fund a price. All comparisons start from cash here. Earlier bars are history only.")
+                    note=MEASURED_NOTE_SESSIONS)
     return start, info
 
 
